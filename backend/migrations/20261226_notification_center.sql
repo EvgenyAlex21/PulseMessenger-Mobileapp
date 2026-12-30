@@ -1,4 +1,4 @@
--- Pulse Messenger 1.0.0: persistent in-app notification center.
+-- Pulse Messenger 3.2.0: persistent in-app notification center.
 -- Apply after social_graph, social_feed, social_comments and channels migrations.
 
 create table if not exists public.app_notifications (

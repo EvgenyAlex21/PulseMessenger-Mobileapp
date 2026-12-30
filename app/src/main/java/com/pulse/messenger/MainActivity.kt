@@ -135,6 +135,7 @@ import com.pulse.messenger.cloud.ChannelUi
 import com.pulse.messenger.cloud.ChannelMessageUi
 import com.pulse.messenger.cloud.ChannelMemberUi
 import com.pulse.messenger.cloud.AppNotificationUi
+import com.pulse.messenger.cloud.NotificationPreferenceUi
 import com.pulse.messenger.cloud.FriendUi
 import com.pulse.messenger.cloud.FriendRequestUi
 import com.pulse.messenger.cloud.SocialPostUi
@@ -2808,6 +2809,8 @@ private fun NotificationCenterScreen(
     session: SupabaseSession
 ) {
     var notifications by remember(session.userId) { mutableStateOf<List<AppNotificationUi>>(emptyList()) }
+    var preferences by remember(session.userId) { mutableStateOf<List<NotificationPreferenceUi>>(emptyList()) }
+    var showPreferences by remember(session.userId) { mutableStateOf(false) }
     var loading by remember(session.userId) { mutableStateOf(true) }
     var error by remember(session.userId) { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
@@ -2820,7 +2823,12 @@ private fun NotificationCenterScreen(
         loading = false
     }
 
-    LaunchedEffect(session.userId) { refresh() }
+    LaunchedEffect(session.userId) {
+        refresh()
+        val prefs = gateway.loadNotificationPreferences(session)
+        preferences = prefs.value.orEmpty()
+        if (prefs.error != null) error = prefs.error
+    }
 
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
@@ -2828,6 +2836,9 @@ private fun NotificationCenterScreen(
                 Text("Уведомления", color = PulseInk, fontSize = 23.sp, fontWeight = FontWeight.Bold)
                 val unread = notifications.count { !it.isRead }
                 Text(if (unread == 0) "Все события просмотрены" else "$unread непрочитанных", color = PulseMuted, fontSize = 12.sp)
+            }
+            IconButton(onClick = { showPreferences = !showPreferences }) {
+                Icon(Icons.Default.Settings, contentDescription = "Настройки уведомлений")
             }
             TextButton(
                 enabled = notifications.any { !it.isRead },
@@ -2840,6 +2851,44 @@ private fun NotificationCenterScreen(
             ) { Text("Прочитать всё") }
             IconButton(onClick = { scope.launch { refresh() } }) {
                 Icon(Icons.Default.Notifications, contentDescription = "Обновить")
+            }
+        }
+        if (showPreferences) {
+            Card(
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 8.dp),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = Color.White)
+            ) {
+                Column(Modifier.padding(14.dp)) {
+                    Text("Какие события показывать", color = PulseInk, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                    val labels = mapOf(
+                        "social_comment" to ("Комментарии" to "Когда кто-то комментирует вашу публикацию"),
+                        "social_like" to ("Отметки «Нравится»" to "Реакции на ваши публикации"),
+                        "friend_request" to ("Заявки в друзья" to "Новые входящие заявки"),
+                        "channel_post" to ("Публикации каналов" to "Новые записи в каналах, на которые вы подписаны")
+                    )
+                    preferences.forEach { preference ->
+                        val label = labels[preference.eventType]
+                        Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(label?.first ?: preference.eventType, color = PulseInk, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                Text(label?.second.orEmpty(), color = PulseMuted, fontSize = 10.sp)
+                            }
+                            Switch(
+                                checked = preference.enabled,
+                                onCheckedChange = { enabled ->
+                                    scope.launch {
+                                        val result = gateway.setNotificationPreference(session, preference.eventType, enabled)
+                                        if (result.value == true) {
+                                            preferences = preferences.map { if (it.eventType == preference.eventType) it.copy(enabled = enabled) else it }
+                                        } else error = result.error
+                                    }
+                                }
+                            )
+                        }
+                    }
+                    Text("Настройки применяются к уведомлениям внутри приложения.", color = PulseMuted, fontSize = 10.sp, modifier = Modifier.padding(top = 8.dp))
+                }
             }
         }
         error?.let { Text(it, color = Color(0xFFB3261E), fontSize = 12.sp, modifier = Modifier.padding(vertical = 8.dp)) }
