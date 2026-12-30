@@ -1,4 +1,4 @@
--- Pulse Messenger 1.0.0: public channels and moderated channel posts.
+-- Pulse Messenger 2.6.0: public channels and moderated channel posts.
 create table if not exists public.pulse_channels (
   id uuid primary key default gen_random_uuid(),
   owner_id uuid not null references auth.users(id) on delete cascade,

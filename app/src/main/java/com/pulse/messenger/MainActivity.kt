@@ -1298,15 +1298,24 @@ private fun AttachmentViewerDialog(content: MediaViewerContent, onDismiss: () ->
 @Composable
 private fun ChannelsScreen(gateway: SupabaseGateway, session: SupabaseSession) {
     val scope = rememberCoroutineScope()
+    val context = androidx.compose.ui.platform.LocalContext.current
     var channels by remember(session.userId) { mutableStateOf<List<ChannelUi>>(emptyList()) }
     var selected by remember { mutableStateOf<ChannelUi?>(null) }
+    var privateInviteCode by remember { mutableStateOf("") }
+    var generatedInviteCode by remember { mutableStateOf<String?>(null) }
     var messages by remember { mutableStateOf<List<ChannelMessageUi>>(emptyList()) }
     var title by remember { mutableStateOf("") }
     var description by remember { mutableStateOf("") }
     var draft by remember { mutableStateOf("") }
     var creating by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    suspend fun refreshChannels() { gateway.loadChannels(session).let { result -> channels = result.value ?: emptyList(); error = result.error } }
+    suspend fun refreshChannels() {
+        val publicResult = gateway.loadChannels(session)
+        val mineResult = gateway.loadMyChannels(session)
+        val merged = (publicResult.value.orEmpty() + mineResult.value.orEmpty()).associateBy { it.id }.values.toList()
+        channels = merged
+        error = publicResult.error ?: mineResult.error
+    }
     LaunchedEffect(session.userId) { refreshChannels() }
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1317,16 +1326,28 @@ private fun ChannelsScreen(gateway: SupabaseGateway, session: SupabaseSession) {
         if (selected == null) {
             Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth().padding(top = 10.dp)) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Создать публичный канал", color = PulseInk, fontWeight = FontWeight.SemiBold)
+                    Text("Создать канал", color = PulseInk, fontWeight = FontWeight.SemiBold)
                     OutlinedTextField(title, { title = it.take(60) }, modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text("Название") })
                     OutlinedTextField(description, { description = it.take(280) }, modifier = Modifier.fillMaxWidth(), label = { Text("Описание") }, minLines = 2)
-                    TextButton(onClick = {
-                        scope.launch { creating = true; val result = gateway.createChannel(session, title, description); creating = false
-                            if (result.value != null) { title = ""; description = ""; refreshChannels() } else error = result.error }
-                    }, enabled = !creating && title.trim().length >= 3) { Text(if (creating) "Создание…" else "Создать канал") }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(onClick = {
+                            scope.launch { creating = true; val result = gateway.createChannel(session, title, description); creating = false
+                                if (result.value != null) { title = ""; description = ""; refreshChannels() } else error = result.error }
+                        }, enabled = !creating && title.trim().length >= 3) { Text(if (creating) "Создание…" else "Публичный") }
+                        TextButton(onClick = {
+                            scope.launch { creating = true; val result = gateway.createPrivateChannel(session, title, description); creating = false
+                                if (result.value != null) { title = ""; description = ""; refreshChannels() } else error = result.error }
+                        }, enabled = !creating && title.trim().length >= 3) { Text("Приватный") }
+                    }
                 }
             }
-            Text("Открытые каналы", color = PulseInk, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 18.dp, bottom = 8.dp))
+            Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth().padding(top = 10.dp)) {
+                Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(privateInviteCode, { privateInviteCode = it.take(20).uppercase() }, modifier = Modifier.weight(1f), singleLine = true, label = { Text("Код приглашения") })
+                    TextButton(onClick = { scope.launch { val result = gateway.joinChannelByInvite(session, privateInviteCode); if (result.value != null) { privateInviteCode = ""; refreshChannels() } else error = result.error } }, enabled = privateInviteCode.length >= 8) { Text("Вступить") }
+                }
+            }
+            Text("Каналы", color = PulseInk, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 18.dp, bottom = 8.dp))
             if (channels.isEmpty()) Text("Пока нет публичных каналов. Создайте первый!", color = PulseMuted, modifier = Modifier.padding(top = 12.dp))
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(channels, key = { it.id }) { channel ->
@@ -1335,7 +1356,7 @@ private fun ChannelsScreen(gateway: SupabaseGateway, session: SupabaseSession) {
                         else scope.launch { val joined = gateway.joinChannel(session, channel.id); if (joined.value == true) refreshChannels() else error = joined.error }
                     }) {
                         Column(Modifier.padding(14.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) { Text(channel.title, modifier = Modifier.weight(1f), color = PulseInk, fontWeight = FontWeight.Bold); Text(if (channel.isMember) "Открыть" else "Подписаться", color = PulsePrimary, fontSize = 12.sp) }
+                            Row(verticalAlignment = Alignment.CenterVertically) { Text(channel.title, modifier = Modifier.weight(1f), color = PulseInk, fontWeight = FontWeight.Bold); Text(if (channel.isPrivate) "Приватный" else "Публичный", color = PulseMuted, fontSize = 10.sp); Spacer(Modifier.width(8.dp)); Text(if (channel.isMember) "Открыть" else "Подписаться", color = PulsePrimary, fontSize = 12.sp) }
                             if (channel.description.isNotBlank()) Text(channel.description, color = PulseMuted, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
                             Text("${channel.membersCount} подписчиков · ${channel.ownerName}", color = PulseMuted, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp))
                         }
@@ -1344,6 +1365,20 @@ private fun ChannelsScreen(gateway: SupabaseGateway, session: SupabaseSession) {
             }
         } else {
             Text("Публикации канала", color = PulseMuted, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp, bottom = 8.dp))
+            if (selected?.isPrivate == true && selected?.canPost == true) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Приглашение для участников", color = PulseMuted, fontSize = 11.sp, modifier = Modifier.weight(1f))
+                    TextButton(onClick = { val active = selected ?: return@TextButton; scope.launch { val result = gateway.createChannelInvite(session, active.id); if (result.value != null) generatedInviteCode = result.value else error = result.error } }) { Text("Создать код") }
+                }
+                generatedInviteCode?.let { code ->
+                    Card(colors = CardDefaults.cardColors(containerColor = Color(0xFFEAF1FF)), shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+                        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(code, modifier = Modifier.weight(1f), color = PulseInk, fontWeight = FontWeight.Bold)
+                            TextButton(onClick = { android.content.ClipData.newPlainText("Код приглашения", code).also { clip -> (context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager)?.setPrimaryClip(clip) } }) { Text("Копировать") }
+                        }
+                    }
+                }
+            }
             LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(messages, key = { it.id }) { message ->
                     Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {

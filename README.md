@@ -136,7 +136,7 @@ APK ожидается в `app/build/outputs/apk/debug/app-debug.apk`.
 - Supabase Auth, PostgREST, Realtime, Storage
 - Firebase Cloud Messaging (опционально)
 - WebRTC Android SDK `io.github.webrtc-sdk:android:150.7871.10`
-- Coil 2.7.0, AndroidX Media3 1.11.1
+- Coil 1.0.0, AndroidX Media3 1.11.1
 - minSdk 24, targetSdk 35, compileSdk 35
 
 ## Структура
@@ -287,6 +287,13 @@ Apply `backend/migrations/20261226_social_media.sql` after the social feed and c
 
 Примечание: просроченные истории исключаются из API-выдачи автоматически. Файлы в Storage физически не удаляются этой миграцией; для очистки хранилища настройте отдельную периодическую задачу удаления объектов с истёкшими историями.
 
-### Pulse 1.0.0 — Public channels
+### Pulse 2.6.0 — Public channels
 
 Apply `backend/migrations/20261226_channels.sql` after the previous social migrations. The Channels tab supports public channel discovery, channel creation, subscriptions, and text posts. Only channel owners/administrators can publish; members can read channel posts. Private channels, invite links, and additional administrator management are not included yet.
+
+
+## Version 1.0.0 — Private channels
+
+This release adds private channels and invitation codes. Apply `backend/migrations/20261226_private_channels.sql` after `backend/migrations/20261226_channels.sql`. Channel owners and administrators can generate an invitation code from the private channel screen; invited users enter that code in the Channels tab. Codes are reusable and remain valid until a new code is generated for the channel.
+
+Private channels are listed only for their members through the authenticated `list_my_channels` RPC. Keep the Supabase RLS policies from the earlier channels migration enabled.

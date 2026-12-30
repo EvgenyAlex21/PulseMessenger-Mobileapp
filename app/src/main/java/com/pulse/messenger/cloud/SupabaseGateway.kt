@@ -43,7 +43,7 @@ data class FriendRequestUi(val requestId: String, val user: FriendUi, val incomi
 data class SocialPostUi(val id: String, val authorId: String, val authorName: String, val username: String?, val body: String, val createdAt: String, val likes: Int, val likedByMe: Boolean, val mediaUrl: String? = null, val mediaType: String? = null)
 data class SocialCommentUi(val id: String, val authorName: String, val username: String?, val body: String, val createdAt: String)
 data class StoryUi(val id: String, val authorId: String, val authorName: String, val username: String?, val mediaUrl: String, val createdAt: String, val expiresAt: String, val viewedByMe: Boolean, val viewsCount: Int)
-data class ChannelUi(val id: String, val title: String, val description: String, val ownerName: String, val isMember: Boolean, val membersCount: Int, val canPost: Boolean)
+data class ChannelUi(val id: String, val title: String, val description: String, val ownerName: String, val isMember: Boolean, val membersCount: Int, val canPost: Boolean, val isPrivate: Boolean = false)
 data class ChannelMessageUi(val id: String, val authorName: String, val body: String, val createdAt: String)
 data class CloudUserProfile(
     val id: String,
@@ -749,6 +749,39 @@ class SupabaseGateway(
             val row = array.optJSONObject(i) ?: return@mapNotNull null
             ChannelUi(row.optString("channel_id"), row.optString("title"), row.optString("description"), row.optString("owner_name", "Автор"), row.optBoolean("is_member"), row.optInt("members_count"), row.optBoolean("can_post"))
         })
+    }
+
+    suspend fun loadMyChannels(session: SupabaseSession): GatewayResult<List<ChannelUi>> = withContext(Dispatchers.IO) {
+        val response = request("POST", "rest/v1/rpc/list_my_channels", session = session, body = JSONObject())
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        val array = runCatching { JSONArray(response.second) }.getOrElse { return@withContext GatewayResult(error = "Не удалось разобрать ваши каналы.") }
+        GatewayResult(value = (0 until array.length()).mapNotNull { i ->
+            val row = array.optJSONObject(i) ?: return@mapNotNull null
+            ChannelUi(row.optString("channel_id"), row.optString("title"), row.optString("description"), row.optString("owner_name", "Автор"), row.optBoolean("is_member", true), row.optInt("members_count"), row.optBoolean("can_post"), row.optBoolean("is_private"))
+        })
+    }
+
+    suspend fun createPrivateChannel(session: SupabaseSession, title: String, description: String): GatewayResult<String> = withContext(Dispatchers.IO) {
+        val cleanTitle = title.trim(); val cleanDescription = description.trim()
+        if (cleanTitle.length !in 3..60) return@withContext GatewayResult(error = "Название должно содержать от 3 до 60 символов.")
+        if (cleanDescription.length > 280) return@withContext GatewayResult(error = "Описание не должно превышать 280 символов.")
+        val response = request("POST", "rest/v1/rpc/create_private_channel", session = session, body = JSONObject().put("p_title", cleanTitle).put("p_description", cleanDescription))
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        GatewayResult(value = response.second.trim().trim('"').takeIf { it.isNotBlank() })
+    }
+
+    suspend fun createChannelInvite(session: SupabaseSession, channelId: String): GatewayResult<String> = withContext(Dispatchers.IO) {
+        val response = request("POST", "rest/v1/rpc/create_channel_invite", session = session, body = JSONObject().put("p_channel_id", channelId))
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        GatewayResult(value = response.second.trim().trim('"').takeIf { it.isNotBlank() })
+    }
+
+    suspend fun joinChannelByInvite(session: SupabaseSession, code: String): GatewayResult<String> = withContext(Dispatchers.IO) {
+        val clean = code.trim().uppercase()
+        if (clean.length !in 8..20) return@withContext GatewayResult(error = "Введите корректный код приглашения.")
+        val response = request("POST", "rest/v1/rpc/join_channel_by_invite", session = session, body = JSONObject().put("p_code", clean))
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        GatewayResult(value = response.second.trim().trim('"').takeIf { it.isNotBlank() })
     }
 
     suspend fun createChannel(session: SupabaseSession, title: String, description: String): GatewayResult<String> = withContext(Dispatchers.IO) {
