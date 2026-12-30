@@ -1,6 +1,6 @@
-# Pulse Messenger — Android 1.0.0
+# Pulse Messenger — Android 3.6.0
 
-## Что нового в 1.0.0
+## Что нового в 3.6.0
 
 - Настройки прав групп доступны владельцу: разрешение обычным участникам отправлять сообщения, право администраторов менять название и закреплять сообщения.
 - Серверные ограничения через Supabase RPC и RLS; клиентские переключатели не являются единственным уровнем защиты.
@@ -339,6 +339,14 @@ Apply `backend/migrations/20261226_channel_moderation.sql` after `20261226_priva
 
 Для серверной части примените `backend/migrations/20261226_group_management.sql` после базовой схемы и миграций сообщений.
 
-### Версия 1.0.0 — права групп
+### Версия 3.6.0 — права групп
 
 В настройках группы владелец может управлять отправкой сообщений обычными участниками, а также разрешать или запрещать администраторам менять название и закреплять сообщения. Для включения серверных ограничений примените `backend/migrations/20261226_group_permissions.sql` после миграции управления группами.
+
+
+### Pulse Messenger 1.0.0 — group moderation
+- Owners and admins can temporarily restrict a regular member from sending messages for one hour.
+- The owner or an admin can remove an active restriction; admins can moderate regular members only.
+- Owners and admins can inspect the latest moderation actions in the group management screen.
+- Apply `backend/migrations/20261226_group_moderation.sql` after the group management and group permissions migrations.
+- Restrictions are enforced server-side through `group_member_can_send`; changing the Android UI cannot bypass them.

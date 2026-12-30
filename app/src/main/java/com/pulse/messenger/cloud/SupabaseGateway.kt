@@ -49,7 +49,11 @@ data class ChannelMemberUi(val userId: String, val displayName: String, val user
 data class AppNotificationUi(val id: String, val type: String, val title: String, val body: String, val targetId: String?, val isRead: Boolean, val createdAt: String)
 data class NotificationPreferenceUi(val eventType: String, val enabled: Boolean)
 data class GroupMemberUi(
-    val userId: String, val displayName: String, val username: String?, val role: String, val joinedAt: String
+    val userId: String, val displayName: String, val username: String?, val role: String,
+    val joinedAt: String, val mutedUntil: String? = null
+)
+data class GroupAdminActionUi(
+    val actorName: String, val targetName: String, val action: String, val createdAt: String, val details: String?
 )
 data class GroupPermissionsUi(
     val membersCanSend: Boolean = true,
@@ -244,7 +248,8 @@ class SupabaseGateway(
             val row = array.optJSONObject(i) ?: return@mapNotNull null
             GroupMemberUi(row.optString("user_id"), row.optString("display_name", "Пользователь"),
                 row.optString("username").takeIf { it.isNotBlank() && it != "null" },
-                row.optString("role", "member"), row.optString("joined_at"))
+                row.optString("role", "member"), row.optString("joined_at"),
+                row.optString("muted_until").takeIf { it.isNotBlank() && it != "null" })
         })
     }
 
@@ -269,6 +274,36 @@ class SupabaseGateway(
                 .put("p_admins_can_pin", permissions.adminsCanPin))
         if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
         GatewayResult(value = true)
+    }
+
+    suspend fun setGroupMemberRestriction(
+        session: SupabaseSession, chatId: String, userId: String, durationMinutes: Int?
+    ): GatewayResult<Boolean> = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("p_chat_id", chatId).put("p_user_id", userId)
+        if (durationMinutes == null) body.put("p_duration_minutes", JSONObject.NULL)
+        else body.put("p_duration_minutes", durationMinutes)
+        val response = request("POST", "rest/v1/rpc/set_group_member_restriction", session = session, body = body)
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        GatewayResult(value = true)
+    }
+
+    suspend fun loadGroupAdminActions(session: SupabaseSession, chatId: String): GatewayResult<List<GroupAdminActionUi>> = withContext(Dispatchers.IO) {
+        val response = request("POST", "rest/v1/rpc/list_group_admin_actions", session = session,
+            body = JSONObject().put("p_chat_id", chatId).put("p_limit", 20))
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        val array = runCatching { JSONArray(response.second) }.getOrElse {
+            return@withContext GatewayResult(error = "Не удалось прочитать журнал действий.")
+        }
+        GatewayResult(value = (0 until array.length()).mapNotNull { i ->
+            val row = array.optJSONObject(i) ?: return@mapNotNull null
+            GroupAdminActionUi(
+                row.optString("actor_name", "Администратор"),
+                row.optString("target_name", "Участник"),
+                row.optString("action", ""),
+                row.optString("created_at", ""),
+                row.optString("details").takeIf { it.isNotBlank() && it != "null" }
+            )
+        })
     }
 
     suspend fun addGroupMember(session: SupabaseSession, chatId: String, username: String): GatewayResult<Boolean> = withContext(Dispatchers.IO) {

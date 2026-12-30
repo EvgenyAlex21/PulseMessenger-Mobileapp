@@ -190,6 +190,10 @@ The Edge Function validates the Supabase access token and returns temporary user
 
 Выполните `migrations/20261226_group_management.sql` после создания `chats`, `chat_members` и `profiles`. Миграция добавляет защищённые RPC для просмотра состава группы, добавления участников, управления ролями, переименования и выхода. Все операции проверяют членство и полномочия на сервере.
 
-### Миграция 1.0.0 — права групп
+### Миграция 3.6.0 — права групп
 
 После миграции `20261226_group_management.sql` выполните `migrations/20261226_group_permissions.sql` в Supabase SQL Editor. Она создаёт настройки прав групп и обновляет политики RLS для отправки сообщений и закрепления. По умолчанию существующие группы сохраняют привычное поведение. Настраивать переключатели может только владелец группы.
+
+
+## Group moderation (1.0.0)
+After applying `20261226_group_management.sql` and `20261226_group_permissions.sql`, apply `20261226_group_moderation.sql`. This migration adds temporary member restrictions and a moderation audit log. It is designed to be re-runnable.

@@ -1,4 +1,4 @@
--- Pulse Messenger 1.0.0: server-enforced group permissions.
+-- Pulse Messenger 3.6.0: server-enforced group permissions.
 -- Apply after 20261226_group_management.sql.
 
 create table if not exists public.chat_group_settings (

@@ -144,6 +144,7 @@ import com.pulse.messenger.cloud.AppNotificationUi
 import com.pulse.messenger.cloud.NotificationPreferenceUi
 import com.pulse.messenger.cloud.GlobalSearchResultUi
 import com.pulse.messenger.cloud.GroupMemberUi
+import com.pulse.messenger.cloud.GroupAdminActionUi
 import com.pulse.messenger.cloud.GroupPermissionsUi
 import com.pulse.messenger.cloud.FriendUi
 import com.pulse.messenger.cloud.FriendRequestUi
@@ -2871,6 +2872,23 @@ private fun GroupManagementScreen(
     var confirmLeave by remember(chat.id) { mutableStateOf(false) }
     var permissions by remember(chat.id) { mutableStateOf(GroupPermissionsUi()) }
     var permissionsLoading by remember(chat.id) { mutableStateOf(true) }
+    var adminActions by remember(chat.id) { mutableStateOf<List<GroupAdminActionUi>>(emptyList()) }
+    var auditLoading by remember(chat.id) { mutableStateOf(true) }
+
+    fun refreshAudit() {
+        if (members.none { it.userId == session.userId && (it.role == "owner" || it.role == "admin") }) {
+            adminActions = emptyList()
+            auditLoading = false
+            return
+        }
+        scope.launch {
+            auditLoading = true
+            val result = gateway.loadGroupAdminActions(session, chat.id)
+            adminActions = result.value.orEmpty()
+            if (result.error != null) error = result.error
+            auditLoading = false
+        }
+    }
 
     fun refreshMembers() {
         scope.launch {
@@ -2879,6 +2897,7 @@ private fun GroupManagementScreen(
             members = result.value.orEmpty()
             error = result.error
             loading = false
+            if (members.any { it.userId == session.userId && (it.role == "owner" || it.role == "admin") }) refreshAudit()
         }
     }
     fun refreshPermissions() {
@@ -2916,7 +2935,7 @@ private fun GroupManagementScreen(
                 Text("Настройки группы", color = PulseInk, fontWeight = FontWeight.Bold, fontSize = 19.sp)
                 Text("${members.size} участников", color = PulseMuted, fontSize = 11.sp)
             }
-            IconButton(onClick = { refreshMembers(); refreshPermissions() }) { Icon(Icons.Default.Refresh, contentDescription = "Обновить", tint = PulsePrimary) }
+            IconButton(onClick = { refreshMembers(); refreshPermissions(); refreshAudit() }) { Icon(Icons.Default.Refresh, contentDescription = "Обновить", tint = PulsePrimary) }
         }
         if (error != null) Text(error.orEmpty(), color = Color(0xFFB3261E), fontSize = 12.sp, modifier = Modifier.padding(14.dp))
         if (canManage) {
@@ -2990,7 +3009,7 @@ private fun GroupManagementScreen(
             members.isEmpty() -> Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
                 Text("Список участников пуст.", color = PulseMuted)
             }
-            else -> LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+            else -> LazyColumn(Modifier.weight(0.78f), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(7.dp)) {
                 items(members, key = { it.userId }) { member ->
                     Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp),
@@ -3005,6 +3024,9 @@ private fun GroupManagementScreen(
                                     "admin" -> "Администратор"
                                     else -> "Участник"
                                 }, color = PulseMuted, fontSize = 11.sp)
+                                if (!member.mutedUntil.isNullOrBlank()) {
+                                    Text("Временно ограничен", color = Color(0xFFB3261E), fontSize = 10.sp)
+                                }
                             }
                             if (member.role == "owner") {
                                 Text("Владелец", color = PulsePrimary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
@@ -3019,18 +3041,56 @@ private fun GroupManagementScreen(
                                     }) { Text(if (member.role == "admin") "Снять админа" else "Назначить админом", fontSize = 10.sp) }
                                     TextButton(onClick = {
                                         scope.launch {
+                                            val duration = if (member.mutedUntil.isNullOrBlank()) 60 else null
+                                            val result = gateway.setGroupMemberRestriction(session, chat.id, member.userId, duration)
+                                            if (result.value == true) { refreshMembers(); refreshAudit() } else error = result.error
+                                        }
+                                    }) { Text(if (member.mutedUntil.isNullOrBlank()) "Ограничить на 1 ч." else "Снять ограничение", fontSize = 10.sp) }
+                                    TextButton(onClick = {
+                                        scope.launch {
                                             val result = gateway.removeGroupMember(session, chat.id, member.userId)
-                                            if (result.value == true) refreshMembers() else error = result.error
+                                            if (result.value == true) { refreshMembers(); refreshAudit() } else error = result.error
                                         }
                                     }) { Text("Удалить", color = Color(0xFFB3261E), fontSize = 10.sp) }
                                 }
                             } else if (myRole == "admin" && member.role == "member") {
-                                TextButton(onClick = {
-                                    scope.launch {
-                                        val result = gateway.removeGroupMember(session, chat.id, member.userId)
-                                        if (result.value == true) refreshMembers() else error = result.error
-                                    }
-                                }) { Text("Удалить", color = Color(0xFFB3261E), fontSize = 10.sp) }
+                                Column(horizontalAlignment = Alignment.End) {
+                                    TextButton(onClick = {
+                                        scope.launch {
+                                            val duration = if (member.mutedUntil.isNullOrBlank()) 60 else null
+                                            val result = gateway.setGroupMemberRestriction(session, chat.id, member.userId, duration)
+                                            if (result.value == true) { refreshMembers(); refreshAudit() } else error = result.error
+                                        }
+                                    }) { Text(if (member.mutedUntil.isNullOrBlank()) "Ограничить на 1 ч." else "Снять ограничение", fontSize = 10.sp) }
+                                    TextButton(onClick = {
+                                        scope.launch {
+                                            val result = gateway.removeGroupMember(session, chat.id, member.userId)
+                                            if (result.value == true) { refreshMembers(); refreshAudit() } else error = result.error
+                                        }
+                                    }) { Text("Удалить", color = Color(0xFFB3261E), fontSize = 10.sp) }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (canManage) {
+            Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 5.dp),
+                shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = Color.White)) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Журнал действий", color = PulseInk, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                        TextButton(onClick = { refreshAudit() }) { Text("Обновить", fontSize = 11.sp) }
+                    }
+                    when {
+                        auditLoading -> androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth())
+                        adminActions.isEmpty() -> Text("Пока нет действий модерации.", color = PulseMuted, fontSize = 12.sp)
+                        else -> adminActions.take(8).forEach { action ->
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text("${action.actorName}: ${action.action} — ${action.targetName}",
+                                    color = PulseInk, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                action.details?.let { Text(it, color = PulseMuted, fontSize = 10.sp) }
                             }
                         }
                     }
