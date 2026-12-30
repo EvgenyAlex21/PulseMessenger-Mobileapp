@@ -29,7 +29,24 @@ class LocalMessengerStore(context: Context) {
                                     time = m.optString("time"),
                                     isMine = m.optBoolean("isMine"),
                                     read = m.optBoolean("read", true),
-                                    messageType = m.optString("messageType", "text")
+                                    messageType = m.optString("messageType", "text"),
+                                    serverId = m.optString("serverId").takeIf { it.isNotBlank() },
+                                    replyToServerId = m.optString("replyToServerId").takeIf { it.isNotBlank() },
+                                    replyPreview = m.optString("replyPreview").takeIf { it.isNotBlank() },
+                                    edited = m.optBoolean("edited"),
+                                    deleted = m.optBoolean("deleted"),
+                                    pinned = m.optBoolean("pinned"),
+                                    reactions = run {
+                                        val reactionArray = m.optJSONArray("reactions") ?: JSONArray()
+                                        (0 until reactionArray.length()).mapNotNull { reactionIndex ->
+                                            val reaction = reactionArray.optJSONObject(reactionIndex) ?: return@mapNotNull null
+                                            MessageReaction(
+                                                emoji = reaction.optString("emoji"),
+                                                count = reaction.optInt("count"),
+                                                reactedByMe = reaction.optBoolean("reactedByMe")
+                                            )
+                                        }
+                                    }
                                 )
                             )
                         }
@@ -47,7 +64,8 @@ class LocalMessengerStore(context: Context) {
                             pinned = item.optBoolean("pinned"),
                             muted = item.optBoolean("muted"),
                             kind = runCatching { ChatKind.valueOf(item.optString("kind")) }.getOrDefault(ChatKind.PERSONAL),
-                            messages = messages
+                            messages = messages,
+                            otherUserId = item.optString("otherUserId").takeIf { it.isNotBlank() }
                         )
                     )
                 }
@@ -68,6 +86,17 @@ class LocalMessengerStore(context: Context) {
                         put("isMine", message.isMine)
                         put("read", message.read)
                         put("messageType", message.messageType)
+                        put("serverId", message.serverId)
+                        put("replyToServerId", message.replyToServerId)
+                        put("replyPreview", message.replyPreview)
+                        put("edited", message.edited)
+                        put("deleted", message.deleted)
+                        put("pinned", message.pinned)
+                        put("reactions", JSONArray().apply {
+                            message.reactions.forEach { reaction ->
+                                put(JSONObject().put("emoji", reaction.emoji).put("count", reaction.count).put("reactedByMe", reaction.reactedByMe))
+                            }
+                        })
                     }
                 )
             }
@@ -84,6 +113,7 @@ class LocalMessengerStore(context: Context) {
                     put("pinned", chat.pinned)
                     put("muted", chat.muted)
                     put("kind", chat.kind.name)
+                    put("otherUserId", chat.otherUserId)
                     put("messages", messages)
                 }
             )

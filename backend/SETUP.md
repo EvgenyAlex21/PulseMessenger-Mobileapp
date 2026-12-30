@@ -4,10 +4,10 @@
 
 1. Создайте Supabase project.
 2. Перед изменением рабочей базы сделайте резервную копию.
-3. Откройте SQL Editor и выполните актуальный `backend/supabase_schema.sql` целиком. Скрипт идемпотентен для повторного применения основной схемы и добавляет таблицы квитанций и push-токенов.
+3. Откройте SQL Editor и выполните актуальный `backend/supabase_schema.sql` целиком. Для уже работающей базы версии 1.3.0 достаточно выполнить `backend/migrations/20261225_messaging_features.sql`.
 4. Убедитесь, что включён Email provider в Authentication → Providers. Для production настройте SMTP, CAPTCHA и лимиты регистрации.
 
-SQL добавляет `message_receipts` (с `chat_id` для фильтрации Realtime по конкретному чату), `push_tokens`, триггер первичной инициализации квитанций, RPC `mark_chat_delivered`, `mark_chat_read` и `mark_all_chats_delivered`, а также включает таблицы `messages` и `message_receipts` в `supabase_realtime`.
+SQL содержит `message_receipts`, `push_tokens`, `pinned_messages` и `user_presence`; триггер квитанций; RPC `mark_chat_delivered`, `mark_chat_read`, `mark_all_chats_delivered`; RLS-политики. Realtime используется для `messages`, `message_receipts`, `message_reactions` и `pinned_messages`. Typing-индикатор передаётся через Realtime Broadcast и не записывается в БД.
 
 ## 2. Ключи Android-клиента
 
@@ -84,14 +84,19 @@ supabase functions deploy send-push --no-verify-jwt
 
 Edge Function получает событие вставки сообщения, определяет участников чата кроме отправителя, получает их FCM-токены и отправляет data-only push через Firebase Cloud Messaging HTTP v1 API. Невалидные/отозванные токены удаляются. Секрет webhook и сервисный JSON хранятся только в Supabase secrets.
 
-## 7. Realtime
+## 7. Realtime, реакции, закрепления и presence
 
-В Dashboard → Database → Publications убедитесь, что таблицы `public.messages` и `public.message_receipts` находятся в `supabase_realtime`. SQL пытается добавить их автоматически. Если в SQL Editor появилась notice, добавьте таблицы вручную.
+В Dashboard → Database → Publications убедитесь, что таблицы `public.messages`, `public.message_receipts`, `public.message_reactions` и `public.pinned_messages` находятся в `supabase_realtime`. SQL пытается добавить их автоматически. Если в SQL Editor появилась notice, добавьте таблицы вручную.
+
+Индикатор набора текста использует Supabase Realtime Broadcast в канале открытого чата. Таблица `user_presence` хранит heartbeat и privacy flags. Клиент обновляет online heartbeat примерно каждые 45 секунд; клиенты считают online-запись действующей не более 90 секунд. Пользователь может скрыть свой статус online и/или последнее посещение в разделе профиля.
 
 ## 8. Ограничения и безопасность
 
 - Приватные файлы хранятся в `pulse-media`, до 30 MiB каждый; ссылки действуют 30 минут.
 - RLS ограничивает чтение сообщений и квитанций участниками чата.
-- Пользователь может управлять только собственными FCM-токенами.
+- Пользователь может управлять только собственными FCM-токенами и настройками presence.
+- Записи online/last-seen доступны только самому пользователю и другим участникам общих чатов.
+- Реакции доступны участникам чата; пользователь может удалять только собственные реакции.
+- Закрепления ограничены членами чата; владелец/администратор или закрепивший пользователь может снять закрепление.
 - Firebase Admin credentials и Supabase service-role key существуют только на сервере.
 - Перед публичным релизом нужны проверка политик в тестовом проекте, аудит SQL, rate limiting, защита от спама, мониторинг Edge Function и политика хранения токенов.

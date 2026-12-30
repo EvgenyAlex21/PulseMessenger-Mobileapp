@@ -4,6 +4,7 @@ import com.pulse.messenger.data.AttachmentUi
 import com.pulse.messenger.data.ChatKind
 import com.pulse.messenger.data.ChatUi
 import com.pulse.messenger.data.MessageUi
+import com.pulse.messenger.data.MessageReaction
 import com.pulse.messenger.data.DeliveryStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -32,6 +33,7 @@ sealed class AuthOutcome {
 }
 
 data class CloudProfile(val id: String, val displayName: String, val username: String?)
+data class PresencePrivacy(val showOnlineStatus: Boolean = true, val showLastSeen: Boolean = true)
 
 data class GatewayResult<T>(val value: T? = null, val error: String? = null) {
     val isSuccess: Boolean get() = error == null && value != null
@@ -50,6 +52,7 @@ class SupabaseGateway(
         .build()
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val messageSequence = AtomicLong(1)
+    private val typingSequence = AtomicLong(1000)
 
     val isConfigured: Boolean
         get() = projectUrl.startsWith("https://") && publishableKey.isNotBlank()
@@ -159,8 +162,45 @@ class SupabaseGateway(
                 lastMessage = latestText,
                 time = latestTime,
                 kind = kind,
-                messages = latestMessage?.let(::listOf) ?: emptyList()
+                messages = latestMessage?.let(::listOf) ?: emptyList(),
+                otherUserId = otherUserId
             )
+        }
+        val presenceIds = result.filter { it.kind == ChatKind.PERSONAL }.mapNotNull { it.otherUserId }.distinct()
+        if (presenceIds.isNotEmpty()) {
+            val inFilter = presenceIds.joinToString(",")
+            val presenceResponse = request(
+                "GET", "rest/v1/user_presence?select=user_id,is_online,last_seen_at,show_online_status,show_last_seen&user_id=in.($inFilter)",
+                session = session
+            )
+            if (presenceResponse.first in 200..299) {
+                val presenceRows = runCatching { JSONArray(presenceResponse.second) }.getOrNull()
+                if (presenceRows != null) {
+                    val presenceMap = mutableMapOf<String, JSONObject>()
+                    for (index in 0 until presenceRows.length()) {
+                        val presence = presenceRows.optJSONObject(index) ?: continue
+                        presenceMap[presence.optString("user_id")] = presence
+                    }
+                    val now = System.currentTimeMillis()
+                    for (index in result.indices) {
+                        val chat = result[index]
+                        if (chat.kind != ChatKind.PERSONAL) continue
+                        val presence = chat.otherUserId?.let { presenceMap[it] } ?: continue
+                        val heartbeat = parseCloudEpoch(presence.optString("last_seen_at"))
+                        val privacyAllows = presence.optBoolean("show_online_status", true)
+                        val online = privacyAllows && presence.optBoolean("is_online") && heartbeat > now - 90_000L
+                        val lastSeenAllowed = presence.optBoolean("show_last_seen", true)
+                        result[index] = chat.copy(
+                            online = online,
+                            subtitle = when {
+                                online -> "в сети"
+                                lastSeenAllowed && heartbeat > 0L -> "был(а) ${formatRelativePresence(heartbeat)}"
+                                else -> "не в сети"
+                            }
+                        )
+                    }
+                }
+            }
         }
         GatewayResult(value = result)
     }
@@ -168,7 +208,7 @@ class SupabaseGateway(
     suspend fun loadMessages(session: SupabaseSession, chatId: String): GatewayResult<List<MessageUi>> = withContext(Dispatchers.IO) {
         val response = request(
             "GET",
-            "rest/v1/messages?select=id,body,sender_id,created_at,message_type,message_attachments(id,storage_path,file_name,mime_type,size_bytes),message_receipts(user_id,delivered_at,read_at)&chat_id=eq.${enc(chatId)}&order=created_at.asc&limit=500",
+            "rest/v1/messages?select=id,body,sender_id,created_at,message_type,reply_to,edited_at,deleted_at,message_attachments(id,storage_path,file_name,mime_type,size_bytes),message_receipts(user_id,delivered_at,read_at),message_reactions(user_id,reaction),pinned_messages(id)&chat_id=eq.${enc(chatId)}&order=created_at.asc&limit=500",
             session = session
         )
         if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
@@ -178,7 +218,12 @@ class SupabaseGateway(
         val messages = (0 until array.length()).mapNotNull { i ->
             array.optJSONObject(i)?.toCloudMessage(session.userId, messageSequence.getAndIncrement())
         }
-        GatewayResult(value = messages)
+        val previews = messages.associateBy { it.serverId }
+        val withReplyPreview = messages.map { message ->
+            val preview = message.replyToServerId?.let { previews[it]?.text }
+            message.copy(replyPreview = preview)
+        }
+        GatewayResult(value = withReplyPreview)
     }
 
     suspend fun markChatRead(session: SupabaseSession, chatId: String) = withContext(Dispatchers.IO) {
@@ -216,15 +261,21 @@ class SupabaseGateway(
         request("DELETE", "rest/v1/push_tokens?token=eq.${enc(token)}&user_id=eq.${enc(session.userId)}", session = session)
     }
 
-    suspend fun sendMessage(session: SupabaseSession, chatId: String, text: String): GatewayResult<MessageUi> = withContext(Dispatchers.IO) {
+    suspend fun sendMessage(
+        session: SupabaseSession,
+        chatId: String,
+        text: String,
+        replyToServerId: String? = null
+    ): GatewayResult<MessageUi> = withContext(Dispatchers.IO) {
         val body = JSONObject()
             .put("chat_id", chatId)
             .put("sender_id", session.userId)
             .put("body", text)
             .put("message_type", "text")
+        if (!replyToServerId.isNullOrBlank()) body.put("reply_to", replyToServerId)
         val response = request(
             "POST",
-            "rest/v1/messages?select=id,body,sender_id,created_at",
+            "rest/v1/messages?select=id,body,sender_id,created_at,message_type,reply_to",
             session = session,
             body = body,
             prefer = "return=representation"
@@ -233,6 +284,59 @@ class SupabaseGateway(
         val row = runCatching { JSONArray(response.second).optJSONObject(0) }.getOrNull()
             ?: return@withContext GatewayResult(error = "Сервер не вернул созданное сообщение.")
         GatewayResult(value = row.toCloudMessage(session.userId, messageSequence.getAndIncrement()))
+    }
+
+    suspend fun editMessage(session: SupabaseSession, messageServerId: String, text: String): GatewayResult<Unit> = withContext(Dispatchers.IO) {
+        val editedAt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)
+            .apply { timeZone = TimeZone.getTimeZone("UTC") }.format(Date())
+        val response = request(
+            "PATCH", "rest/v1/messages?id=eq.${enc(messageServerId)}&sender_id=eq.${enc(session.userId)}",
+            session = session,
+            body = JSONObject().put("body", text).put("edited_at", editedAt),
+            prefer = "return=minimal"
+        )
+        if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second)) else GatewayResult(value = Unit)
+    }
+
+    suspend fun deleteMessage(session: SupabaseSession, messageServerId: String): GatewayResult<Unit> = withContext(Dispatchers.IO) {
+        val deletedAt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)
+            .apply { timeZone = TimeZone.getTimeZone("UTC") }.format(Date())
+        val response = request(
+            "PATCH", "rest/v1/messages?id=eq.${enc(messageServerId)}&sender_id=eq.${enc(session.userId)}",
+            session = session,
+            body = JSONObject().put("deleted_at", deletedAt).put("body", "Сообщение удалено"),
+            prefer = "return=minimal"
+        )
+        if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second)) else GatewayResult(value = Unit)
+    }
+
+    suspend fun toggleReaction(session: SupabaseSession, messageServerId: String, emoji: String): GatewayResult<Unit> = withContext(Dispatchers.IO) {
+        val filter = "message_id=eq.${enc(messageServerId)}&user_id=eq.${enc(session.userId)}&reaction=eq.${enc(emoji)}"
+        val existing = request("GET", "rest/v1/message_reactions?$filter&select=message_id", session = session)
+        if (existing.first !in 200..299) return@withContext GatewayResult(error = errorMessage(existing.second))
+        val rows = runCatching { JSONArray(existing.second) }.getOrNull() ?: JSONArray()
+        val response = if (rows.length() > 0) {
+            request("DELETE", "rest/v1/message_reactions?$filter", session = session)
+        } else {
+            request(
+                "POST", "rest/v1/message_reactions", session = session,
+                body = JSONObject().put("message_id", messageServerId).put("user_id", session.userId).put("reaction", emoji),
+                prefer = "return=minimal"
+            )
+        }
+        if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second)) else GatewayResult(value = Unit)
+    }
+
+    suspend fun setPinned(session: SupabaseSession, chatId: String, messageServerId: String, pinned: Boolean): GatewayResult<Unit> = withContext(Dispatchers.IO) {
+        val filter = "chat_id=eq.${enc(chatId)}&message_id=eq.${enc(messageServerId)}"
+        val response = if (pinned) {
+            request(
+                "POST", "rest/v1/pinned_messages", session = session,
+                body = JSONObject().put("chat_id", chatId).put("message_id", messageServerId).put("pinned_by", session.userId),
+                prefer = "return=minimal"
+            )
+        } else request("DELETE", "rest/v1/pinned_messages?$filter", session = session)
+        if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second)) else GatewayResult(value = Unit)
     }
 
     /** Uploads a file to the private Storage bucket, then creates the message and attachment row. */
@@ -362,12 +466,59 @@ class SupabaseGateway(
         GatewayResult(value = id.takeIf { it.isNotBlank() })
     }
 
+    suspend fun loadPrivacySettings(session: SupabaseSession): GatewayResult<PresencePrivacy> = withContext(Dispatchers.IO) {
+        val response = request(
+            "GET", "rest/v1/user_presence?select=show_online_status,show_last_seen&user_id=eq.${enc(session.userId)}&limit=1",
+            session = session
+        )
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        val row = runCatching { JSONArray(response.second).optJSONObject(0) }.getOrNull()
+        GatewayResult(value = PresencePrivacy(
+            showOnlineStatus = row?.optBoolean("show_online_status", true) ?: true,
+            showLastSeen = row?.optBoolean("show_last_seen", true) ?: true
+        ))
+    }
+
+    suspend fun markOffline(session: SupabaseSession): GatewayResult<Unit> = withContext(Dispatchers.IO) {
+        val now = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)
+            .apply { timeZone = TimeZone.getTimeZone("UTC") }.format(Date())
+        val response = request(
+            "PATCH", "rest/v1/user_presence?user_id=eq.${enc(session.userId)}",
+            session = session,
+            body = JSONObject().put("is_online", false).put("last_seen_at", now),
+            prefer = "return=minimal"
+        )
+        if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second)) else GatewayResult(value = Unit)
+    }
+
+    suspend fun updatePresence(
+        session: SupabaseSession,
+        isOnline: Boolean,
+        showOnlineStatus: Boolean = true,
+        showLastSeen: Boolean = true
+    ): GatewayResult<Unit> = withContext(Dispatchers.IO) {
+        val now = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)
+            .apply { timeZone = TimeZone.getTimeZone("UTC") }.format(Date())
+        val response = request(
+            "POST", "rest/v1/user_presence?on_conflict=user_id", session = session,
+            body = JSONObject()
+                .put("user_id", session.userId)
+                .put("is_online", isOnline)
+                .put("last_seen_at", now)
+                .put("show_online_status", showOnlineStatus)
+                .put("show_last_seen", showLastSeen),
+            prefer = "resolution=merge-duplicates,return=minimal"
+        )
+        if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second)) else GatewayResult(value = Unit)
+    }
+
     fun observeChatMessages(
         session: SupabaseSession,
         chatId: String,
         onIncoming: (MessageUi) -> Unit,
         onStatus: (String) -> Unit = {},
-        onReceiptsChanged: () -> Unit = {}
+        onReceiptsChanged: () -> Unit = {},
+        onTyping: (Boolean) -> Unit = {}
     ): WebSocket? {
         if (!isConfigured) return null
         val base = runCatching { projectUrl.trimEnd('/').toHttpUrl() }.getOrNull() ?: return null
@@ -393,10 +544,18 @@ class SupabaseGateway(
                     .put("schema", "public")
                     .put("table", "message_receipts")
                     .put("filter", "chat_id=eq.$chatId")
+                val reactionFilter = JSONObject()
+                    .put("event", "*")
+                    .put("schema", "public")
+                    .put("table", "message_reactions")
+                val pinnedFilter = JSONObject()
+                    .put("event", "*")
+                    .put("schema", "public")
+                    .put("table", "pinned_messages")
                 val config = JSONObject()
                     .put("broadcast", JSONObject().put("ack", false).put("self", false))
                     .put("presence", JSONObject().put("enabled", false).put("key", ""))
-                    .put("postgres_changes", JSONArray().put(messageFilter).put(receiptFilter))
+                    .put("postgres_changes", JSONArray().put(messageFilter).put(receiptFilter).put(reactionFilter).put(pinnedFilter))
                     .put("private", false)
                 val payload = JSONObject().put("config", config).put("access_token", session.accessToken)
                 val join = JSONArray().put("1").put("1").put(topic).put("phx_join").put(payload)
@@ -417,11 +576,21 @@ class SupabaseGateway(
                 runCatching {
                     val frame = JSONArray(text)
                     val event = frame.optString(3)
-                    if (event != "postgres_changes") return
                     val payload = frame.optJSONObject(4) ?: return
+                    if (event == "broadcast") {
+                        val eventName = payload.optString("event")
+                        if (eventName == "typing") {
+                            val typingPayload = payload.optJSONObject("payload") ?: return
+                            if (typingPayload.optString("user_id") != session.userId) {
+                                onTyping(typingPayload.optBoolean("typing"))
+                            }
+                        }
+                        return
+                    }
+                    if (event != "postgres_changes") return
                     val data = payload.optJSONObject("data") ?: payload
                     val table = data.optString("table", payload.optString("table"))
-                    if (table == "message_receipts") {
+                    if (table == "message_receipts" || table == "message_reactions" || table == "pinned_messages") {
                         onReceiptsChanged()
                         return
                     }
@@ -438,6 +607,18 @@ class SupabaseGateway(
         }
         val request = Request.Builder().url(wsUrl).build()
         return client.newWebSocket(request, listener)
+    }
+
+    fun sendTyping(socket: WebSocket?, chatId: String, userId: String, typing: Boolean) {
+        if (socket == null) return
+        val joinedTopic = "realtime:chat:$chatId"
+        val ref = typingSequence.getAndIncrement().toString()
+        val payload = JSONObject()
+            .put("type", "broadcast")
+            .put("event", "typing")
+            .put("payload", JSONObject().put("user_id", userId).put("typing", typing))
+        val frame = JSONArray().put("1").put(ref).put(joinedTopic).put("broadcast").put(payload)
+        socket.send(frame.toString())
     }
 
     private fun request(
@@ -493,6 +674,33 @@ class SupabaseGateway(
 
 }
 
+private fun parseCloudEpoch(value: String): Long {
+    val patterns = listOf(
+        "yyyy-MM-dd'T'HH:mm:ss.SSSXXX",
+        "yyyy-MM-dd'T'HH:mm:ssXXX",
+        "yyyy-MM-dd'T'HH:mm:ss.SSSX",
+        "yyyy-MM-dd'T'HH:mm:ssX"
+    )
+    for (pattern in patterns) {
+        val parsed = runCatching {
+            SimpleDateFormat(pattern, Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }
+                .parse(value)?.time
+        }.getOrNull()
+        if (parsed != null) return parsed
+    }
+    return 0L
+}
+
+private fun formatRelativePresence(epoch: Long): String {
+    val minutes = ((System.currentTimeMillis() - epoch).coerceAtLeast(0L) / 60_000L)
+    return when {
+        minutes < 1 -> "только что"
+        minutes < 60 -> "$minutes мин. назад"
+        minutes < 1440 -> "${minutes / 60} ч. назад"
+        else -> "${minutes / 1440} дн. назад"
+    }
+}
+
 private fun formatCloudTime(value: String): String = runCatching {
     val parser = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.ROOT).apply { timeZone = TimeZone.getTimeZone("UTC") }
     val date = parser.parse(value.substringBefore('.').removeSuffix("Z")) ?: Date()
@@ -515,7 +723,8 @@ private fun JSONObject.toCloudMessage(currentUserId: String, fallbackId: Long): 
         )
     }
     val type = optString("message_type").ifBlank { "text" }
-    val displayText = body?.takeIf { it.isNotBlank() } ?: when (type) {
+    val isDeleted = !isNull("deleted_at") && optString("deleted_at").isNotBlank()
+    val displayText = if (isDeleted) "Сообщение удалено" else body?.takeIf { it.isNotBlank() } ?: when (type) {
         "image" -> "Фотография"
         "video" -> "Видео"
         "voice" -> "Голосовое сообщение"
@@ -532,6 +741,20 @@ private fun JSONObject.toCloudMessage(currentUserId: String, fallbackId: Long): 
         recipientReceipts.isNotEmpty() && recipientReceipts.all { !it.isNull("delivered_at") } -> DeliveryStatus.DELIVERED
         else -> DeliveryStatus.SENT
     }
+    val reactionRows = optJSONArray("message_reactions")
+    val groupedReactions = linkedMapOf<String, MutableList<String>>()
+    if (reactionRows != null) {
+        for (index in 0 until reactionRows.length()) {
+            val reaction = reactionRows.optJSONObject(index) ?: continue
+            val emoji = reaction.optString("reaction")
+            val userId = reaction.optString("user_id")
+            if (emoji.isNotBlank()) groupedReactions.getOrPut(emoji) { mutableListOf() }.add(userId)
+        }
+    }
+    val reactions = groupedReactions.map { (emoji, users) ->
+        MessageReaction(emoji, users.size, currentUserId in users)
+    }
+    val pinned = optJSONArray("pinned_messages")?.length()?.let { it > 0 } ?: false
     return MessageUi(
         id = runCatching { java.util.UUID.fromString(optString("id")).mostSignificantBits }
             .getOrElse { fallbackId },
@@ -541,6 +764,12 @@ private fun JSONObject.toCloudMessage(currentUserId: String, fallbackId: Long): 
         read = deliveryStatus == DeliveryStatus.READ,
         deliveryStatus = deliveryStatus,
         messageType = type,
-        attachment = attachment
+        attachment = if (isDeleted) null else attachment,
+        serverId = optString("id").takeIf { it.isNotBlank() },
+        replyToServerId = optString("reply_to").takeIf { it.isNotBlank() && it != "null" },
+        edited = !isNull("edited_at") && optString("edited_at").isNotBlank(),
+        deleted = isDeleted,
+        pinned = pinned,
+        reactions = reactions
     )
 }

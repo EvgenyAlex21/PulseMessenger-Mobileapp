@@ -18,6 +18,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -62,6 +64,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Phone
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Settings
@@ -113,6 +116,7 @@ import com.pulse.messenger.data.ContactUi
 import com.pulse.messenger.data.LocalMessengerStore
 import com.pulse.messenger.data.MainTab
 import com.pulse.messenger.data.MessageUi
+import com.pulse.messenger.data.MessageReaction
 import com.pulse.messenger.cloud.PulseAuthScreen
 import com.pulse.messenger.cloud.CloudNewChatDialog
 import com.pulse.messenger.cloud.SecureSessionStore
@@ -131,6 +135,8 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import com.google.firebase.messaging.FirebaseMessaging
 import com.pulse.messenger.push.PulseMessagingService
+import okhttp3.WebSocket
+import kotlinx.coroutines.Job
 
 private val PulsePrimary = Color(0xFF5865E8)
 private val PulseBackground = Color(0xFFF6F7FB)
@@ -179,19 +185,22 @@ class MainActivity : ComponentActivity() {
                         session = activeSession,
                         initialChatId = notificationChatId,
                         onSignOut = {
-                            if (BuildConfig.FCM_CONFIGURED) {
-                                runCatching {
-                                    FirebaseMessaging.getInstance().token
-                                        .addOnSuccessListener { token ->
-                                            scope.launch {
-                                                gateway.removePushToken(activeSession, token)
-                                                gateway.signOut(activeSession)
+                            scope.launch {
+                                gateway.markOffline(activeSession)
+                                if (BuildConfig.FCM_CONFIGURED) {
+                                    runCatching {
+                                        FirebaseMessaging.getInstance().token
+                                            .addOnSuccessListener { token ->
+                                                scope.launch {
+                                                    gateway.removePushToken(activeSession, token)
+                                                    gateway.signOut(activeSession)
+                                                }
                                             }
-                                        }
-                                        .addOnFailureListener { scope.launch { gateway.signOut(activeSession) } }
-                                }.onFailure { scope.launch { gateway.signOut(activeSession) } }
-                            } else {
-                                scope.launch { gateway.signOut(activeSession) }
+                                            .addOnFailureListener { scope.launch { gateway.signOut(activeSession) } }
+                                    }.onFailure { gateway.signOut(activeSession) }
+                                } else {
+                                    gateway.signOut(activeSession)
+                                }
                             }
                             sessionStore.clear()
                             session = null
@@ -261,6 +270,13 @@ private fun MessengerApp(
     var voiceRecorder by remember { mutableStateOf<MediaRecorder?>(null) }
     var voiceOutputFile by remember { mutableStateOf<File?>(null) }
     var mediaViewer by remember { mutableStateOf<MediaViewerContent?>(null) }
+    var peerTyping by remember(selectedChatId) { mutableStateOf(false) }
+    var activeChatSocket by remember { mutableStateOf<WebSocket?>(null) }
+    var typingStopJob by remember { mutableStateOf<Job?>(null) }
+    var forwardMessage by remember { mutableStateOf<MessageUi?>(null) }
+    var showOnlineStatus by remember(session?.userId) { mutableStateOf(true) }
+    var showLastSeen by remember(session?.userId) { mutableStateOf(true) }
+    var privacyLoaded by remember(session?.userId) { mutableStateOf(session == null) }
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { }
@@ -289,6 +305,29 @@ private fun MessengerApp(
                 }
             }.onFailure {
                 Toast.makeText(context, "Firebase не инициализирован. Проверьте google-services.json.", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    LaunchedEffect(session?.userId) {
+        val active = session
+        if (active != null && gateway != null) {
+            privacyLoaded = false
+            val settings = gateway.loadPrivacySettings(active).value
+            if (settings != null) {
+                showOnlineStatus = settings.showOnlineStatus
+                showLastSeen = settings.showLastSeen
+            }
+            privacyLoaded = true
+        }
+    }
+
+    LaunchedEffect(session?.userId, privacyLoaded, showOnlineStatus, showLastSeen) {
+        val active = session
+        if (active != null && gateway != null && privacyLoaded) {
+            while (true) {
+                gateway.updatePresence(active, true, showOnlineStatus, showLastSeen)
+                delay(45_000L)
             }
         }
     }
@@ -518,9 +557,19 @@ private fun MessengerApp(
                         }
                     }
                 }
+            }, onTyping = { typing ->
+                mainHandler.post { peerTyping = typing }
             })
         } else null
-        onDispose { socket?.close(1000, "chat closed") }
+        activeChatSocket = socket
+        peerTyping = false
+        onDispose {
+            typingStopJob?.cancel()
+            typingStopJob = null
+            if (session != null && chatId != null) gateway?.sendTyping(socket, chatId, session.userId, false)
+            socket?.close(1000, "chat closed")
+            if (activeChatSocket === socket) activeChatSocket = null
+        }
     }
 
     fun openContact(contact: ContactUi) {
@@ -613,7 +662,7 @@ private fun MessengerApp(
                     onCall = {
                         Toast.makeText(context, "Звонки подключаются на серверном этапе", Toast.LENGTH_SHORT).show()
                     },
-                    onSend = { text ->
+                    onSend = { text, replyTo ->
                         val now = LocalMessengerStore.currentTime()
                         val optimistic = MessageUi(
                             id = System.currentTimeMillis(),
@@ -621,7 +670,9 @@ private fun MessengerApp(
                             time = now,
                             isMine = true,
                             read = false,
-                            deliveryStatus = DeliveryStatus.SENDING
+                            deliveryStatus = DeliveryStatus.SENDING,
+                            replyToServerId = replyTo?.serverId,
+                            replyPreview = replyTo?.text
                         )
                         chats = chats.map { chat ->
                             if (chat.id == selectedChat.id) {
@@ -630,12 +681,12 @@ private fun MessengerApp(
                         }
                         if (gateway != null && session != null && selectedChat.id in cloudChatIds) {
                             scope.launch {
-                                val result = gateway.sendMessage(session, selectedChat.id, text)
+                                val result = gateway.sendMessage(session, selectedChat.id, text, replyTo?.serverId)
                                 val savedMessage = result.value
                                 if (savedMessage != null) {
                                     chats = chats.map { chat ->
                                         if (chat.id == selectedChat.id) {
-                                            chat.copy(messages = chat.messages.map { if (it.id == optimistic.id) savedMessage else it })
+                                            chat.copy(messages = chat.messages.map { if (it.id == optimistic.id) savedMessage.copy(replyPreview = replyTo?.text) else it })
                                         } else chat
                                     }
                                 } else {
@@ -661,6 +712,83 @@ private fun MessengerApp(
                     },
                     isRecordingVoice = isRecordingVoice,
                     isUploadingAttachment = attachmentUploadBusy,
+                    isPeerTyping = peerTyping,
+                    onTypingChange = { typing ->
+                        if (gateway != null && session != null && selectedChat.id in cloudChatIds) {
+                            gateway.sendTyping(activeChatSocket, selectedChat.id, session.userId, typing)
+                            if (typing) {
+                                typingStopJob?.cancel()
+                                typingStopJob = scope.launch {
+                                    delay(1800L)
+                                    gateway.sendTyping(activeChatSocket, selectedChat.id, session.userId, false)
+                                }
+                            }
+                        }
+                    },
+                    onEditMessage = { message, editedText ->
+                        if (gateway != null && session != null && !message.serverId.isNullOrBlank()) {
+                            scope.launch {
+                                val result = gateway.editMessage(session, message.serverId!!, editedText)
+                                if (result.error == null) {
+                                    gateway.loadMessages(session, selectedChat.id).value?.let { updated ->
+                                        chats = chats.map { if (it.id == selectedChat.id) it.copy(messages = updated) else it }
+                                    }
+                                } else Toast.makeText(context, "Не удалось изменить сообщение: ${result.error}", Toast.LENGTH_LONG).show()
+                            }
+                        } else {
+                            chats = chats.map { chat -> if (chat.id == selectedChat.id) chat.copy(messages = chat.messages.map { if (it.id == message.id) it.copy(text = editedText, edited = true) else it }) else chat }
+                        }
+                    },
+                    onDeleteMessage = { message ->
+                        if (gateway != null && session != null && !message.serverId.isNullOrBlank()) {
+                            scope.launch {
+                                val result = gateway.deleteMessage(session, message.serverId!!)
+                                if (result.error == null) {
+                                    gateway.loadMessages(session, selectedChat.id).value?.let { updated -> chats = chats.map { if (it.id == selectedChat.id) it.copy(messages = updated) else it } }
+                                } else Toast.makeText(context, "Не удалось удалить сообщение: ${result.error}", Toast.LENGTH_LONG).show()
+                            }
+                        } else {
+                            chats = chats.map { chat ->
+                                if (chat.id == selectedChat.id) chat.copy(messages = chat.messages.map { if (it.id == message.id) it.copy(text = "Сообщение удалено", deleted = true, attachment = null) else it }) else chat
+                            }
+                        }
+                    },
+                    onReactMessage = { message, emoji ->
+                        if (gateway != null && session != null && !message.serverId.isNullOrBlank()) {
+                            scope.launch {
+                                val result = gateway.toggleReaction(session, message.serverId!!, emoji)
+                                if (result.error == null) gateway.loadMessages(session, selectedChat.id).value?.let { updated -> chats = chats.map { if (it.id == selectedChat.id) it.copy(messages = updated) else it } }
+                                else Toast.makeText(context, "Реакция не отправлена: ${result.error}", Toast.LENGTH_LONG).show()
+                            }
+                        } else {
+                            chats = chats.map { chat ->
+                                if (chat.id != selectedChat.id) chat else chat.copy(messages = chat.messages.map { current ->
+                                    if (current.id != message.id) current else {
+                                        val old = current.reactions.firstOrNull { it.emoji == emoji }
+                                        val next = when {
+                                            old == null -> current.reactions + MessageReaction(emoji, 1, true)
+                                            old.reactedByMe && old.count <= 1 -> current.reactions - old
+                                            old.reactedByMe -> current.reactions.map { if (it == old) it.copy(count = it.count - 1, reactedByMe = false) else it }
+                                            else -> current.reactions.map { if (it == old) it.copy(count = it.count + 1, reactedByMe = true) else it }
+                                        }
+                                        current.copy(reactions = next)
+                                    }
+                                })
+                            }
+                        }
+                    },
+                    onPinMessage = { message, pinned ->
+                        if (gateway != null && session != null && !message.serverId.isNullOrBlank()) {
+                            scope.launch {
+                                val result = gateway.setPinned(session, selectedChat.id, message.serverId!!, pinned)
+                                if (result.error == null) gateway.loadMessages(session, selectedChat.id).value?.let { updated -> chats = chats.map { if (it.id == selectedChat.id) it.copy(messages = updated) else it } }
+                                else Toast.makeText(context, "Не удалось изменить закрепление: ${result.error}", Toast.LENGTH_LONG).show()
+                            }
+                        } else {
+                            chats = chats.map { chat -> if (chat.id == selectedChat.id) chat.copy(messages = chat.messages.map { if (it.id == message.id) it.copy(pinned = pinned) else it }) else chat }
+                        }
+                    },
+                    onForwardMessage = { forwardMessage = it },
                     onOpenAttachment = { attachment ->
                         if (gateway == null || session == null) {
                             Toast.makeText(context, "Файл доступен только в облачном чате.", Toast.LENGTH_SHORT).show()
@@ -705,6 +833,15 @@ private fun MessengerApp(
                     )
                     MainTab.PROFILE -> ProfileScreen(
                         email = session?.email,
+                        showOnlineStatus = showOnlineStatus,
+                        showLastSeen = showLastSeen,
+                        onPrivacyChanged = { online, lastSeen ->
+                            showOnlineStatus = online
+                            showLastSeen = lastSeen
+                            if (gateway != null && session != null) scope.launch {
+                                gateway.updatePresence(session, true, online, lastSeen)
+                            }
+                        },
                         onSignOut = onSignOut,
                         onSignIn = onSignIn
                     )
@@ -754,6 +891,33 @@ private fun MessengerApp(
                 }
             )
         }
+    }
+
+    forwardMessage?.let { message ->
+        AlertDialog(
+            onDismissRequest = { forwardMessage = null },
+            title = { Text("Переслать сообщение") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text("Выберите чат для пересылки текста. Вложения пока не пересылаются.", color = PulseMuted, fontSize = 12.sp)
+                    chats.filter { it.id != selectedChatId && it.id in cloudChatIds }.forEach { target ->
+                        TextButton(onClick = {
+                            forwardMessage = null
+                            if (gateway != null && session != null) scope.launch {
+                                val body = if (message.deleted) "Пересланное сообщение" else "Переслано: ${message.text}"
+                                val result = gateway.sendMessage(session, target.id, body)
+                                if (result.error != null) Toast.makeText(context, "Не удалось переслать: ${result.error}", Toast.LENGTH_LONG).show()
+                                else {
+                                    val updatedChats = gateway.loadChats(session).value
+                                    if (updatedChats != null) chats = updatedChats
+                                }
+                            }
+                        }) { Text(target.title) }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { forwardMessage = null }) { Text("Закрыть") } }
+        )
     }
 }
 
@@ -1037,14 +1201,25 @@ private fun ChatScreen(
     chat: ChatUi,
     onBack: () -> Unit,
     onCall: () -> Unit,
-    onSend: (String) -> Unit,
+    onSend: (String, MessageUi?) -> Unit,
     onAttachment: () -> Unit,
     onVoiceToggle: () -> Unit,
     isRecordingVoice: Boolean,
     isUploadingAttachment: Boolean,
+    isPeerTyping: Boolean = false,
+    onTypingChange: (Boolean) -> Unit = {},
+    onEditMessage: (MessageUi, String) -> Unit = { _, _ -> },
+    onDeleteMessage: (MessageUi) -> Unit = {},
+    onReactMessage: (MessageUi, String) -> Unit = { _, _ -> },
+    onPinMessage: (MessageUi, Boolean) -> Unit = { _, _ -> },
+    onForwardMessage: (MessageUi) -> Unit = {},
     onOpenAttachment: (AttachmentUi) -> Unit
 ) {
     var draft by remember(chat.id) { mutableStateOf("") }
+    var replyTarget by remember(chat.id) { mutableStateOf<MessageUi?>(null) }
+    var actionTarget by remember(chat.id) { mutableStateOf<MessageUi?>(null) }
+    var editTarget by remember(chat.id) { mutableStateOf<MessageUi?>(null) }
+    var editDraft by remember(chat.id) { mutableStateOf("") }
     val listState = rememberLazyListState()
     LaunchedEffect(chat.messages.size) {
         if (chat.messages.isNotEmpty()) listState.animateScrollToItem(chat.messages.lastIndex)
@@ -1060,13 +1235,30 @@ private fun ChatScreen(
             Spacer(Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(chat.title, color = PulseInk, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(if (chat.online) "в сети" else chat.subtitle, color = if (chat.online) PulseGreen else PulseMuted, fontSize = 11.sp)
+                Text(
+                    when { isPeerTyping -> "печатает…"; chat.online -> "в сети"; else -> chat.subtitle },
+                    color = if (isPeerTyping || chat.online) PulseGreen else PulseMuted,
+                    fontSize = 11.sp
+                )
             }
             IconButton(onClick = onCall) { Icon(Icons.Default.Phone, contentDescription = "Позвонить", tint = PulsePrimary) }
             IconButton(onClick = onCall) { Icon(Icons.Default.VideoCall, contentDescription = "Видеозвонок", tint = PulsePrimary) }
             IconButton(onClick = { }) { Icon(Icons.Default.MoreVert, contentDescription = "Ещё", tint = PulseMuted) }
         }
 
+        chat.messages.firstOrNull { it.pinned }?.let { pinned ->
+            Row(
+                modifier = Modifier.fillMaxWidth().background(Color(0xFFEDEFFF)).clickable { actionTarget = pinned }.padding(horizontal = 16.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.Default.PushPin, contentDescription = null, tint = PulsePrimary, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(8.dp))
+                Column {
+                    Text("Закреплённое сообщение", fontSize = 10.sp, color = PulsePrimary, fontWeight = FontWeight.SemiBold)
+                    Text(pinned.text, fontSize = 11.sp, color = PulseInk, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             if (chat.messages.isEmpty()) {
                 Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -1090,7 +1282,12 @@ private fun ChatScreen(
                         }
                     }
                     items(chat.messages, key = { it.id }) { message ->
-                        MessageBubble(message, onOpenAttachment)
+                        MessageBubble(
+                            message = message,
+                            onOpenAttachment = onOpenAttachment,
+                            onLongClick = { actionTarget = it },
+                            onReaction = { target, emoji -> onReactMessage(target, emoji) }
+                        )
                     }
                 }
             }
@@ -1104,6 +1301,18 @@ private fun ChatScreen(
                 modifier = Modifier.fillMaxWidth().background(Color.White).padding(horizontal = 18.dp, vertical = 4.dp)
             )
         }
+        replyTarget?.let { reply ->
+            Row(
+                modifier = Modifier.fillMaxWidth().background(Color.White).padding(start = 16.dp, end = 8.dp, top = 7.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f).background(Color(0xFFF0F1FF), RoundedCornerShape(8.dp)).padding(8.dp)) {
+                    Text("Ответ на сообщение", color = PulsePrimary, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                    Text(reply.text, color = PulseInk, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                IconButton(onClick = { replyTarget = null }) { Icon(Icons.Default.Close, contentDescription = "Отменить ответ") }
+            }
+        }
         Row(
             modifier = Modifier.fillMaxWidth().background(Color.White).padding(horizontal = 9.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -1111,7 +1320,10 @@ private fun ChatScreen(
             IconButton(onClick = onAttachment) { Icon(Icons.Default.AttachFile, contentDescription = "Прикрепить", tint = PulseMuted) }
             TextField(
                 value = draft,
-                onValueChange = { draft = it },
+                onValueChange = {
+                    draft = it
+                    onTypingChange(it.isNotBlank())
+                },
                 modifier = Modifier.weight(1f),
                 placeholder = { Text("Сообщение…", color = PulseMuted, fontSize = 14.sp) },
                 shape = RoundedCornerShape(22.dp),
@@ -1119,7 +1331,7 @@ private fun ChatScreen(
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                 keyboardActions = KeyboardActions(onSend = {
                     val ready = draft.trim()
-                    if (ready.isNotEmpty()) { onSend(ready); draft = "" }
+                    if (ready.isNotEmpty()) { onSend(ready, replyTarget); draft = ""; replyTarget = null; onTypingChange(false) }
                 }),
                 colors = TextFieldDefaults.colors(
                     focusedContainerColor = PulseBackground,
@@ -1135,7 +1347,7 @@ private fun ChatScreen(
                     if (isRecordingVoice) onVoiceToggle()
                     else {
                         val ready = draft.trim()
-                        if (ready.isNotEmpty()) { onSend(ready); draft = "" }
+                        if (ready.isNotEmpty()) { onSend(ready, replyTarget); draft = ""; replyTarget = null; onTypingChange(false) }
                         else onVoiceToggle()
                     }
                 },
@@ -1150,10 +1362,64 @@ private fun ChatScreen(
             }
         }
     }
+
+    actionTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { actionTarget = null },
+            title = { Text(if (target.deleted) "Сообщение удалено" else "Действия с сообщением") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    if (!target.deleted) {
+                        TextButton(onClick = { replyTarget = target; actionTarget = null }) { Text("Ответить") }
+                        if (target.attachment == null) {
+                            if (target.serverId != null) TextButton(onClick = { onForwardMessage(target); actionTarget = null }) { Text("Переслать") }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                            listOf("👍", "❤️", "😂", "😮", "😢", "🔥").forEach { emoji ->
+                                TextButton(onClick = { onReactMessage(target, emoji); actionTarget = null }) { Text(emoji) }
+                            }
+                        }
+                        TextButton(onClick = { onPinMessage(target, !target.pinned); actionTarget = null }) {
+                            Text(if (target.pinned) "Открепить" else "Закрепить")
+                        }
+                        if (target.isMine && target.serverId != null && target.messageType == "text") {
+                            TextButton(onClick = { editDraft = target.text; editTarget = target; actionTarget = null }) { Text("Изменить") }
+                            TextButton(onClick = { onDeleteMessage(target); actionTarget = null }) { Text("Удалить") }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { actionTarget = null }) { Text("Закрыть") } }
+        )
+    }
+
+    editTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { editTarget = null },
+            title = { Text("Изменить сообщение") },
+            text = {
+                OutlinedTextField(value = editDraft, onValueChange = { editDraft = it }, minLines = 2, maxLines = 5)
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val cleaned = editDraft.trim()
+                    if (cleaned.isNotEmpty()) onEditMessage(target, cleaned)
+                    editTarget = null
+                }) { Text("Сохранить") }
+            },
+            dismissButton = { TextButton(onClick = { editTarget = null }) { Text("Отмена") } }
+        )
+    }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun MessageBubble(message: MessageUi, onOpenAttachment: (AttachmentUi) -> Unit) {
+private fun MessageBubble(
+    message: MessageUi,
+    onOpenAttachment: (AttachmentUi) -> Unit,
+    onLongClick: (MessageUi) -> Unit,
+    onReaction: (MessageUi, String) -> Unit
+) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = if (message.isMine) Arrangement.End else Arrangement.Start
@@ -1167,9 +1433,19 @@ private fun MessageBubble(message: MessageUi, onOpenAttachment: (AttachmentUi) -
                 bottomStart = if (message.isMine) 17.dp else 5.dp
             ),
             shadowElevation = 1.dp,
-            modifier = Modifier.fillMaxWidth(0.84f)
+            modifier = Modifier.fillMaxWidth(0.84f).combinedClickable(
+                onClick = {},
+                onLongClick = { onLongClick(message) }
+            )
         ) {
             Column(modifier = Modifier.padding(horizontal = 13.dp, vertical = 9.dp)) {
+                if (!message.replyPreview.isNullOrBlank() && !message.deleted) {
+                    Column(Modifier.fillMaxWidth().background(Color(0x1A5865E8), RoundedCornerShape(7.dp)).padding(7.dp)) {
+                        Text("Ответ на сообщение", color = PulsePrimary, fontSize = 9.sp, fontWeight = FontWeight.SemiBold)
+                        Text(message.replyPreview!!, color = PulseInk, fontSize = 10.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                    Spacer(Modifier.height(6.dp))
+                }
                 if (message.attachment != null) {
                     val attachment = message.attachment
                     Row(
@@ -1219,8 +1495,23 @@ private fun MessageBubble(message: MessageUi, onOpenAttachment: (AttachmentUi) -
                     if (message.attachment != null) Spacer(Modifier.height(7.dp))
                     Text(message.text, color = PulseInk, fontSize = 14.sp, lineHeight = 19.sp)
                 }
+                if (message.reactions.isNotEmpty()) {
+                    Spacer(Modifier.height(3.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
+                        message.reactions.forEach { reaction ->
+                            Surface(
+                                color = if (reaction.reactedByMe) Color(0xFFDCE0FF) else PulseBackground,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.clickable { onReaction(message, reaction.emoji) }
+                            ) {
+                                Text("${reaction.emoji} ${reaction.count}", modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp), fontSize = 10.sp, color = PulseInk)
+                            }
+                        }
+                    }
+                }
                 Spacer(Modifier.height(4.dp))
                 Row(modifier = Modifier.align(Alignment.End), verticalAlignment = Alignment.CenterVertically) {
+                    if (message.edited) Text("изменено · ", color = PulseMuted, fontSize = 9.sp)
                     Text(message.time, color = PulseMuted, fontSize = 9.sp)
                     if (message.isMine) {
                         Spacer(Modifier.width(4.dp))
@@ -1318,9 +1609,15 @@ private fun CallsScreen(onCall: (String) -> Unit) {
 }
 
 @Composable
-private fun ProfileScreen(email: String? = null, onSignOut: (() -> Unit)? = null, onSignIn: (() -> Unit)? = null) {
+private fun ProfileScreen(
+    email: String? = null,
+    showOnlineStatus: Boolean = true,
+    showLastSeen: Boolean = true,
+    onPrivacyChanged: (Boolean, Boolean) -> Unit = { _, _ -> },
+    onSignOut: (() -> Unit)? = null,
+    onSignIn: (() -> Unit)? = null
+) {
     var notifications by remember { mutableStateOf(true) }
-    var showOnline by remember { mutableStateOf(true) }
     var saveMedia by remember { mutableStateOf(false) }
     Column(modifier = Modifier.fillMaxSize()) {
         Text("Профиль", modifier = Modifier.padding(start = 20.dp, top = 20.dp, bottom = 18.dp), color = PulseInk, fontSize = 26.sp, fontWeight = FontWeight.Bold)
@@ -1343,14 +1640,15 @@ private fun ProfileScreen(email: String? = null, onSignOut: (() -> Unit)? = null
         }
         Text("НАСТРОЙКИ", modifier = Modifier.padding(start = 21.dp, top = 22.dp, bottom = 8.dp), color = PulseMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
         SettingToggle(Icons.Default.Notifications, "Уведомления", "Звуки и уведомления о сообщениях", notifications) { notifications = it }
-        SettingToggle(Icons.Default.Shield, "Конфиденциальность", "Показывать статус «в сети»", showOnline) { showOnline = it }
+        SettingToggle(Icons.Default.Shield, "Статус «в сети»", "Разрешить видеть, когда вы онлайн", showOnlineStatus) { onPrivacyChanged(it, showLastSeen) }
+        SettingToggle(Icons.Default.Person, "Время посещения", "Показывать последнее посещение", showLastSeen) { onPrivacyChanged(showOnlineStatus, it) }
         SettingToggle(Icons.Default.Image, "Автозагрузка медиа", "Сохранять фото и видео на устройстве", saveMedia) { saveMedia = it }
         Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Default.Settings, contentDescription = null, tint = PulseMuted)
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text("О приложении", color = PulseInk, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                Text("Pulse Messenger · версия 1.1.0", color = PulseMuted, fontSize = 11.sp)
+                Text("Pulse Messenger · версия 1.0.0", color = PulseMuted, fontSize = 11.sp)
             }
         }
         Spacer(Modifier.weight(1f))

@@ -18,7 +18,20 @@ data class MessageUi(
     val read: Boolean = true,
     val deliveryStatus: DeliveryStatus = if (read) DeliveryStatus.READ else DeliveryStatus.SENT,
     val messageType: String = "text",
-    val attachment: AttachmentUi? = null
+    val attachment: AttachmentUi? = null,
+    val serverId: String? = null,
+    val replyToServerId: String? = null,
+    val replyPreview: String? = null,
+    val edited: Boolean = false,
+    val deleted: Boolean = false,
+    val pinned: Boolean = false,
+    val reactions: List<MessageReaction> = emptyList()
+)
+
+data class MessageReaction(
+    val emoji: String,
+    val count: Int,
+    val reactedByMe: Boolean
 )
 
 enum class ChatKind { PERSONAL, GROUP, CHANNEL }
@@ -35,7 +48,8 @@ data class ChatUi(
     val pinned: Boolean = false,
     val muted: Boolean = false,
     val kind: ChatKind = ChatKind.PERSONAL,
-    val messages: List<MessageUi> = emptyList()
+    val messages: List<MessageUi> = emptyList(),
+    val otherUserId: String? = null
 )
 
 data class ContactUi(
