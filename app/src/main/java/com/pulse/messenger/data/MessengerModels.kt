@@ -61,6 +61,7 @@ data class ContactUi(
 
 enum class MainTab(val label: String) {
     CHATS("Чаты"),
+    FEED("Лента"),
     CONTACTS("Контакты"),
     CALLS("Звонки"),
     PROFILE("Профиль")

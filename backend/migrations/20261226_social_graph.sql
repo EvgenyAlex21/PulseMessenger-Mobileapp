@@ -1,4 +1,4 @@
--- Pulse Messenger 1.0.0: friend requests and friend list.
+-- Pulse Messenger 2.1.0: friend requests and friend list.
 create table if not exists public.friend_requests (
   id uuid primary key default gen_random_uuid(),
   sender_id uuid not null references auth.users(id) on delete cascade,

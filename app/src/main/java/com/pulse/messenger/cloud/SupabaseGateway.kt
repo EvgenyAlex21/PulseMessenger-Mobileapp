@@ -40,6 +40,7 @@ sealed class AuthOutcome {
 data class CloudProfile(val id: String, val displayName: String, val username: String?)
 data class FriendUi(val id: String, val displayName: String, val username: String?, val avatarUrl: String? = null)
 data class FriendRequestUi(val requestId: String, val user: FriendUi, val incoming: Boolean)
+data class SocialPostUi(val id: String, val authorId: String, val authorName: String, val username: String?, val body: String, val createdAt: String, val likes: Int, val likedByMe: Boolean)
 data class CloudUserProfile(
     val id: String,
     val displayName: String,
@@ -592,6 +593,37 @@ class SupabaseGateway(
         val response = request("POST", "rest/v1/rpc/respond_friend_request", session = session, body = JSONObject().put("p_request_id", requestId).put("p_accept", accept))
         if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
         GatewayResult(value = true)
+    }
+
+    suspend fun loadSocialFeed(session: SupabaseSession): GatewayResult<List<SocialPostUi>> = withContext(Dispatchers.IO) {
+        val response = request("POST", "rest/v1/rpc/list_social_feed", session = session, body = JSONObject())
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        val array = runCatching { JSONArray(response.second) }.getOrElse { return@withContext GatewayResult(error = "Не удалось разобрать ленту." ) }
+        GatewayResult(value = (0 until array.length()).mapNotNull { i ->
+            val row = array.optJSONObject(i) ?: return@mapNotNull null
+            SocialPostUi(
+                id = row.optString("post_id"), authorId = row.optString("author_id"),
+                authorName = row.optString("author_name", "Пользователь"),
+                username = row.optString("username").takeIf { it.isNotBlank() && it != "null" },
+                body = row.optString("body"), createdAt = row.optString("created_at"),
+                likes = row.optInt("likes_count"), likedByMe = row.optBoolean("liked_by_me")
+            )
+        })
+    }
+
+    suspend fun createSocialPost(session: SupabaseSession, body: String): GatewayResult<String> = withContext(Dispatchers.IO) {
+        val clean = body.trim()
+        if (clean.isBlank()) return@withContext GatewayResult(error = "Напишите текст публикации.")
+        if (clean.length > 2000) return@withContext GatewayResult(error = "Публикация не должна превышать 2000 символов.")
+        val response = request("POST", "rest/v1/rpc/create_social_post", session = session, body = JSONObject().put("p_body", clean))
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        GatewayResult(value = response.second.trim().trim('"').takeIf { it.isNotBlank() })
+    }
+
+    suspend fun toggleSocialPostLike(session: SupabaseSession, postId: String): GatewayResult<Boolean> = withContext(Dispatchers.IO) {
+        val response = request("POST", "rest/v1/rpc/toggle_social_post_like", session = session, body = JSONObject().put("p_post_id", postId))
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        GatewayResult(value = response.second.trim().equals("true", ignoreCase = true))
     }
 
     suspend fun createChat(session: SupabaseSession, type: String, title: String?, memberIds: List<String>): GatewayResult<String> = withContext(Dispatchers.IO) {

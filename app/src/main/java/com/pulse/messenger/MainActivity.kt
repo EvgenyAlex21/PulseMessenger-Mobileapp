@@ -72,6 +72,8 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.VideoCall
 import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material3.AlertDialog
 import androidx.compose.ui.window.Dialog
 import androidx.compose.material3.Card
@@ -128,6 +130,7 @@ import com.pulse.messenger.cloud.SupabaseGateway
 import com.pulse.messenger.cloud.CloudUserProfile
 import com.pulse.messenger.cloud.FriendUi
 import com.pulse.messenger.cloud.FriendRequestUi
+import com.pulse.messenger.cloud.SocialPostUi
 import com.pulse.messenger.cloud.SupabaseSession
 import java.util.UUID
 import java.io.File
@@ -806,6 +809,7 @@ private fun MessengerApp(
                                 Icon(
                                     imageVector = when (tab) {
                                         MainTab.CHATS -> Icons.Default.Chat
+                                        MainTab.FEED -> Icons.Default.Home
                                         MainTab.CONTACTS -> Icons.Default.Contacts
                                         MainTab.CALLS -> Icons.Default.Call
                                         MainTab.PROFILE -> Icons.Default.Person
@@ -1032,6 +1036,14 @@ private fun MessengerApp(
                         onOpen = { selectedChatId = it.id },
                         onNewChat = { showNewChat = true }
                     )
+                    MainTab.FEED -> if (session != null && gateway != null) {
+                        SocialFeedScreen(gateway = gateway, session = session)
+                    } else {
+                        Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text("Социальная лента", color = PulseInk, fontSize = 23.sp, fontWeight = FontWeight.Bold)
+                            Text("Войдите в облачный аккаунт, чтобы публиковать записи и видеть ленту.", color = PulseMuted, modifier = Modifier.padding(top = 8.dp))
+                        }
+                    }
                     MainTab.CONTACTS -> if (session != null && gateway != null) {
                         FriendHubScreen(
                             gateway = gateway,
@@ -1262,6 +1274,82 @@ private fun AttachmentViewerDialog(content: MediaViewerContent, onDismiss: () ->
                         update = { it.player = activePlayer },
                         modifier = Modifier.fillMaxWidth().height(if (content.mimeType.startsWith("video/")) 320.dp else 150.dp)
                     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SocialFeedScreen(gateway: SupabaseGateway, session: SupabaseSession) {
+    val scope = rememberCoroutineScope()
+    var posts by remember(session.userId) { mutableStateOf<List<SocialPostUi>>(emptyList()) }
+    var draft by remember { mutableStateOf("") }
+    var loading by remember { mutableStateOf(true) }
+    var publishing by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    suspend fun refresh() {
+        loading = true
+        val result = gateway.loadSocialFeed(session)
+        posts = result.value.orEmpty()
+        error = result.error
+        loading = false
+    }
+    LaunchedEffect(session.userId) { refresh() }
+    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("Лента", color = PulseInk, fontSize = 25.sp, fontWeight = FontWeight.Bold)
+            TextButton(onClick = { scope.launch { refresh() } }) { Text("Обновить") }
+        }
+        Card(colors = CardDefaults.cardColors(containerColor = Color.White), modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(12.dp)) {
+                OutlinedTextField(
+                    value = draft, onValueChange = { draft = it.take(2000) }, modifier = Modifier.fillMaxWidth(),
+                    placeholder = { Text("Что нового?") }, minLines = 3, maxLines = 6
+                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("${draft.length}/2000", color = PulseMuted, fontSize = 11.sp)
+                    FilledIconButton(enabled = draft.isNotBlank() && !publishing, onClick = {
+                        scope.launch {
+                            publishing = true
+                            val result = gateway.createSocialPost(session, draft)
+                            if (result.error == null) { draft = ""; refresh() } else error = result.error
+                            publishing = false
+                        }
+                    }) { Icon(Icons.Default.Send, contentDescription = "Опубликовать") }
+                }
+            }
+        }
+        error?.let { Text(it, color = Color(0xFFB3261E), fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp)) }
+        if (loading) Text("Загружаем публикации…", color = PulseMuted, modifier = Modifier.padding(top = 16.dp))
+        else if (posts.isEmpty()) Text("Пока здесь пусто. Опубликуйте первую запись!", color = PulseMuted, modifier = Modifier.padding(top = 20.dp))
+        else LazyColumn(Modifier.fillMaxSize().padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            items(posts, key = { it.id }) { post ->
+                Card(colors = CardDefaults.cardColors(containerColor = Color.White), modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(14.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.size(38.dp).background(PulsePrimary.copy(alpha = .14f), CircleShape), contentAlignment = Alignment.Center) {
+                                Text(post.authorName.take(1).uppercase(), color = PulsePrimary, fontWeight = FontWeight.Bold)
+                            }
+                            Column(Modifier.weight(1f).padding(start = 10.dp)) {
+                                Text(post.authorName, color = PulseInk, fontWeight = FontWeight.SemiBold)
+                                Text("@${post.username ?: "user"} · ${post.createdAt.replace('T', ' ').take(16)}", color = PulseMuted, fontSize = 11.sp)
+                            }
+                        }
+                        Text(post.body, color = PulseInk, fontSize = 15.sp, modifier = Modifier.padding(top = 12.dp))
+                        Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            TextButton(onClick = {
+                                scope.launch {
+                                    val result = gateway.toggleSocialPostLike(session, post.id)
+                                    if (result.error != null) error = result.error else refresh()
+                                }
+                            }) {
+                                Icon(Icons.Default.Favorite, contentDescription = null, tint = if (post.likedByMe) Color(0xFFE34B68) else PulseMuted)
+                                Spacer(Modifier.width(5.dp))
+                                Text(post.likes.toString(), color = PulseMuted)
+                            }
+                        }
+                    }
                 }
             }
         }

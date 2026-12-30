@@ -248,6 +248,21 @@ supabase functions deploy livekit-token
 
 Android `versionName=2.0.0`, `versionCode=11`. See CHANGELOG for changes.
 
-## Pulse Messenger 1.0.0 — Friends
+## Pulse Messenger 1.0.0 — Social Feed
+
+The 1.0.0 release adds a cloud-backed text feed:
+
+- Publish text posts (up to 2,000 characters).
+- Browse the latest 100 posts with author details and timestamps.
+- Like and unlike posts; like counts and your own like state are displayed.
+- The feed is available in the **Лента** bottom-navigation tab after signing in.
+
+### Supabase migration
+
+Apply `backend/migrations/20261226_social_feed.sql` in the Supabase SQL Editor after the previous migrations. It creates `social_posts` and `social_post_likes`, enables row-level security, and exposes the `list_social_feed`, `create_social_post`, and `toggle_social_post_like` RPC functions to authenticated users.
+
+This release supports text-only posts. Image/video publishing, comments, stories, and feed pagination are future work. The migration and live Supabase integration must be tested in the target Supabase project before production use.
+
+## Pulse Messenger 2.1.0 — Friends
 
 Apply `backend/migrations/20261226_social_graph.sql` in the Supabase SQL Editor after the base schema and earlier migrations. The Contacts tab becomes the Friends hub: add a person by `@username`, accept or decline incoming requests, see outgoing requests, and open a personal chat with an accepted friend. The feature uses authenticated RPCs and RLS; no service-role key belongs in the Android app.
