@@ -58,12 +58,18 @@ Deno.serve(async (req) => {
 
   const admin = createClient(supabaseUrl, serviceKey);
   const { data: room, error: roomError } = await admin.from("group_call_rooms")
-    .select("id,chat_id,livekit_room,status").eq("id", body.room_id).maybeSingle();
+    .select("id,chat_id,livekit_room,status,created_by").eq("id", body.room_id).maybeSingle();
   if (roomError || !room || room.status === "ended") return json({ error: "room_not_found" }, 404);
 
   const { data: membership } = await admin.from("chat_members").select("user_id")
     .eq("chat_id", room.chat_id).eq("user_id", userData.user.id).maybeSingle();
   if (!membership) return json({ error: "forbidden" }, 403);
+
+  const { error: participantError } = await admin.from("group_call_participants").upsert({
+    room_id: room.id, user_id: userData.user.id, role: userData.user.id === room.created_by ? "host" : "participant",
+    joined_at: new Date().toISOString(), left_at: null,
+  }, { onConflict: "room_id,user_id" });
+  if (participantError) return json({ error: "participant_registration_failed" }, 500);
 
   const token = await signLiveKitToken(apiKey, apiSecret, userData.user.id, room.livekit_room);
   return json({ token, server_url: livekitUrl, room_name: room.livekit_room, expires_in: 600 });

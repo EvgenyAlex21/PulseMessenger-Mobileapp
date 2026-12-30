@@ -71,6 +71,7 @@ import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.VideoCall
+import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material3.AlertDialog
 import androidx.compose.ui.window.Dialog
 import androidx.compose.material3.Card
@@ -140,6 +141,7 @@ import androidx.media3.ui.PlayerView
 import com.google.firebase.messaging.FirebaseMessaging
 import com.pulse.messenger.push.PulseMessagingService
 import com.pulse.messenger.calls.CallController
+import com.pulse.messenger.calls.GroupCallDialog
 import com.pulse.messenger.calls.ActiveCallUi
 import org.webrtc.SurfaceViewRenderer
 import androidx.compose.ui.window.DialogProperties
@@ -303,6 +305,8 @@ private fun MessengerApp(
         if (gateway != null && session != null) CallController(context, gateway, session, scope) else null
     }
     var pendingOutgoingCall by remember { mutableStateOf<Triple<String, String, Boolean>?>(null) }
+    var groupCallCredentials by remember { mutableStateOf<SupabaseGateway.GroupRoomToken?>(null) }
+    var groupCallTitle by remember { mutableStateOf("Групповой звонок") }
     val callPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { grants ->
@@ -853,6 +857,24 @@ private fun MessengerApp(
                             requestOutgoingCall(peerId, selectedChat.title, video)
                         }
                     },
+                    onGroupCall = {
+                        if (gateway == null || session == null || selectedChat.kind != ChatKind.GROUP) {
+                            Toast.makeText(context, "Групповые звонки доступны в облачных групповых чатах.", Toast.LENGTH_LONG).show()
+                        } else {
+                            scope.launch {
+                                val room = gateway.createGroupCallRoom(session, selectedChat.id)
+                                if (!room.isSuccess || room.value == null) {
+                                    Toast.makeText(context, room.error ?: "Не удалось создать конференцию.", Toast.LENGTH_LONG).show()
+                                } else {
+                                    val token = gateway.fetchGroupCallToken(session, room.value.id)
+                                    if (token.isSuccess && token.value != null) {
+                                        groupCallTitle = selectedChat.title
+                                        groupCallCredentials = token.value
+                                    } else Toast.makeText(context, token.error ?: "Не удалось получить токен конференции.", Toast.LENGTH_LONG).show()
+                                }
+                            }
+                        }
+                    },
                     onSend = { text, replyTo ->
                         val now = LocalMessengerStore.currentTime()
                         val optimistic = MessageUi(
@@ -1066,6 +1088,10 @@ private fun MessengerApp(
                 }
             }
         }
+    }
+
+    groupCallCredentials?.let { credentials ->
+        GroupCallDialog(credentials = credentials, roomTitle = groupCallTitle, onDismiss = { groupCallCredentials = null })
     }
 
     callController?.activeCall?.let { call ->
@@ -1436,6 +1462,7 @@ private fun ChatScreen(
     chat: ChatUi,
     onBack: () -> Unit,
     onCall: (Boolean) -> Unit,
+    onGroupCall: () -> Unit = {},
     onSend: (String, MessageUi?) -> Unit,
     onAttachment: () -> Unit,
     onVoiceToggle: () -> Unit,
@@ -1476,8 +1503,12 @@ private fun ChatScreen(
                     fontSize = 11.sp
                 )
             }
-            IconButton(onClick = { onCall(false) }) { Icon(Icons.Default.Phone, contentDescription = "Позвонить", tint = PulsePrimary) }
-            IconButton(onClick = { onCall(true) }) { Icon(Icons.Default.VideoCall, contentDescription = "Видеозвонок", tint = PulsePrimary) }
+            if (chat.kind == ChatKind.PERSONAL) {
+                IconButton(onClick = { onCall(false) }) { Icon(Icons.Default.Phone, contentDescription = "Позвонить", tint = PulsePrimary) }
+                IconButton(onClick = { onCall(true) }) { Icon(Icons.Default.VideoCall, contentDescription = "Видеозвонок", tint = PulsePrimary) }
+            } else if (chat.kind == ChatKind.GROUP) {
+                IconButton(onClick = onGroupCall) { Icon(Icons.Default.Groups, contentDescription = "Групповой звонок", tint = PulsePrimary) }
+            }
             IconButton(onClick = { }) { Icon(Icons.Default.MoreVert, contentDescription = "Ещё", tint = PulseMuted) }
         }
 

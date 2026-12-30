@@ -132,7 +132,7 @@ APK ожидается в `app/build/outputs/apk/debug/app-debug.apk`.
 - Kotlin 2.0.21, JDK 17
 - Android Gradle Plugin 8.7.3, Gradle 8.9
 - Jetpack Compose + Material 3
-- OkHttp 4.12.0, Kotlin Coroutines 1.9.0
+- OkHttp 4.12.0, Kotlin Coroutines 1.0.0
 - Supabase Auth, PostgREST, Realtime, Storage
 - Firebase Cloud Messaging (опционально)
 - WebRTC Android SDK `io.github.webrtc-sdk:android:150.7871.10`
@@ -190,7 +190,7 @@ supabase functions deploy send-push --no-verify-jwt
 - APK не приложен; локальная сборка требует Android SDK и Gradle dependencies.
 
 
-## Pulse Messenger 1.0.0 — инфраструктура групповых звонков (SFU)
+## Pulse Messenger 1.8.0 — инфраструктура групповых звонков (SFU)
 
 В этой версии добавлена серверная основа для групповых конференций на LiveKit SFU:
 
@@ -213,6 +213,20 @@ supabase functions deploy livekit-token
 
 5. Клиент сначала вызывает `start-group-call` с `chat_id`, затем `livekit-token` с возвращённым `room.id`. Полученные `server_url` и `token` предназначены для LiveKit SDK.
 
-### Честный статус 1.0.0
+### Честный статус 1.8.0
 
 Это серверная инфраструктура и контракты для перехода от 1:1 P2P к SFU. Android UI/LiveKit SDK ещё не подключены: групповые аудио-/видеозвонки не следует считать готовыми в этой версии. Следующий шаг — интегрировать LiveKit Android SDK в экран звонка, реализовать публикацию/подписку на треки, сетку участников, управление ролями и синхронизацию завершения комнаты.
+
+
+## Pulse Messenger 1.0.0 — групповые конференции LiveKit
+
+В Android-клиент добавлена зависимость `io.livekit:livekit-android:2.32.0` и `LiveKitGroupCallClient`. В облачном групповом чате появилась кнопка группового звонка: клиент создаёт комнату через `start-group-call`, получает краткоживущий JWT через `livekit-token`, подключается к SFU и публикует микрофон. В панели доступны включение/выключение микрофона и камеры.
+
+Перед запуском:
+1. Разверните миграцию `backend/migrations/20261226_group_calls_sfu.sql`.
+2. Разверните Edge Functions `start-group-call` и `livekit-token`.
+3. Установите Secrets `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET` в Supabase.
+4. Убедитесь, что URL LiveKit начинается с `wss://` и доступен устройствам.
+5. Синхронизируйте Gradle — добавлен Maven Central и JitPack.
+
+Важно: в 1.0.0 подключён реальный SFU-аудиоканал и управление публикацией микрофона/камеры. Отображение удалённых видеотреков в сетке участников, демонстрация экрана именно в групповой комнате, список участников в UI и обработчик выхода участника ещё требуют следующего этапа. Существующие индивидуальные WebRTC-звонки сохранены.

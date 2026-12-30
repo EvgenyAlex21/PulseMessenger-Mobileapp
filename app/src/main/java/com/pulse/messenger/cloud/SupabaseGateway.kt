@@ -618,6 +618,30 @@ class SupabaseGateway(
     }
 
 
+    data class GroupRoomCreated(val id: String, val livekitRoom: String)
+
+    data class GroupRoomToken(val token: String, val serverUrl: String, val roomName: String, val expiresIn: Long)
+
+    suspend fun createGroupCallRoom(session: SupabaseSession, chatId: String): GatewayResult<GroupRoomCreated> = withContext(Dispatchers.IO) {
+        val response = request("POST", "functions/v1/start-group-call", session = session, body = JSONObject().put("chat_id", chatId))
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        val room = runCatching { JSONObject(response.second).getJSONObject("room") }.getOrNull()
+            ?: return@withContext GatewayResult(error = "Сервер не вернул комнату конференции.")
+        GatewayResult(value = GroupRoomCreated(room.optString("id"), room.optString("livekit_room")))
+    }
+
+    suspend fun fetchGroupCallToken(session: SupabaseSession, roomId: String): GatewayResult<GroupRoomToken> = withContext(Dispatchers.IO) {
+        val response = request("POST", "functions/v1/livekit-token", session = session, body = JSONObject().put("room_id", roomId))
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        val json = runCatching { JSONObject(response.second) }.getOrNull()
+            ?: return@withContext GatewayResult(error = "Сервер вернул некорректный токен конференции.")
+        val token = json.optString("token")
+        val url = json.optString("server_url")
+        val name = json.optString("room_name")
+        if (token.isBlank() || url.isBlank() || name.isBlank()) return@withContext GatewayResult(error = "Не получены параметры LiveKit.")
+        GatewayResult(value = GroupRoomToken(token, url, name, json.optLong("expires_in", 600)))
+    }
+
     suspend fun fetchTurnCredentials(session: SupabaseSession): GatewayResult<TurnCredentials> = withContext(Dispatchers.IO) {
         val response = request("POST", "functions/v1/turn-credentials", session = session, body = JSONObject())
         if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))

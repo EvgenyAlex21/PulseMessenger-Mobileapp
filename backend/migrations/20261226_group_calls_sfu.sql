@@ -1,4 +1,4 @@
--- Pulse Messenger 1.0.0: persistent group-call rooms for an SFU (LiveKit).
+-- Pulse Messenger 1.8.0: persistent group-call rooms for an SFU (LiveKit).
 create table if not exists public.group_call_rooms (
   id uuid primary key default gen_random_uuid(),
   chat_id uuid not null references public.chats(id) on delete cascade,
