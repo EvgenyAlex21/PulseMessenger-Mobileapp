@@ -1,4 +1,4 @@
--- Pulse Messenger 1.0.0: authenticated 1:1 WebRTC call signaling.
+-- Pulse Messenger 1.6.0: authenticated 1:1 WebRTC call signaling.
 -- Run in Supabase SQL Editor. Signaling rows contain SDP/ICE only; media stays peer-to-peer.
 
 create table if not exists public.call_sessions (

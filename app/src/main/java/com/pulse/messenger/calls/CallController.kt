@@ -1,6 +1,8 @@
 package com.pulse.messenger.calls
 
 import android.content.Context
+import android.content.Intent
+import android.app.NotificationManager
 import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
@@ -28,6 +30,7 @@ internal data class ActiveCallUi(
     val microphoneEnabled: Boolean = true,
     val cameraEnabled: Boolean = true,
     val remoteVideoAvailable: Boolean = false,
+    val isScreenSharing: Boolean = false,
     val startedAtMillis: Long = System.currentTimeMillis()
 )
 
@@ -49,15 +52,18 @@ internal class CallController(
     private var incomingWatchJob: Job? = null
     private var signalingJob: Job? = null
     private var lastSignalCursor = 0L
+    @Volatile private var preferredIncomingCallId: String? = null
 
-    fun startListening() {
+    fun startListening(preferredCallId: String? = null) {
+        if (!preferredCallId.isNullOrBlank()) preferredIncomingCallId = preferredCallId
         if (incomingWatchJob?.isActive == true) return
         incomingWatchJob = scope.launch {
             while (isActive) {
                 if (activeCall == null) {
-                    val result = gateway.findIncomingCall(session)
+                    val result = gateway.findIncomingCall(session, preferredIncomingCallId)
                     val incoming = result.value
                     if (incoming != null && incoming.status == "ringing") {
+                        preferredIncomingCallId = null
                         val callerName = gateway.loadProfilePreview(session, incoming.callerId).value?.displayName ?: "Входящий вызов"
                         activeCall = ActiveCallUi(
                             id = incoming.id,
@@ -96,6 +102,7 @@ internal class CallController(
                 gateway.updateCallSession(session, row.id, status = "ended")
                 return@launch
             }
+            PulseCallForegroundService.start(appContext, isVideo)
             engine?.createOffer(
                 onCreated = { sdp ->
                     scope.launch {
@@ -117,6 +124,7 @@ internal class CallController(
     fun acceptIncoming() {
         val current = activeCall ?: return
         if (!current.incoming) return
+        cancelCallNotification(current.id)
         scope.launch {
             activeCall = current.copy(statusText = "Подключаемся…")
             var call = gateway.getCallSession(session, current.id).value
@@ -143,6 +151,7 @@ internal class CallController(
                 gateway.updateCallSession(session, current.id, status = "ended")
                 return@launch
             }
+            PulseCallForegroundService.start(appContext, current.isVideo)
             engine?.acceptOffer(
                 offerSdp = offer,
                 onAnswerCreated = { sdp ->
@@ -165,6 +174,7 @@ internal class CallController(
     fun declineIncoming() {
         val current = activeCall ?: return
         if (!current.incoming) return
+        cancelCallNotification(current.id)
         scope.launch {
             gateway.updateCallSession(session, current.id, status = "rejected")
             finishLocal()
@@ -173,6 +183,7 @@ internal class CallController(
 
     fun hangUp() {
         val current = activeCall ?: return
+        cancelCallNotification(current.id)
         scope.launch {
             gateway.updateCallSession(session, current.id, status = "ended")
             finishLocal()
@@ -192,6 +203,35 @@ internal class CallController(
         val next = !current.cameraEnabled
         engine?.setCameraEnabled(next)
         activeCall = current.copy(cameraEnabled = next)
+    }
+
+    fun startScreenShare(permissionData: Intent): Boolean {
+        val current = activeCall ?: return false
+        if (!current.isVideo || current.incoming) return false
+        PulseCallForegroundService.enableScreenProjection(
+            appContext,
+            onReady = {
+                val started = engine?.startScreenShare(permissionData) == true
+                if (started) activeCall = activeCall?.copy(isScreenSharing = true)
+                else {
+                    PulseCallForegroundService.start(appContext, video = true, screen = false)
+                    setStatus("Не удалось запустить захват экрана")
+                }
+            },
+            onError = { error ->
+                setStatus("Демонстрация экрана недоступна: $error")
+                PulseCallForegroundService.start(appContext, video = true, screen = false)
+            }
+        )
+        return true
+    }
+
+    fun stopScreenShare() {
+        val current = activeCall ?: return
+        if (engine?.stopScreenShare() == true) {
+            activeCall = current.copy(isScreenSharing = false)
+            PulseCallForegroundService.start(appContext, current.isVideo, screen = false)
+        }
     }
 
     fun bindRemoteRenderer(renderer: SurfaceViewRenderer) {
@@ -226,6 +266,13 @@ internal class CallController(
                 },
                 onRemoteVideo = {
                     mainHandler.post { activeCall = activeCall?.copy(remoteVideoAvailable = true) }
+                },
+                onScreenShareStopped = {
+                    mainHandler.post {
+                        engine?.restoreCameraAfterScreenShare()
+                        activeCall = activeCall?.copy(isScreenSharing = false)
+                        activeCall?.let { PulseCallForegroundService.start(appContext, it.isVideo, screen = false) }
+                    }
                 }
             )
             true
@@ -296,12 +343,21 @@ internal class CallController(
         activeCall = activeCall?.copy(statusText = message)
     }
 
+    private fun cancelCallNotification(callId: String) {
+        runCatching {
+            val manager = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            manager.cancel(callId.hashCode())
+        }
+    }
+
     @Suppress("DEPRECATION")
     private fun finishLocal() {
+        activeCall?.id?.let(::cancelCallNotification)
         signalingJob?.cancel()
         signalingJob = null
         engine?.close()
         engine = null
+        PulseCallForegroundService.stop(appContext)
         runCatching {
             audioManager.isSpeakerphoneOn = false
             audioManager.mode = AudioManager.MODE_NORMAL
@@ -315,6 +371,7 @@ internal class CallController(
         signalingJob?.cancel()
         engine?.close()
         engine = null
+        PulseCallForegroundService.stop(appContext)
         runCatching {
             audioManager.isSpeakerphoneOn = false
             audioManager.mode = AudioManager.MODE_NORMAL

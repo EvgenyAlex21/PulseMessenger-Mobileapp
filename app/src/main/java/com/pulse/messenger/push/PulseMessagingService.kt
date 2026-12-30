@@ -1,12 +1,14 @@
 package com.pulse.messenger.push
 
 import android.app.NotificationChannel
+import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.Build
 import androidx.core.app.NotificationCompat
+import androidx.core.app.Person
 import androidx.core.app.NotificationManagerCompat
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
@@ -43,6 +45,11 @@ class PulseMessagingService : FirebaseMessagingService() {
     override fun onMessageReceived(message: RemoteMessage) {
         super.onMessageReceived(message)
         val data = message.data
+        if (data["event_type"] == "incoming_call") {
+            showIncomingCall(data)
+            return
+        }
+
         val title = message.notification?.title ?: data["title"] ?: "Pulse Messenger"
         val body = message.notification?.body ?: data["body"] ?: "Новое сообщение"
         val chatId = data["chat_id"]
@@ -73,7 +80,7 @@ class PulseMessagingService : FirebaseMessagingService() {
         }
         val pendingIntent = PendingIntent.getActivity(
             this,
-            data["chat_id"]?.hashCode() ?: 0,
+            chatId?.hashCode() ?: 0,
             openApp,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
@@ -89,6 +96,59 @@ class PulseMessagingService : FirebaseMessagingService() {
         runCatching {
             NotificationManagerCompat.from(this).notify(data["message_id"]?.hashCode() ?: System.currentTimeMillis().toInt(), notification)
         }
+    }
+
+    private fun showIncomingCall(data: Map<String, String>) {
+        val callId = data["call_id"] ?: return
+        val callType = data["call_type"] ?: "audio"
+        val callerName = data["title"] ?: "Входящий вызов"
+        val body = data["body"] ?: if (callType == "video") "Входящий видеозвонок" else "Входящий аудиозвонок"
+        val channelId = "pulse_calls"
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            manager.createNotificationChannel(
+                NotificationChannel(channelId, "Входящие звонки", NotificationManager.IMPORTANCE_HIGH).apply {
+                    description = "Входящие аудио- и видеозвонки Pulse Messenger"
+                    lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                    setBypassDnd(false)
+                }
+            )
+        }
+
+        fun callIntent(action: String): PendingIntent {
+            val intent = Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                putExtra(MainActivity.EXTRA_CALL_ID, callId)
+                putExtra(MainActivity.EXTRA_CALL_ACTION, action)
+            }
+            val requestCode = 70_000 + callId.hashCode() * 31 + action.hashCode()
+            return PendingIntent.getActivity(
+                this,
+                requestCode,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        }
+
+        val openPending = callIntent("open")
+        val acceptPending = callIntent("accept")
+        val declinePending = callIntent("decline")
+        val notification = NotificationCompat.Builder(this, channelId)
+            .setSmallIcon(android.R.drawable.sym_action_call)
+            .setContentTitle(callerName)
+            .setContentText(body)
+            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setOngoing(true)
+            .setAutoCancel(false)
+            .setTimeoutAfter(55_000L)
+            .setContentIntent(openPending)
+            .setFullScreenIntent(openPending, true)
+            .addAction(android.R.drawable.sym_action_call, "Ответить", acceptPending)
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Отклонить", declinePending)
+            .build()
+        runCatching { NotificationManagerCompat.from(this).notify(callId.hashCode(), notification) }
     }
 
     companion object {

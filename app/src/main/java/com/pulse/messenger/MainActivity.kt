@@ -2,6 +2,7 @@ package com.pulse.messenger
 
 import android.Manifest
 import android.content.Intent
+import android.media.projection.MediaProjectionManager
 import android.content.pm.PackageManager
 import android.media.MediaRecorder
 import android.net.Uri
@@ -154,10 +155,15 @@ private val PulseGreen = Color(0xFF2DBE88)
 
 class MainActivity : ComponentActivity() {
     private var notificationChatId by mutableStateOf<String?>(null)
+    private var notificationCallId by mutableStateOf<String?>(null)
+    private var notificationCallAction by mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         notificationChatId = intent.getStringExtra(EXTRA_OPEN_CHAT_ID)
+        notificationCallId = intent.getStringExtra(EXTRA_CALL_ID)
+        notificationCallAction = intent.getStringExtra(EXTRA_CALL_ACTION)
+        configureCallLockScreen(!notificationCallId.isNullOrBlank())
         val store = LocalMessengerStore(this)
         val sessionStore = SecureSessionStore(this)
         val gateway = SupabaseGateway(BuildConfig.SUPABASE_URL, BuildConfig.SUPABASE_PUBLISHABLE_KEY)
@@ -191,6 +197,8 @@ class MainActivity : ComponentActivity() {
                         gateway = gateway,
                         session = activeSession,
                         initialChatId = notificationChatId,
+                        initialCallId = notificationCallId,
+                        initialCallAction = notificationCallAction,
                         onSignOut = {
                             scope.launch {
                                 gateway.markOffline(activeSession)
@@ -231,10 +239,27 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         notificationChatId = intent.getStringExtra(EXTRA_OPEN_CHAT_ID)
+        notificationCallId = intent.getStringExtra(EXTRA_CALL_ID)
+        notificationCallAction = intent.getStringExtra(EXTRA_CALL_ACTION)
+        configureCallLockScreen(!notificationCallId.isNullOrBlank())
+    }
+
+    @Suppress("DEPRECATION")
+    private fun configureCallLockScreen(enabled: Boolean) {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(enabled)
+            setTurnScreenOn(enabled)
+        } else {
+            val flags = android.view.WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                android.view.WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+            if (enabled) window.addFlags(flags) else window.clearFlags(flags)
+        }
     }
 
     companion object {
         const val EXTRA_OPEN_CHAT_ID = "com.pulse.messenger.OPEN_CHAT_ID"
+        const val EXTRA_CALL_ID = "com.pulse.messenger.CALL_ID"
+        const val EXTRA_CALL_ACTION = "com.pulse.messenger.CALL_ACTION"
     }
 }
 
@@ -260,6 +285,8 @@ private fun MessengerApp(
     gateway: SupabaseGateway? = null,
     session: SupabaseSession? = null,
     initialChatId: String? = null,
+    initialCallId: String? = null,
+    initialCallAction: String? = null,
     onSignOut: (() -> Unit)? = null,
     onSignIn: (() -> Unit)? = null
 ) {
@@ -294,6 +321,29 @@ private fun MessengerApp(
         }
     }
 
+    var pendingIncomingCallAccept by remember { mutableStateOf(false) }
+    val incomingCallPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants ->
+        val current = callController?.activeCall
+        val audioGranted = grants[Manifest.permission.RECORD_AUDIO] == true ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        val cameraGranted = current?.isVideo != true || grants[Manifest.permission.CAMERA] == true ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        if (pendingIncomingCallAccept && audioGranted && cameraGranted) callController?.acceptIncoming()
+        else if (pendingIncomingCallAccept) callController?.declineIncoming()
+        pendingIncomingCallAccept = false
+    }
+    val screenCaptureLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val data = result.data
+        if (result.resultCode == android.app.Activity.RESULT_OK && data != null) {
+            val started = callController?.startScreenShare(data) == true
+            if (!started) Toast.makeText(context, "Не удалось начать демонстрацию экрана.", Toast.LENGTH_LONG).show()
+        }
+    }
+
     fun requestOutgoingCall(peerUserId: String, peerName: String, video: Boolean) {
         val needed = buildList {
             if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
@@ -310,7 +360,38 @@ private fun MessengerApp(
         }
     }
 
-    LaunchedEffect(callController) { callController?.startListening() }
+    LaunchedEffect(callController, initialCallId) { callController?.startListening(initialCallId) }
+
+    var handledCallActionKey by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(initialCallId, callController?.activeCall?.id) {
+        if (!initialCallId.isNullOrBlank() && callController?.activeCall?.id == initialCallId) {
+            val manager = context.getSystemService(android.content.Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+            manager.cancel(initialCallId.hashCode())
+        }
+    }
+    LaunchedEffect(initialCallId, initialCallAction, callController?.activeCall?.id) {
+        val call = callController?.activeCall
+        val actionKey = "${initialCallId.orEmpty()}:${initialCallAction.orEmpty()}"
+        if (initialCallAction in setOf("accept", "decline") &&
+            !initialCallId.isNullOrBlank() && call != null && call.id == initialCallId && call.incoming &&
+            handledCallActionKey != actionKey
+        ) {
+            handledCallActionKey = actionKey
+            if (initialCallAction == "decline") {
+                callController?.declineIncoming()
+            } else {
+                val required = buildList {
+                    if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) add(Manifest.permission.RECORD_AUDIO)
+                    if (call.isVideo && ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) add(Manifest.permission.CAMERA)
+                }
+                if (required.isEmpty()) callController?.acceptIncoming()
+                else {
+                    pendingIncomingCallAccept = true
+                    incomingCallPermissionLauncher.launch(required.toTypedArray())
+                }
+            }
+        }
+    }
     LaunchedEffect(currentTab, session?.userId) {
         if (currentTab == MainTab.CALLS && gateway != null && session != null) {
             callHistory = gateway.loadCallHistory(session).value.orEmpty()
@@ -995,7 +1076,12 @@ private fun MessengerApp(
             onDecline = { callController.declineIncoming() },
             onHangUp = { callController.hangUp() },
             onToggleMic = { callController.toggleMicrophone() },
-            onToggleCamera = { callController.toggleCamera() }
+            onToggleCamera = { callController.toggleCamera() },
+            onStartScreenShare = {
+                val manager = context.getSystemService(android.content.Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                screenCaptureLauncher.launch(manager.createScreenCaptureIntent())
+            },
+            onStopScreenShare = { callController?.stopScreenShare() }
         )
     }
 
@@ -1721,7 +1807,9 @@ private fun CallOverlay(
     onDecline: () -> Unit,
     onHangUp: () -> Unit,
     onToggleMic: () -> Unit,
-    onToggleCamera: () -> Unit
+    onToggleCamera: () -> Unit,
+    onStartScreenShare: () -> Unit,
+    onStopScreenShare: () -> Unit
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     var elapsedSeconds by remember(call.id) { mutableStateOf(0) }
@@ -1748,6 +1836,7 @@ private fun CallOverlay(
                     Text(if (call.isVideo) "Видеозвонок" else "Аудиозвонок", color = Color.White.copy(alpha = 0.72f), fontSize = 14.sp)
                     Text(call.peerName, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 25.sp)
                     Text(if (call.incoming) call.statusText else "$timeLabel · ${call.statusText}", color = Color(0xFFBFC5D8), fontSize = 13.sp)
+                    if (call.isScreenSharing) Text("Вы демонстрируете экран", color = Color(0xFF81E6B5), fontSize = 12.sp)
                 }
 
                 if (call.isVideo && !call.incoming) {
@@ -1791,8 +1880,16 @@ private fun CallOverlay(
                             Text(if (call.microphoneEnabled) "Микрофон: вкл." else "Микрофон: выкл.", color = Color.White, fontSize = 11.sp)
                         }
                         if (call.isVideo) {
-                            TextButton(onClick = onToggleCamera, modifier = Modifier.weight(1f)) {
-                                Text(if (call.cameraEnabled) "Камера: вкл." else "Камера: выкл.", color = Color.White, fontSize = 11.sp)
+                            if (!call.isScreenSharing) {
+                                TextButton(onClick = onToggleCamera, modifier = Modifier.weight(1f)) {
+                                    Text(if (call.cameraEnabled) "Камера: вкл." else "Камера: выкл.", color = Color.White, fontSize = 11.sp)
+                                }
+                            }
+                            TextButton(
+                                onClick = if (call.isScreenSharing) onStopScreenShare else onStartScreenShare,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(if (call.isScreenSharing) "Экран: стоп" else "Показать экран", color = if (call.isScreenSharing) Color(0xFF81E6B5) else Color.White, fontSize = 11.sp)
                             }
                         }
                         FilledIconButton(onClick = onHangUp, modifier = Modifier.size(64.dp), shape = CircleShape, colors = androidx.compose.material3.IconButtonDefaults.filledIconButtonColors(containerColor = Color(0xFFD94B58))) {

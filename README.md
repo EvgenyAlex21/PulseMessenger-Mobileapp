@@ -1,8 +1,8 @@
-# Pulse Messenger — Android 1.0.0
+# Pulse Messenger — Android 1.6.0
 
 Android-мессенджер на Kotlin и Jetpack Compose. Проект содержит локальный демо-режим и Supabase backend для многопользовательской переписки: авторизацию, личные/групповые чаты, сообщения, приватные вложения и realtime-обновления.
 
-## Что добавлено в 1.0.0
+## Что добавлено в 1.6.0
 
 - 1:1 аудио- и видеозвонки на WebRTC с peer-to-peer передачей медиа.
 - Вызов из личного облачного чата, входящий экран, принятие, отклонение и завершение звонка.
@@ -103,7 +103,7 @@ APK ожидается в `app/build/outputs/apk/debug/app-debug.apk`.
 
 **Ограничение проверки:** сборка в среде подготовки архива не завершилась: Gradle Wrapper не смог разрешить `services.gradle.org` (`UnknownHostException`), Android SDK здесь не настроен. Поэтому полный Android build и запуск на устройстве не подтверждены. `ProfileRules.kt` отдельно компилируется Kotlin-компилятором и проходит smoke-тесты; XML AndroidManifest и strings.xml проходят XML-разбор. Полная компиляция Android-клиента требует зависимостей Android/Compose и не подтверждена.
 
-## Звонки и сетевые настройки 1.0.0
+## Звонки и сетевые настройки 1.6.0
 
 1. Добавьте `app/src/main/AndroidManifest.xml` permissions для RECORD_AUDIO и CAMERA (уже включены в проект); Android спросит разрешения при первом звонке.
 2. Для теста на двух устройствах создайте личный чат между двумя облачными аккаунтами. Нажмите телефон/видеокамеру в заголовке чата.
@@ -116,7 +116,7 @@ APK ожидается в `app/build/outputs/apk/debug/app-debug.apk`.
 
 - Профиль редактируется только после входа в облачный аккаунт; локальный демо-профиль остаётся демонстрационным.
 - Аватары находятся в публичном bucket, поэтому не загружайте туда конфиденциальные изображения.
-- В 1.0.0 WebRTC peer-to-peer звонки добавлены, но требуют обязательного тестирования на реальных устройствах и сетях; TURN следует настроить перед production.
+- В 1.6.0 WebRTC peer-to-peer звонки добавлены, но требуют обязательного тестирования на реальных устройствах и сетях; TURN следует настроить перед production.
 
 ## Ограничения 1.4.0
 
@@ -163,3 +163,28 @@ pulse_messenger_android/
 ├── secrets.properties.example
 └── gradle/
 ```
+
+
+## Pulse Messenger 1.0.0
+
+### Новое
+- Демонстрация экрана в активном видеозвонке через Android MediaProjection и замену outgoing WebRTC video track.
+- Foreground service для микрофона/камеры/MediaProjection во время звонка в фоне.
+- Входящие звонки через data-only Firebase Cloud Messaging.
+- Call notification с действиями «Ответить» и «Отклонить», обработкой разрешений на микрофон/камеру и ограниченным временем показа.
+- Расширен `send-push`: он обрабатывает INSERT для `messages` и `call_sessions`.
+
+### Обновление Supabase
+Повторного SQL не требуется для этих функций. В Supabase Dashboard → Database → Webhooks добавьте отдельный webhook для `public.call_sessions`, событие `INSERT`, endpoint Edge Function `send-push` и тот же заголовок `x-pulse-webhook-secret`, что используется webhook сообщений. Повторно разверните функцию:
+
+```bash
+supabase functions deploy send-push --no-verify-jwt
+```
+
+В Firebase оставьте `google-services.json` в `app/`. Убедитесь, что в Supabase Secrets настроены `FIREBASE_SERVICE_ACCOUNT` и `PULSE_WEBHOOK_SECRET`. Для фоновых звонков приложение использует foreground service; для демонстрации экрана Android каждый раз показывает системный диалог MediaProjection.
+
+### Ограничения 1.0.0
+- Текущая WebRTC-сессия по-прежнему 1:1. Групповая конференция с несколькими удалёнными участниками и SFU не включена.
+- Экран можно демонстрировать в видеозвонке, но нет отдельной панели миниатюр/удалённых участников.
+- Доставка full-screen call intent зависит от версии Android, разрешений и политики ОС. Если полноэкранный режим недоступен, уведомление всё равно содержит действия звонка.
+- APK не приложен; локальная сборка требует Android SDK и Gradle dependencies.

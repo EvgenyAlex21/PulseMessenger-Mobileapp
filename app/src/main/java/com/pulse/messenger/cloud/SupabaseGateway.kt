@@ -726,10 +726,11 @@ class SupabaseGateway(
         GatewayResult(value = row.toCallSessionData())
     }
 
-    suspend fun findIncomingCall(session: SupabaseSession): GatewayResult<CallSessionData?> = withContext(Dispatchers.IO) {
+    suspend fun findIncomingCall(session: SupabaseSession, requestedCallId: String? = null): GatewayResult<CallSessionData?> = withContext(Dispatchers.IO) {
+        val callFilter = requestedCallId?.takeIf { it.isNotBlank() }?.let { "&id=eq.${enc(it)}" }.orEmpty()
         val response = request(
             "GET", "rest/v1/call_sessions?select=id,caller_id,callee_id,call_type,status,offer_sdp,answer_sdp" +
-                "&callee_id=eq.${enc(session.userId)}&status=eq.ringing&order=created_at.asc&limit=1",
+                "&callee_id=eq.${enc(session.userId)}&status=eq.ringing$callFilter&order=created_at.asc&limit=1",
             session = session
         )
         if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))

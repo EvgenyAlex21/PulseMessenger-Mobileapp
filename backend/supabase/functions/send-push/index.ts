@@ -55,7 +55,7 @@ async function getFcmAccessToken(serviceAccount: Record<string, string>): Promis
   });
   const data = await response.json();
   if (!response.ok || !data.access_token) throw new Error("Unable to obtain Firebase OAuth access token");
-  cachedAccessToken = { token: data.access_token, expiresAt: Date.now() + Number(data.expires_in ?? 3600) * 1000 };
+  cachedAccessToken = { token: data.access_token as string, expiresAt: Date.now() + Number(data.expires_in ?? 3600) * 1000 };
   return data.access_token as string;
 }
 
@@ -73,6 +73,56 @@ function notificationBody(message: Record<string, unknown>) {
   }
 }
 
+async function sendToTokens(
+  tokens: string[],
+  data: Record<string, string>,
+  serviceAccount: Record<string, string>,
+  ttlSeconds = 3600,
+) {
+  if (!tokens.length) return { sent: 0, invalidTokens: [] as string[] };
+  const accessToken = await getFcmAccessToken(serviceAccount);
+  const invalidTokens: string[] = [];
+  let sent = 0;
+  for (let offset = 0; offset < tokens.length; offset += 100) {
+    const batch = tokens.slice(offset, offset + 100);
+    const results = await Promise.all(batch.map(async (token) => {
+      const response = await fetch(
+        `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(serviceAccount.project_id)}/messages:send`,
+        {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${accessToken}`,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({
+            message: {
+              token,
+              data,
+              android: {
+                priority: "HIGH",
+                ttl: `${ttlSeconds}s`,
+              },
+            },
+          }),
+        },
+      );
+      const responseBody = await response.text();
+      if (response.ok) return { ok: true, token };
+      if (responseBody.includes("UNREGISTERED") || responseBody.includes("registration-token-not-registered")) {
+        return { ok: false, invalid: true, token };
+      }
+      console.error("FCM send failed", response.status, responseBody.slice(0, 250));
+      return { ok: false, token };
+    }));
+    for (const result of results) {
+      if (result.ok) sent++;
+      else if ("invalid" in result && result.invalid) invalidTokens.push(String(result.token));
+    }
+  }
+  if (invalidTokens.length) await adminDb.from("push_tokens").delete().in("token", invalidTokens);
+  return { sent, invalidTokens };
+}
+
 Deno.serve(async (request) => {
   if (request.method !== "POST") return new Response("Method not allowed", { status: 405 });
   if (!webhookSecret || request.headers.get("x-pulse-webhook-secret") !== webhookSecret) {
@@ -81,14 +131,41 @@ Deno.serve(async (request) => {
 
   try {
     const event = await request.json();
-    const message = event?.record as Record<string, unknown> | undefined;
-    if (event?.type !== "INSERT" || event?.table !== "messages" || !message?.id || !message?.chat_id || !message?.sender_id) {
-      return Response.json({ ignored: true });
+    if (event?.type !== "INSERT" || !event?.record?.id) return Response.json({ ignored: true });
+    const record = event.record as Record<string, unknown>;
+    const serviceAccount = JSON.parse(serviceAccountJson) as Record<string, string>;
+
+    if (event.table === "call_sessions") {
+      if (record.status !== "ringing" || !record.caller_id || !record.callee_id || !record.call_type) {
+        return Response.json({ ignored: true });
+      }
+      const callerId = String(record.caller_id);
+      const calleeId = String(record.callee_id);
+      if (callerId === calleeId) return Response.json({ ignored: true });
+      const [{ data: caller }, { data: tokenRows, error: tokenError }] = await Promise.all([
+        adminDb.from("profiles").select("display_name,username").eq("id", callerId).maybeSingle(),
+        adminDb.from("push_tokens").select("token").eq("user_id", calleeId),
+      ]);
+      if (tokenError) throw tokenError;
+      const tokens = [...new Set((tokenRows ?? []).map((row) => row.token as string).filter(Boolean))];
+      const callerName = String(caller?.display_name || caller?.username || "Пользователь").slice(0, 80);
+      const isVideo = record.call_type === "video";
+      const result = await sendToTokens(tokens, {
+        event_type: "incoming_call",
+        call_id: String(record.id),
+        caller_id: callerId,
+        call_type: isVideo ? "video" : "audio",
+        title: callerName,
+        body: isVideo ? "Входящий видеозвонок" : "Входящий аудиозвонок",
+      }, serviceAccount, 65);
+      return Response.json({ sent: result.sent, invalidTokensRemoved: result.invalidTokens.length, event: "incoming_call" });
     }
 
-    const serviceAccount = JSON.parse(serviceAccountJson) as Record<string, string>;
-    const chatId = String(message.chat_id);
-    const senderId = String(message.sender_id);
+    if (event.table !== "messages" || !record.chat_id || !record.sender_id) {
+      return Response.json({ ignored: true });
+    }
+    const chatId = String(record.chat_id);
+    const senderId = String(record.sender_id);
     const [{ data: chat }, { data: sender }, { data: members }] = await Promise.all([
       adminDb.from("chats").select("title,type").eq("id", chatId).maybeSingle(),
       adminDb.from("profiles").select("display_name").eq("id", senderId).maybeSingle(),
@@ -96,63 +173,21 @@ Deno.serve(async (request) => {
     ]);
     const recipientIds = (members ?? []).map((member) => member.user_id as string);
     if (!recipientIds.length) return Response.json({ sent: 0 });
-
     const { data: tokenRows, error: tokenError } = await adminDb
       .from("push_tokens").select("token").in("user_id", recipientIds);
     if (tokenError) throw tokenError;
     const tokens = [...new Set((tokenRows ?? []).map((row) => row.token as string).filter(Boolean))];
-    if (!tokens.length) return Response.json({ sent: 0 });
-
-    const accessToken = await getFcmAccessToken(serviceAccount);
     const title = String(chat?.title || sender?.display_name || "Pulse Messenger").slice(0, 80);
-    const body = notificationBody(message);
-    const invalidTokens: string[] = [];
-    let sent = 0;
-
-    for (let offset = 0; offset < tokens.length; offset += 100) {
-      const batch = tokens.slice(offset, offset + 100);
-      const results = await Promise.all(batch.map(async (token) => {
-        const response = await fetch(
-          `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(serviceAccount.project_id)}/messages:send`,
-          {
-            method: "POST",
-            headers: {
-              authorization: `Bearer ${accessToken}`,
-              "content-type": "application/json",
-            },
-            body: JSON.stringify({
-              message: {
-                token,
-                data: {
-                  title,
-                  body,
-                  chat_id: chatId,
-                  message_id: String(message.id),
-                  message_type: String(message.message_type ?? "text"),
-                },
-                android: { priority: "HIGH" },
-              },
-            }),
-          },
-        );
-        const responseBody = await response.text();
-        if (response.ok) return { ok: true, token };
-        if (responseBody.includes("UNREGISTERED")) {
-          return { ok: false, invalid: true, token };
-        }
-        console.error("FCM send failed", response.status, responseBody.slice(0, 250));
-        return { ok: false, token };
-      }));
-      for (const result of results) {
-        if (result.ok) sent++;
-        else if ("invalid" in result && result.invalid) invalidTokens.push(String(result.token));
-      }
-    }
-
-    if (invalidTokens.length) {
-      await adminDb.from("push_tokens").delete().in("token", invalidTokens);
-    }
-    return Response.json({ sent, invalidTokensRemoved: invalidTokens.length });
+    const body = notificationBody(record);
+    const result = await sendToTokens(tokens, {
+      event_type: "new_message",
+      title,
+      body,
+      chat_id: chatId,
+      message_id: String(record.id),
+      message_type: String(record.message_type ?? "text"),
+    }, serviceAccount, 3600);
+    return Response.json({ sent: result.sent, invalidTokensRemoved: result.invalidTokens.length });
   } catch (error) {
     console.error("send-push failed", error);
     return Response.json({ error: "Push delivery failed" }, { status: 500 });

@@ -1,6 +1,8 @@
 package com.pulse.messenger.calls
 
 import android.content.Context
+import android.content.Intent
+import android.media.projection.MediaProjection
 import android.util.Log
 import org.webrtc.AudioSource
 import org.webrtc.AudioTrack
@@ -14,6 +16,8 @@ import org.webrtc.MediaConstraints
 import org.webrtc.PeerConnection
 import org.webrtc.PeerConnectionFactory
 import org.webrtc.RtpReceiver
+import org.webrtc.RtpSender
+import org.webrtc.ScreenCapturerAndroid
 import org.webrtc.RtpTransceiver
 import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
@@ -37,7 +41,8 @@ class WebRtcCallClient(
     private val turnCredential: String,
     private val onIceCandidate: (IceCandidate) -> Unit,
     private val onConnectionState: (String) -> Unit,
-    private val onRemoteVideo: (VideoTrack) -> Unit
+    private val onRemoteVideo: (VideoTrack) -> Unit,
+    private val onScreenShareStopped: () -> Unit = {}
 ) : PeerConnection.Observer {
     private val appContext = context.applicationContext
     private val disposed = AtomicBoolean(false)
@@ -48,6 +53,8 @@ class WebRtcCallClient(
     private val audioTrack: AudioTrack
     private var videoSource: VideoSource? = null
     private var videoTrack: VideoTrack? = null
+    private var videoSender: RtpSender? = null
+    private var screenCaptureActive = false
     private var videoCapturer: VideoCapturer? = null
     private var surfaceTextureHelper: SurfaceTextureHelper? = null
     private var remoteRenderer: SurfaceViewRenderer? = null
@@ -101,17 +108,86 @@ class WebRtcCallClient(
         val backCamera = enumerator.deviceNames.firstOrNull { enumerator.isBackFacing(it) }
         val cameraName = frontCamera ?: backCamera ?: return
         val capturer = enumerator.createCapturer(cameraName, null) ?: return
+        replaceVideoCapturer(capturer, "PulseCameraCapture")
+    }
+
+    private fun replaceVideoCapturer(capturer: VideoCapturer, threadName: String) {
+        releaseVideoCapturer()
         val source = factory.createVideoSource(false)
-        val textureHelper = SurfaceTextureHelper.create("PulseCameraCapture", eglBase.eglBaseContext)
-        capturer.initialize(textureHelper, appContext, source.capturerObserver)
-        runCatching { capturer.startCapture(1280, 720, 24) }
-            .onFailure { Log.w(TAG, "Could not start camera capture", it) }
-        val track = factory.createVideoTrack("pulse-camera", source).apply { setEnabled(true) }
-        peerConnection.addTrack(track, listOf("pulse-stream"))
-        videoSource = source
-        surfaceTextureHelper = textureHelper
-        videoCapturer = capturer
-        videoTrack = track
+        val textureHelper = SurfaceTextureHelper.create(threadName, eglBase.eglBaseContext)
+        try {
+            capturer.initialize(textureHelper, appContext, source.capturerObserver)
+            capturer.startCapture(1280, 720, if (capturer is ScreenCapturerAndroid) 15 else 24)
+            val track = factory.createVideoTrack(
+                if (capturer is ScreenCapturerAndroid) "pulse-screen" else "pulse-camera",
+                source
+            ).apply { setEnabled(true) }
+            val sender = videoSender
+            if (sender == null) {
+                videoSender = peerConnection.addTrack(track, listOf("pulse-stream"))
+                    ?: error("Не удалось добавить видеодорожку WebRTC")
+            } else if (!sender.setTrack(track, false)) {
+                error("Не удалось переключить видеодорожку WebRTC")
+            }
+            videoSource = source
+            surfaceTextureHelper = textureHelper
+            videoCapturer = capturer
+            videoTrack = track
+        } catch (error: Exception) {
+            runCatching { capturer.stopCapture() }
+            runCatching { capturer.dispose() }
+            runCatching { textureHelper.dispose() }
+            runCatching { source.dispose() }
+            throw error
+        }
+    }
+
+    private fun releaseVideoCapturer() {
+        runCatching { videoSender?.setTrack(null, false) }
+        runCatching { videoCapturer?.stopCapture() }
+        runCatching { videoCapturer?.dispose() }
+        runCatching { videoTrack?.dispose() }
+        runCatching { videoSource?.dispose() }
+        runCatching { surfaceTextureHelper?.dispose() }
+        videoCapturer = null
+        videoTrack = null
+        videoSource = null
+        surfaceTextureHelper = null
+    }
+
+    /** Starts an Android MediaProjection capture and replaces the outgoing camera track. */
+    fun startScreenShare(permissionData: Intent): Boolean {
+        if (disposed.get() || !videoEnabled || screenCaptureActive) return false
+        return runCatching {
+            val capturer = ScreenCapturerAndroid(permissionData, object : MediaProjection.Callback() {
+                override fun onStop() {
+                    val wasActive = screenCaptureActive
+                    screenCaptureActive = false
+                    if (wasActive) onScreenShareStopped()
+                }
+            })
+            replaceVideoCapturer(capturer, "PulseScreenCapture")
+            screenCaptureActive = true
+            true
+        }.getOrElse {
+            Log.e(TAG, "Could not start screen sharing", it)
+            false
+        }
+    }
+
+    fun stopScreenShare(): Boolean {
+        if (!screenCaptureActive || disposed.get()) return false
+        screenCaptureActive = false
+        return restoreCameraAfterScreenShare()
+    }
+
+    fun restoreCameraAfterScreenShare(): Boolean {
+        if (disposed.get()) return false
+        return runCatching {
+            releaseVideoCapturer()
+            createCameraTrack()
+            videoCapturer != null
+        }.getOrDefault(false)
     }
 
     fun createOffer(onCreated: (String) -> Unit, onError: (String) -> Unit) {
@@ -245,11 +321,10 @@ class WebRtcCallClient(
         runCatching { remoteVideoTrack?.let { track -> remoteRenderer?.let(track::removeSink) } }
         runCatching { remoteRenderer?.release() }
         remoteRenderer = null
-        runCatching { videoCapturer?.stopCapture() }
-        runCatching { videoCapturer?.dispose() }
-        runCatching { surfaceTextureHelper?.dispose() }
-        runCatching { videoTrack?.dispose() }
-        runCatching { videoSource?.dispose() }
+        screenCaptureActive = false
+        releaseVideoCapturer()
+        runCatching { videoSender?.setTrack(null, false) }
+        videoSender = null
         runCatching { audioTrack.dispose() }
         runCatching { audioSource.dispose() }
         runCatching { peerConnection.close() }

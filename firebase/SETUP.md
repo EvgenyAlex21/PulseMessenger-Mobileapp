@@ -10,3 +10,8 @@ Google Services Gradle plugin применяется условно, когда 
 
 
 FCM требует устройство с Google Play services (или Android Emulator с Google APIs). После добавления файла проверьте, что Android package name в Firebase совпадает в точности с `com.pulse.messenger`.
+
+
+## Входящие звонки
+
+Для входящих вызовов создайте второй Supabase Database Webhook: `public.call_sessions` → `INSERT`, используя тот же URL функции `send-push` и заголовок `x-pulse-webhook-secret`. Функция отправит data-only FCM только пользователю `callee_id` и только для новых строк со статусом `ringing`. На устройстве требуется разрешение на уведомления. Полноэкранное отображение зависит от разрешения Android `USE_FULL_SCREEN_INTENT` и ограничений версии Android; действия в уведомлении открывают Pulse и продолжают принятие/отклонение после проверки runtime permissions.

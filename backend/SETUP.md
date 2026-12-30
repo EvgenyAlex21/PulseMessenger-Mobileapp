@@ -78,13 +78,22 @@ supabase functions deploy send-push --no-verify-jwt
 
 В Supabase Dashboard откройте Database → Webhooks и создайте webhook:
 
+Создайте **два Database Webhook** на один и тот же Edge Function endpoint:
+
+**Webhook сообщений**
 - Table: `public.messages`
 - Event: `INSERT`
+
+**Webhook входящих звонков**
+- Table: `public.call_sessions`
+- Event: `INSERT`
+
+Для обоих:
 - Type: Supabase Edge Function / HTTP POST
 - Function URL: `https://YOUR_PROJECT_REF.supabase.co/functions/v1/send-push`
 - Custom header: `x-pulse-webhook-secret: YOUR_RANDOM_SECRET` (тот же secret, что установлен в Edge Function)
 
-Edge Function получает событие вставки сообщения, определяет участников чата кроме отправителя, получает их FCM-токены и отправляет data-only push через Firebase Cloud Messaging HTTP v1 API. Невалидные/отозванные токены удаляются. Секрет webhook и сервисный JSON хранятся только в Supabase secrets.
+Edge Function различает события по имени таблицы. Для сообщения она адресует push всем остальным участникам чата; для нового вызова — только `callee_id` и только при `status = ringing`. Для звонка уходит data-only FCM с приоритетом HIGH и TTL 65 секунд. Android создаёт отдельное уведомление категории CALL с действиями «Ответить» и «Отклонить». Невалидные/отозванные токены удаляются. Секрет webhook и сервисный JSON хранятся только в Supabase secrets.
 
 ## 7. Realtime, реакции, закрепления и presence
 
@@ -139,3 +148,12 @@ WEBRTC_TURN_URL=turn:turn.example.com:3478?transport=udp
 ```
 
 The Edge Function validates the Supabase access token and returns temporary username/credential values. The shared secret remains in Supabase secrets. Configure matching endpoint and shared secret on coturn. Consider both UDP and TCP/TLS TURN listeners, rate limits, monitoring and credential rotation for production.
+
+## 9. Фоновые звонки и демонстрация экрана (1.0.0)
+
+- После принятия/начала звонка Android запускает `PulseCallForegroundService` с foreground-service type `microphone` и, для видеозвонка, `camera`. Это позволяет продолжать звонок при сворачивании приложения, пока ОС разрешает соответствующие разрешения.
+- В демонстрации экрана сначала показывается системное окно MediaProjection. Только после согласия пользователя foreground service добавляет тип `mediaProjection`; системный индикатор захвата экрана остаётся видимым.
+- Разрешения `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_MICROPHONE`, `FOREGROUND_SERVICE_CAMERA`, `FOREGROUND_SERVICE_MEDIA_PROJECTION` объявлены в AndroidManifest. Не пытайтесь запускать захват экрана без системного согласия.
+- Уведомления о входящих звонках доставляются через webhook `call_sessions INSERT`. При нажатии «Ответить» приложение проверяет/запрашивает разрешения на микрофон и камеру и только затем принимает звонок. «Отклонить» отправляет переход статуса `rejected` в Supabase.
+- Полноэкранный запуск входящего вызова зависит от политики Android и разрешения `USE_FULL_SCREEN_INTENT`; если ОС не разрешает full-screen intent, остаётся уведомление с действиями.
+- Групповые WebRTC-конференции и SFU-маршрутизация не входят в 1.0.0. Текущая WebRTC-сессия остаётся 1:1.
