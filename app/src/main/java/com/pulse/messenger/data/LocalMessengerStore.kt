@@ -28,7 +28,8 @@ class LocalMessengerStore(context: Context) {
                                     text = m.optString("text"),
                                     time = m.optString("time"),
                                     isMine = m.optBoolean("isMine"),
-                                    read = m.optBoolean("read", true)
+                                    read = m.optBoolean("read", true),
+                                    messageType = m.optString("messageType", "text")
                                 )
                             )
                         }
@@ -66,6 +67,7 @@ class LocalMessengerStore(context: Context) {
                         put("time", message.time)
                         put("isMine", message.isMine)
                         put("read", message.read)
+                        put("messageType", message.messageType)
                     }
                 )
             }

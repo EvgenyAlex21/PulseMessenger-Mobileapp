@@ -1,5 +1,6 @@
 package com.pulse.messenger.cloud
 
+import com.pulse.messenger.data.AttachmentUi
 import com.pulse.messenger.data.ChatKind
 import com.pulse.messenger.data.ChatUi
 import com.pulse.messenger.data.MessageUi
@@ -102,7 +103,7 @@ class SupabaseGateway(
     }
 
     suspend fun loadChats(session: SupabaseSession): GatewayResult<List<ChatUi>> = withContext(Dispatchers.IO) {
-        val path = "rest/v1/chats?select=id,type,title,created_at,chat_members(user_id,role),messages(id,body,sender_id,created_at)" +
+        val path = "rest/v1/chats?select=id,type,title,created_at,chat_members(user_id,role),messages(id,body,sender_id,created_at,message_type)" +
             "&order=created_at.desc&messages.order=created_at.desc&messages.limit=1"
         val chatsResponse = request("GET", path, session = session)
         if (chatsResponse.first !in 200..299) {
@@ -138,7 +139,15 @@ class SupabaseGateway(
                 ?: otherUserId?.let { names[it] }?.takeIf { it.isNotBlank() }
                 ?: "Личный чат"
             val latest = row.optJSONArray("messages")?.optJSONObject(0)
-            val latestText = latest?.optString("body")?.takeIf { it.isNotBlank() } ?: "Нет сообщений"
+            val latestBody = latest?.optString("body")?.takeIf { it.isNotBlank() && it != "null" }
+            val latestText = latestBody ?: when (latest?.optString("message_type")) {
+                "image" -> "Фотография"
+                "video" -> "Видео"
+                "audio" -> "Аудио"
+                "voice" -> "Голосовое сообщение"
+                "file" -> "Файл"
+                else -> "Нет сообщений"
+            }
             val latestTime = latest?.optString("created_at")?.let(::formatCloudTime) ?: formatCloudTime(row.optString("created_at"))
             result += ChatUi(
                 id = row.optString("id"),
@@ -157,7 +166,7 @@ class SupabaseGateway(
     suspend fun loadMessages(session: SupabaseSession, chatId: String): GatewayResult<List<MessageUi>> = withContext(Dispatchers.IO) {
         val response = request(
             "GET",
-            "rest/v1/messages?select=id,body,sender_id,created_at&chat_id=eq.${enc(chatId)}&order=created_at.asc&limit=500",
+            "rest/v1/messages?select=id,body,sender_id,created_at,message_type,message_attachments(id,storage_path,file_name,mime_type,size_bytes)&chat_id=eq.${enc(chatId)}&order=created_at.asc&limit=500",
             session = session
         )
         if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
@@ -201,6 +210,98 @@ class SupabaseGateway(
         val row = runCatching { JSONArray(response.second).optJSONObject(0) }.getOrNull()
             ?: return@withContext GatewayResult(error = "Сервер не вернул созданное сообщение.")
         GatewayResult(value = row.toCloudMessage(session.userId, messageSequence.getAndIncrement()))
+    }
+
+    /** Uploads a file to the private Storage bucket, then creates the message and attachment row. */
+    suspend fun sendAttachment(
+        session: SupabaseSession,
+        chatId: String,
+        fileName: String,
+        mimeType: String,
+        bytes: ByteArray,
+        messageType: String
+    ): GatewayResult<MessageUi> = withContext(Dispatchers.IO) {
+        if (bytes.isEmpty()) return@withContext GatewayResult(error = "Файл пустой.")
+        if (bytes.size > 30 * 1024 * 1024) return@withContext GatewayResult(error = "Максимальный размер файла — 30 МБ.")
+        if (messageType !in setOf("image", "video", "audio", "file", "voice")) {
+            return@withContext GatewayResult(error = "Неподдерживаемый тип вложения.")
+        }
+        val safeName = fileName.substringAfterLast('/').substringAfterLast('\\')
+            .replace(Regex("[^\\p{L}\\p{N}._-]"), "_").take(90).ifBlank { "attachment" }
+        val extension = safeName.substringAfterLast('.', "").takeIf { it.isNotBlank() }?.let { ".$it" }.orEmpty()
+        val storagePath = "$chatId/${java.util.UUID.randomUUID()}$extension"
+        val encodedPath = storagePath.split('/').joinToString("/") { enc(it) }
+        val uploadUrl = projectUrl.trimEnd('/') + "/storage/v1/object/pulse-media/$encodedPath"
+        val uploadRequest = Request.Builder()
+            .url(uploadUrl)
+            .header("apikey", publishableKey)
+            .header("Authorization", "Bearer ${session.accessToken}")
+            .header("x-upsert", "false")
+            .header("Content-Type", mimeType.ifBlank { "application/octet-stream" })
+            .post(bytes.toRequestBody((mimeType.ifBlank { "application/octet-stream" }).toMediaType()))
+            .build()
+        val uploadResult = try {
+            client.newCall(uploadRequest).execute().use { it.code to (it.body?.string().orEmpty()) }
+        } catch (error: Exception) {
+            0 to (error.message ?: "Ошибка загрузки файла")
+        }
+        if (uploadResult.first !in 200..299) {
+            return@withContext GatewayResult(error = errorMessage(uploadResult.second))
+        }
+
+        val messageBody = JSONObject()
+            .put("chat_id", chatId)
+            .put("sender_id", session.userId)
+            .put("body", JSONObject.NULL)
+            .put("message_type", messageType)
+        val messageResponse = request(
+            "POST", "rest/v1/messages?select=id,body,sender_id,created_at,message_type",
+            session = session, body = messageBody, prefer = "return=representation"
+        )
+        if (messageResponse.first !in 200..299) {
+            return@withContext GatewayResult(error = errorMessage(messageResponse.second))
+        }
+        val messageRow = runCatching { JSONArray(messageResponse.second).optJSONObject(0) }.getOrNull()
+            ?: return@withContext GatewayResult(error = "Сообщение создано, но сервер не вернул его идентификатор.")
+        val messageUuid = messageRow.optString("id")
+        val attachmentBody = JSONObject()
+            .put("message_id", messageUuid)
+            .put("storage_path", storagePath)
+            .put("file_name", safeName)
+            .put("mime_type", mimeType)
+            .put("size_bytes", bytes.size)
+        val attachmentResponse = request(
+            "POST", "rest/v1/message_attachments",
+            session = session, body = attachmentBody, prefer = "return=minimal"
+        )
+        if (attachmentResponse.first !in 200..299) {
+            return@withContext GatewayResult(error = "Файл загружен, но не удалось сохранить его связь с сообщением: ${errorMessage(attachmentResponse.second)}")
+        }
+        val attachment = AttachmentUi(
+            id = "", storagePath = storagePath, fileName = safeName,
+            mimeType = mimeType, sizeBytes = bytes.size.toLong()
+        )
+        GatewayResult(value = messageRow.toCloudMessage(session.userId, messageSequence.getAndIncrement()).copy(attachment = attachment))
+    }
+
+    /** Creates a short-lived URL for a private object. Default expiry is 30 minutes. */
+    suspend fun createSignedAttachmentUrl(session: SupabaseSession, storagePath: String): GatewayResult<String> = withContext(Dispatchers.IO) {
+        val encodedPath = storagePath.split('/').joinToString("/") { enc(it) }
+        val response = request(
+            "POST", "storage/v1/object/sign/pulse-media/$encodedPath",
+            session = session, body = JSONObject().put("expiresIn", 1800)
+        )
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        val signedPath = runCatching { JSONObject(response.second).optString("signedURL") }.getOrNull()
+            ?.takeIf { it.isNotBlank() }
+            ?: return@withContext GatewayResult(error = "Storage не вернул ссылку на файл.")
+        val fullUrl = when {
+            signedPath.startsWith("https://") -> signedPath
+            signedPath.startsWith("/storage/v1/") -> projectUrl.trimEnd('/') + signedPath
+            signedPath.startsWith("/") -> projectUrl.trimEnd('/') + "/storage/v1" + signedPath
+            else -> projectUrl.trimEnd('/') + "/storage/v1/" + signedPath
+        }
+        GatewayResult(value = fullUrl)
     }
 
     suspend fun searchProfiles(session: SupabaseSession, query: String): GatewayResult<List<CloudProfile>> = withContext(Dispatchers.IO) {
@@ -366,14 +467,36 @@ private fun formatCloudTime(value: String): String = runCatching {
 
 private fun JSONObject.toCloudMessage(currentUserId: String, fallbackId: Long): MessageUi {
     val senderId = optString("sender_id")
-    val body = optString("body")
+    val body = optString("body").takeUnless { it == "null" }
     val created = optString("created_at")
+    val nestedAttachments = optJSONArray("message_attachments")
+    val attachmentRow = nestedAttachments?.optJSONObject(0)
+    val attachment = attachmentRow?.let { row ->
+        AttachmentUi(
+            id = row.optString("id"),
+            storagePath = row.optString("storage_path"),
+            fileName = row.optString("file_name").ifBlank { "Вложение" },
+            mimeType = row.optString("mime_type").ifBlank { "application/octet-stream" },
+            sizeBytes = row.optLong("size_bytes")
+        )
+    }
+    val type = optString("message_type").ifBlank { "text" }
+    val displayText = body?.takeIf { it.isNotBlank() } ?: when (type) {
+        "image" -> "Фотография"
+        "video" -> "Видео"
+        "voice" -> "Голосовое сообщение"
+        "audio" -> "Аудио"
+        "file" -> "Файл"
+        else -> ""
+    }
     return MessageUi(
         id = runCatching { java.util.UUID.fromString(optString("id")).mostSignificantBits }
             .getOrElse { fallbackId },
-        text = body,
+        text = displayText,
         time = formatCloudTime(created),
         isMine = senderId == currentUserId,
-        read = false
+        read = false,
+        messageType = type,
+        attachment = attachment
     )
 }

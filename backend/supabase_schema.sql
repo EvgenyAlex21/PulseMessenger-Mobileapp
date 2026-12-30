@@ -37,13 +37,21 @@ create table if not exists public.messages (
     sender_id uuid not null references auth.users(id),
     body text,
     message_type text not null default 'text'
-        check (message_type in ('text', 'image', 'video', 'file', 'voice', 'system')),
+        check (message_type in ('text', 'image', 'video', 'audio', 'file', 'voice', 'system')),
     reply_to uuid references public.messages(id) on delete set null,
     edited_at timestamptz,
     deleted_at timestamptz,
     created_at timestamptz not null default now(),
-    constraint messages_body_or_system check (body is not null or message_type = 'system')
+    constraint messages_body_or_system check (body is not null or message_type in ('image', 'video', 'audio', 'file', 'voice', 'system'))
 );
+
+-- Keep this migration idempotent for projects that already ran an earlier schema version.
+alter table public.messages drop constraint if exists messages_message_type_check;
+alter table public.messages add constraint messages_message_type_check
+    check (message_type in ('text', 'image', 'video', 'audio', 'file', 'voice', 'system'));
+alter table public.messages drop constraint if exists messages_body_or_system;
+alter table public.messages add constraint messages_body_or_system
+    check (body is not null or message_type in ('image', 'video', 'audio', 'file', 'voice', 'system'));
 
 create table if not exists public.message_attachments (
     id uuid primary key default gen_random_uuid(),
@@ -308,9 +316,11 @@ create policy reactions_remove_self on public.message_reactions
 
 -- Private Storage bucket for chat uploads. Object names must start with the chat UUID:
 -- <chat-uuid>/<generated-file-name>. Do not make this bucket public.
-insert into storage.buckets(id, name, public)
-values ('pulse-media', 'pulse-media', false)
-on conflict (id) do nothing;
+insert into storage.buckets(id, name, public, file_size_limit)
+values ('pulse-media', 'pulse-media', false, 31457280)
+on conflict (id) do update set
+    public = false,
+    file_size_limit = 31457280;
 
 drop policy if exists pulse_media_read_members on storage.objects;
 create policy pulse_media_read_members on storage.objects

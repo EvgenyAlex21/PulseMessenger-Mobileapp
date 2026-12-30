@@ -1,11 +1,21 @@
 package com.pulse.messenger.data
 
+data class AttachmentUi(
+    val id: String,
+    val storagePath: String,
+    val fileName: String,
+    val mimeType: String,
+    val sizeBytes: Long
+)
+
 data class MessageUi(
     val id: Long,
     val text: String,
     val time: String,
     val isMine: Boolean,
-    val read: Boolean = true
+    val read: Boolean = true,
+    val messageType: String = "text",
+    val attachment: AttachmentUi? = null
 )
 
 enum class ChatKind { PERSONAL, GROUP, CHANNEL }

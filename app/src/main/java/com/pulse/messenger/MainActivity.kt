@@ -1,11 +1,19 @@
 package com.pulse.messenger
 
+import android.Manifest
+import android.content.Intent
+import android.media.MediaRecorder
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.provider.OpenableColumns
 import android.os.Handler
 import android.os.Looper
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -40,6 +48,10 @@ import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.Contacts
 import androidx.compose.material.icons.filled.DoneAll
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Mic
@@ -87,6 +99,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.pulse.messenger.data.AttachmentUi
 import com.pulse.messenger.data.ChatKind
 import com.pulse.messenger.data.ChatUi
 import com.pulse.messenger.data.ContactUi
@@ -99,7 +112,10 @@ import com.pulse.messenger.cloud.SecureSessionStore
 import com.pulse.messenger.cloud.SupabaseGateway
 import com.pulse.messenger.cloud.SupabaseSession
 import java.util.UUID
+import java.io.File
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 
 private val PulsePrimary = Color(0xFF5865E8)
@@ -197,6 +213,152 @@ private fun MessengerApp(
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
+    var showAttachmentDialog by remember { mutableStateOf(false) }
+    var attachmentUploadBusy by remember { mutableStateOf(false) }
+    var isRecordingVoice by remember { mutableStateOf(false) }
+    var voiceRecorder by remember { mutableStateOf<MediaRecorder?>(null) }
+    var voiceOutputFile by remember { mutableStateOf<File?>(null) }
+
+    fun uploadSelectedUri(uri: Uri, chatId: String) {
+        if (gateway == null || session == null || chatId !in cloudChatIds) {
+            Toast.makeText(context, "Отправка файлов доступна в облачном чате после входа в аккаунт.", Toast.LENGTH_LONG).show()
+            return
+        }
+        scope.launch {
+            attachmentUploadBusy = true
+            try {
+                val mime = context.contentResolver.getType(uri) ?: "application/octet-stream"
+                val fileName = runCatching {
+                    context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                        if (cursor.moveToFirst()) cursor.getString(0) else null
+                    }
+                }.getOrNull()?.takeIf { it.isNotBlank() } ?: "attachment"
+                val declaredSize = try {
+                    withContext(Dispatchers.IO) {
+                        context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length }
+                    } ?: -1L
+                } catch (_: Exception) {
+                    -1L
+                }
+                if (declaredSize > 30L * 1024L * 1024L) {
+                    throw IllegalArgumentException("Максимальный размер вложения — 30 МБ.")
+                }
+                val bytes = withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                } ?: throw IllegalStateException("Не удалось прочитать выбранный файл.")
+                if (bytes.size > 30 * 1024 * 1024) throw IllegalArgumentException("Максимальный размер вложения — 30 МБ.")
+                val type = when {
+                    mime.startsWith("image/") -> "image"
+                    mime.startsWith("video/") -> "video"
+                    mime.startsWith("audio/") -> "audio"
+                    else -> "file"
+                }
+                val result = gateway.sendAttachment(session, chatId, fileName, mime, bytes, type)
+                val uploaded = result.value
+                if (uploaded != null) {
+                    chats = chats.map { chat ->
+                        if (chat.id == chatId) chat.copy(
+                            lastMessage = uploaded.text,
+                            time = uploaded.time,
+                            messages = chat.messages + uploaded
+                        ) else chat
+                    }
+                    Toast.makeText(context, "Вложение отправлено", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(context, "Не удалось отправить файл: ${result.error}", Toast.LENGTH_LONG).show()
+                }
+            } catch (error: Exception) {
+                Toast.makeText(context, error.message ?: "Ошибка чтения файла", Toast.LENGTH_LONG).show()
+            } finally {
+                attachmentUploadBusy = false
+            }
+        }
+    }
+
+    val documentPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val chatId = selectedChatId
+        if (uri != null && chatId != null) uploadSelectedUri(uri, chatId)
+    }
+
+    fun startVoiceRecording() {
+        try {
+            val output = File(context.cacheDir, "pulse_voice_${System.currentTimeMillis()}.m4a")
+            val recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) MediaRecorder(context) else MediaRecorder()
+            voiceRecorder = recorder
+            voiceOutputFile = output
+            recorder.setAudioSource(MediaRecorder.AudioSource.MIC)
+            recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+            recorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+            recorder.setAudioEncodingBitRate(96_000)
+            recorder.setAudioSamplingRate(44_100)
+            recorder.setOutputFile(output.absolutePath)
+            recorder.prepare()
+            recorder.start()
+            isRecordingVoice = true
+            Toast.makeText(context, "Идёт запись голосового сообщения…", Toast.LENGTH_SHORT).show()
+        } catch (error: Exception) {
+            runCatching { voiceRecorder?.release() }
+            voiceOutputFile?.delete()
+            voiceRecorder = null
+            voiceOutputFile = null
+            isRecordingVoice = false
+            Toast.makeText(context, "Не удалось начать запись: ${error.message}", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    fun stopVoiceRecordingAndSend() {
+        val output = voiceOutputFile
+        val recorder = voiceRecorder
+        voiceRecorder = null
+        voiceOutputFile = null
+        isRecordingVoice = false
+        try {
+            recorder?.stop()
+        } catch (_: RuntimeException) {
+            Toast.makeText(context, "Запись слишком короткая и не сохранена", Toast.LENGTH_SHORT).show()
+            output?.delete()
+        } finally {
+            runCatching { recorder?.release() }
+        }
+        val chatId = selectedChatId
+        if (output != null && output.exists() && output.length() > 0 && chatId != null) {
+            if (gateway != null && session != null && chatId in cloudChatIds) {
+                scope.launch {
+                    attachmentUploadBusy = true
+                    val voiceBytes = withContext(Dispatchers.IO) { output.readBytes() }
+                    val result = gateway.sendAttachment(session, chatId, output.name, "audio/mp4", voiceBytes, "voice")
+                    result.value?.let { uploaded ->
+                        chats = chats.map { chat -> if (chat.id == chatId) chat.copy(lastMessage = uploaded.text, time = uploaded.time, messages = chat.messages + uploaded) else chat }
+                    }
+                    if (result.error != null) Toast.makeText(context, "Голосовое сообщение не отправлено: ${result.error}", Toast.LENGTH_LONG).show()
+                    attachmentUploadBusy = false
+                    output.delete()
+                }
+            } else {
+                Toast.makeText(context, "Голосовые сообщения требуют входа и облачного чата.", Toast.LENGTH_LONG).show()
+                output.delete()
+            }
+        }
+    }
+
+    val audioPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) startVoiceRecording()
+        else Toast.makeText(context, "Нужно разрешение на запись звука", Toast.LENGTH_SHORT).show()
+    }
+
+    DisposableEffect(selectedChatId) {
+        onDispose {
+            if (isRecordingVoice) {
+                runCatching { voiceRecorder?.stop() }
+                runCatching { voiceRecorder?.release() }
+                voiceOutputFile?.delete()
+                voiceRecorder = null
+                voiceOutputFile = null
+                isRecordingVoice = false
+            }
+        }
+    }
+
     val contacts = remember {
         listOf(
             ContactUi("Александр", "АС", "был(а) недавно", true),
@@ -262,6 +424,15 @@ private fun MessengerApp(
                                 time = message.time
                             )
                         } else chat
+                    }
+                    if (message.messageType != "text") {
+                        scope.launch {
+                            delay(650) // The attachment metadata row is inserted immediately after the message row.
+                            val refreshedMessages = gateway.loadMessages(session, chatId).value
+                            if (refreshedMessages != null) {
+                                chats = chats.map { chat -> if (chat.id == chatId) chat.copy(messages = refreshedMessages) else chat }
+                            }
+                        }
                     }
                 }
             })
@@ -338,6 +509,20 @@ private fun MessengerApp(
         }
     ) { padding ->
         Box(modifier = Modifier.fillMaxSize().padding(padding)) {
+            if (showAttachmentDialog) {
+                AlertDialog(
+                    onDismissRequest = { showAttachmentDialog = false },
+                    title = { Text("Прикрепить файл") },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            TextButton(onClick = { showAttachmentDialog = false; documentPicker.launch(arrayOf("image/*")) }) { Text("Фотография") }
+                            TextButton(onClick = { showAttachmentDialog = false; documentPicker.launch(arrayOf("video/*")) }) { Text("Видео") }
+                            TextButton(onClick = { showAttachmentDialog = false; documentPicker.launch(arrayOf("*/*")) }) { Text("Документ или другой файл") }
+                        }
+                    },
+                    confirmButton = { TextButton(onClick = { showAttachmentDialog = false }) { Text("Закрыть") } }
+                )
+            }
             if (selectedChat != null) {
                 ChatScreen(
                     chat = selectedChat,
@@ -381,7 +566,32 @@ private fun MessengerApp(
                         }
                     },
                     onAttachment = {
-                        Toast.makeText(context, "Выбор файлов будет подключён вместе с разрешениями Android", Toast.LENGTH_SHORT).show()
+                        if (session != null && selectedChat.id in cloudChatIds) showAttachmentDialog = true
+                        else Toast.makeText(context, "Вложения доступны в облачных чатах после входа в аккаунт.", Toast.LENGTH_LONG).show()
+                    },
+                    onVoiceToggle = {
+                        if (isRecordingVoice) stopVoiceRecordingAndSend()
+                        else if (session == null || selectedChat.id !in cloudChatIds) {
+                            Toast.makeText(context, "Голосовые сообщения доступны в облачных чатах.", Toast.LENGTH_LONG).show()
+                        } else audioPermission.launch(Manifest.permission.RECORD_AUDIO)
+                    },
+                    isRecordingVoice = isRecordingVoice,
+                    isUploadingAttachment = attachmentUploadBusy,
+                    onOpenAttachment = { attachment ->
+                        if (gateway == null || session == null) {
+                            Toast.makeText(context, "Файл доступен только в облачном чате.", Toast.LENGTH_SHORT).show()
+                        } else scope.launch {
+                            val link = gateway.createSignedAttachmentUrl(session, attachment.storagePath)
+                            val url = link.value
+                            if (url != null) {
+                                val intent = Intent(Intent.ACTION_VIEW).apply {
+                                    setDataAndType(Uri.parse(url), attachment.mimeType)
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                                runCatching { context.startActivity(Intent.createChooser(intent, "Открыть вложение")) }
+                                    .onFailure { Toast.makeText(context, "Нет приложения для открытия этого файла", Toast.LENGTH_LONG).show() }
+                            } else Toast.makeText(context, "Не удалось получить файл: ${link.error}", Toast.LENGTH_LONG).show()
+                        }
                     }
                 )
             } else {
@@ -660,7 +870,11 @@ private fun ChatScreen(
     onBack: () -> Unit,
     onCall: () -> Unit,
     onSend: (String) -> Unit,
-    onAttachment: () -> Unit
+    onAttachment: () -> Unit,
+    onVoiceToggle: () -> Unit,
+    isRecordingVoice: Boolean,
+    isUploadingAttachment: Boolean,
+    onOpenAttachment: (AttachmentUi) -> Unit
 ) {
     var draft by remember(chat.id) { mutableStateOf("") }
     val listState = rememberLazyListState()
@@ -708,12 +922,20 @@ private fun ChatScreen(
                         }
                     }
                     items(chat.messages, key = { it.id }) { message ->
-                        MessageBubble(message)
+                        MessageBubble(message, onOpenAttachment)
                     }
                 }
             }
         }
 
+        if (isUploadingAttachment || isRecordingVoice) {
+            Text(
+                text = when { isUploadingAttachment -> "Загрузка вложения…"; else -> "● Запись голосового сообщения — нажмите стоп для отправки" },
+                color = if (isRecordingVoice) Color(0xFFE05260) else PulseMuted,
+                fontSize = 11.sp,
+                modifier = Modifier.fillMaxWidth().background(Color.White).padding(horizontal = 18.dp, vertical = 4.dp)
+            )
+        }
         Row(
             modifier = Modifier.fillMaxWidth().background(Color.White).padding(horizontal = 9.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -742,20 +964,28 @@ private fun ChatScreen(
             Spacer(Modifier.width(7.dp))
             FilledIconButton(
                 onClick = {
-                    val ready = draft.trim()
-                    if (ready.isNotEmpty()) { onSend(ready); draft = "" }
+                    if (isRecordingVoice) onVoiceToggle()
+                    else {
+                        val ready = draft.trim()
+                        if (ready.isNotEmpty()) { onSend(ready); draft = "" }
+                        else onVoiceToggle()
+                    }
                 },
                 modifier = Modifier.size(46.dp),
-                shape = CircleShape
+                shape = CircleShape,
+                enabled = !isUploadingAttachment
             ) {
-                Icon(if (draft.isBlank()) Icons.Default.Mic else Icons.Default.Send, contentDescription = "Отправить")
+                Icon(
+                    when { isRecordingVoice -> Icons.Default.Stop; draft.isNotBlank() -> Icons.Default.Send; else -> Icons.Default.Mic },
+                    contentDescription = if (isRecordingVoice) "Остановить запись" else if (draft.isBlank()) "Записать голосовое сообщение" else "Отправить"
+                )
             }
         }
     }
 }
 
 @Composable
-private fun MessageBubble(message: MessageUi) {
+private fun MessageBubble(message: MessageUi, onOpenAttachment: (AttachmentUi) -> Unit) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = if (message.isMine) Arrangement.End else Arrangement.Start
@@ -772,7 +1002,55 @@ private fun MessageBubble(message: MessageUi) {
             modifier = Modifier.fillMaxWidth(0.84f)
         ) {
             Column(modifier = Modifier.padding(horizontal = 13.dp, vertical = 9.dp)) {
-                Text(message.text, color = PulseInk, fontSize = 14.sp, lineHeight = 19.sp)
+                if (message.attachment != null) {
+                    val attachment = message.attachment
+                    Row(
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                            .background(if (message.isMine) Color(0xFFDCE0FF) else PulseBackground)
+                            .clickable { onOpenAttachment(attachment) }
+                            .padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = when (message.messageType) {
+                                "image" -> Icons.Default.Image
+                                "video" -> Icons.Default.VideoLibrary
+                                "voice", "audio" -> Icons.Default.PlayArrow
+                                else -> Icons.Default.Description
+                            },
+                            contentDescription = null,
+                            tint = PulsePrimary,
+                            modifier = Modifier.size(30.dp)
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                attachment.fileName,
+                                color = PulseInk,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                when (message.messageType) {
+                                    "image" -> "Фотография · ${formatBytes(attachment.sizeBytes)}"
+                                    "video" -> "Видео · ${formatBytes(attachment.sizeBytes)}"
+                                    "voice" -> "Голосовое · ${formatBytes(attachment.sizeBytes)}"
+                                    "audio" -> "Аудио · ${formatBytes(attachment.sizeBytes)}"
+                                    else -> "Файл · ${formatBytes(attachment.sizeBytes)}"
+                                },
+                                color = PulseMuted,
+                                fontSize = 10.sp
+                            )
+                        }
+                        Icon(Icons.Default.PlayArrow, contentDescription = "Открыть", tint = PulsePrimary, modifier = Modifier.size(20.dp))
+                    }
+                }
+                if (message.text.isNotBlank() && (message.attachment == null || message.text !in setOf("Фотография", "Видео", "Аудио", "Голосовое сообщение", "Файл"))) {
+                    if (message.attachment != null) Spacer(Modifier.height(7.dp))
+                    Text(message.text, color = PulseInk, fontSize = 14.sp, lineHeight = 19.sp)
+                }
                 Spacer(Modifier.height(4.dp))
                 Row(modifier = Modifier.align(Alignment.End), verticalAlignment = Alignment.CenterVertically) {
                     Text(message.time, color = PulseMuted, fontSize = 9.sp)
@@ -784,6 +1062,12 @@ private fun MessageBubble(message: MessageUi) {
             }
         }
     }
+}
+
+private fun formatBytes(bytes: Long): String = when {
+    bytes < 1024 -> "$bytes Б"
+    bytes < 1024 * 1024 -> "${bytes / 1024} КБ"
+    else -> String.format(Locale.getDefault(), "%.1f МБ", bytes / (1024.0 * 1024.0))
 }
 
 @Composable
