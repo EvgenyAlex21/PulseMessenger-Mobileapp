@@ -38,6 +38,7 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -289,6 +290,38 @@ class MainActivity : ComponentActivity() {
         const val EXTRA_CALL_ID = "com.pulse.messenger.CALL_ID"
         const val EXTRA_CALL_ACTION = "com.pulse.messenger.CALL_ACTION"
     }
+}
+
+
+private fun messageDayLabel(createdAt: String?): String {
+    if (createdAt.isNullOrBlank()) return "Дата не указана"
+    val patterns = listOf(
+        "yyyy-MM-dd'T'HH:mm:ss.SSSX",
+        "yyyy-MM-dd'T'HH:mm:ssX",
+        "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
+        "yyyy-MM-dd'T'HH:mm:ss'Z'"
+    )
+    val date = patterns.firstNotNullOfOrNull { pattern ->
+        runCatching {
+            java.text.SimpleDateFormat(pattern, java.util.Locale.US).apply {
+                timeZone = java.util.TimeZone.getTimeZone("UTC")
+                isLenient = false
+            }.parse(createdAt)
+        }.getOrNull()
+    } ?: return "Дата не указана"
+
+    val today = java.util.Calendar.getInstance()
+    val messageDay = java.util.Calendar.getInstance().apply { time = date }
+    fun sameDay(a: java.util.Calendar, b: java.util.Calendar): Boolean =
+        a.get(java.util.Calendar.YEAR) == b.get(java.util.Calendar.YEAR) &&
+            a.get(java.util.Calendar.DAY_OF_YEAR) == b.get(java.util.Calendar.DAY_OF_YEAR)
+
+    if (sameDay(today, messageDay)) return "Сегодня"
+    val yesterday = (today.clone() as java.util.Calendar).apply {
+        add(java.util.Calendar.DAY_OF_YEAR, -1)
+    }
+    if (sameDay(yesterday, messageDay)) return "Вчера"
+    return java.text.SimpleDateFormat("d MMMM yyyy", java.util.Locale("ru")).format(date)
 }
 
 @Composable
@@ -2329,28 +2362,42 @@ private fun ChatScreen(
                             Spacer(Modifier.height(0.dp))
                         }
                     }
-                    item {
-                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                            Surface(color = Color(0xFFE9EAF2), shape = RoundedCornerShape(20.dp)) {
-                                Text("Сегодня", color = PulseMuted, fontSize = 10.sp, modifier = Modifier.padding(horizontal = 13.dp, vertical = 6.dp))
+                    itemsIndexed(chat.messages, key = { _, message -> message.id }) { index, message ->
+                        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            val dayLabel = messageDayLabel(message.createdAt)
+                            val previousDayLabel = chat.messages.getOrNull(index - 1)?.let {
+                                messageDayLabel(it.createdAt)
                             }
-                        }
-                    }
-                    items(chat.messages, key = { it.id }) { message ->
-                        Box(
-                            Modifier.fillMaxWidth()
-                                .background(
-                                    if (highlightedMessageId == message.id) Color(0xFFFFF0C2) else Color.Transparent,
-                                    RoundedCornerShape(15.dp)
+                            if (index == 0 || dayLabel != previousDayLabel) {
+                                Box(
+                                    Modifier.fillMaxWidth().padding(vertical = 5.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Surface(color = Color(0xFFE9EAF2), shape = RoundedCornerShape(20.dp)) {
+                                        Text(
+                                            dayLabel,
+                                            color = PulseMuted,
+                                            fontSize = 10.sp,
+                                            modifier = Modifier.padding(horizontal = 13.dp, vertical = 6.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            Box(
+                                Modifier.fillMaxWidth()
+                                    .background(
+                                        if (highlightedMessageId == message.id) Color(0xFFFFF0C2) else Color.Transparent,
+                                        RoundedCornerShape(15.dp)
+                                    )
+                                    .padding(if (highlightedMessageId == message.id) 3.dp else 0.dp)
+                            ) {
+                                MessageBubble(
+                                    message = message,
+                                    onOpenAttachment = onOpenAttachment,
+                                    onLongClick = { actionTarget = it },
+                                    onReaction = { target, emoji -> onReactMessage(target, emoji) }
                                 )
-                                .padding(if (highlightedMessageId == message.id) 3.dp else 0.dp)
-                        ) {
-                            MessageBubble(
-                                message = message,
-                                onOpenAttachment = onOpenAttachment,
-                                onLongClick = { actionTarget = it },
-                                onReaction = { target, emoji -> onReactMessage(target, emoji) }
-                            )
+                            }
                         }
                     }
                 }
