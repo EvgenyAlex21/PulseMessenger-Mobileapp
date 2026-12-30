@@ -199,5 +199,9 @@ The Edge Function validates the Supabase access token and returns temporary user
 After applying `20261226_group_management.sql` and `20261226_group_permissions.sql`, apply `20261226_group_moderation.sql`. This migration adds temporary member restrictions and a moderation audit log. It is designed to be re-runnable.
 
 
-## Group message moderation (1.0.0)
+## Group message moderation (3.8.0)
 Apply `20261226_group_message_moderation.sql` after migrations for group management, group permissions and temporary restrictions. It adds server-checked moderator deletion, group pin authorization and audit triggers.
+
+
+## Group mentions (1.0.0)
+Apply `20261226_group_mentions.sql` after `20261226_notification_center.sql` and `20261226_notification_preferences.sql`. The migration creates a trigger on new text messages in group chats and adds the `message_mention` notification preference category. Mention matching uses profile usernames and only notifies members of the same group.

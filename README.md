@@ -352,8 +352,15 @@ Apply `backend/migrations/20261226_channel_moderation.sql` after `20261226_priva
 - Restrictions are enforced server-side through `group_member_can_send`; changing the Android UI cannot bypass them.
 
 
-### Pulse Messenger 1.0.0 — message moderation
+### Pulse Messenger 3.8.0 — message moderation
 - Group owners and admins can remove another member's message for everyone from the message actions menu.
 - Group pinning is checked server-side: owner always has access, admin pinning follows the group setting, and members can pin their own messages.
 - The moderation journal now records membership changes, role changes, group renames, moderator deletions, and moderator pin/unpin actions.
 - Apply `backend/migrations/20261226_group_message_moderation.sql` after the previous group-management and moderation migrations.
+
+
+### Pulse Messenger 1.0.0 — mentions and pinned messages
+- Mention a group participant by writing `@username` in a text message. The mentioned participant receives an in-app notification if they belong to that group.
+- Mention notifications have their own notification preference (`message_mention`).
+- The chat displays up to three pinned messages in the top pinned area.
+- Apply `backend/migrations/20261226_group_mentions.sql` after notification center/preferences and group migrations.

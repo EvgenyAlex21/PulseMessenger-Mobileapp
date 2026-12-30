@@ -2139,15 +2139,17 @@ private fun ChatScreen(
             IconButton(onClick = { }) { Icon(Icons.Default.MoreVert, contentDescription = "Ещё", tint = PulseMuted) }
         }
 
-        chat.messages.firstOrNull { it.pinned }?.let { pinned ->
+        chat.messages.filter { it.pinned }.take(3).forEachIndexed { index, pinned ->
             Row(
-                modifier = Modifier.fillMaxWidth().background(Color(0xFFEDEFFF)).clickable { actionTarget = pinned }.padding(horizontal = 16.dp, vertical = 7.dp),
+                modifier = Modifier.fillMaxWidth().background(if (index == 0) Color(0xFFEDEFFF) else Color(0xFFF4F4FC))
+                    .clickable { actionTarget = pinned }.padding(horizontal = 16.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(Icons.Default.PushPin, contentDescription = null, tint = PulsePrimary, modifier = Modifier.size(16.dp))
+                Icon(Icons.Default.PushPin, contentDescription = null, tint = PulsePrimary, modifier = Modifier.size(15.dp))
                 Spacer(Modifier.width(8.dp))
-                Column {
-                    Text("Закреплённое сообщение", fontSize = 10.sp, color = PulsePrimary, fontWeight = FontWeight.SemiBold)
+                Column(Modifier.weight(1f)) {
+                    Text(if (index == 0) "Закреплённое сообщение" else "Ещё одно закрепление",
+                        fontSize = 9.sp, color = PulsePrimary, fontWeight = FontWeight.SemiBold)
                     Text(pinned.text, fontSize = 11.sp, color = PulseInk, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
@@ -2205,6 +2207,13 @@ private fun ChatScreen(
                 }
                 IconButton(onClick = { replyTarget = null }) { Icon(Icons.Default.Close, contentDescription = "Отменить ответ") }
             }
+        }
+        if (chat.kind == ChatKind.GROUP) {
+            Text(
+                "Упомяните участника через @username — он получит уведомление.",
+                color = PulseMuted, fontSize = 10.sp,
+                modifier = Modifier.fillMaxWidth().background(Color.White).padding(start = 18.dp, end = 12.dp, top = 5.dp)
+            )
         }
         Row(
             modifier = Modifier.fillMaxWidth().background(Color.White).padding(horizontal = 9.dp, vertical = 8.dp),

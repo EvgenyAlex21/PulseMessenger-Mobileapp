@@ -1,4 +1,4 @@
--- Pulse Messenger 1.0.0: group message moderation, pin permissions and audit trail.
+-- Pulse Messenger 3.8.0: group message moderation, pin permissions and audit trail.
 -- Apply after 3.5.0 group management, 3.6.0 group permissions and 3.7.0 moderation migrations.
 
 -- Audit changes to membership, role assignments, group title, and moderation.
