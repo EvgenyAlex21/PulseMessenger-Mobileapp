@@ -42,6 +42,7 @@ data class FriendUi(val id: String, val displayName: String, val username: Strin
 data class FriendRequestUi(val requestId: String, val user: FriendUi, val incoming: Boolean)
 data class SocialPostUi(val id: String, val authorId: String, val authorName: String, val username: String?, val body: String, val createdAt: String, val likes: Int, val likedByMe: Boolean, val mediaUrl: String? = null, val mediaType: String? = null)
 data class SocialCommentUi(val id: String, val authorName: String, val username: String?, val body: String, val createdAt: String)
+data class StoryUi(val id: String, val authorId: String, val authorName: String, val username: String?, val mediaUrl: String, val createdAt: String, val expiresAt: String, val viewedByMe: Boolean, val viewsCount: Int)
 data class CloudUserProfile(
     val id: String,
     val displayName: String,
@@ -667,6 +668,50 @@ class SupabaseGateway(
         )
         if (response.first !in 200..299) return@withContext GatewayResult(error = "Изображение загружено, но публикация не создана: ${errorMessage(response.second)}")
         GatewayResult(value = response.second.trim().trim('"').takeIf { it.isNotBlank() })
+    }
+
+    suspend fun loadActiveStories(session: SupabaseSession): GatewayResult<List<StoryUi>> = withContext(Dispatchers.IO) {
+        val response = request("POST", "rest/v1/rpc/list_active_stories", session = session, body = JSONObject())
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        val array = runCatching { JSONArray(response.second) }.getOrElse { return@withContext GatewayResult(error = "Не удалось разобрать истории.") }
+        GatewayResult(value = (0 until array.length()).mapNotNull { i ->
+            val row = array.optJSONObject(i) ?: return@mapNotNull null
+            val path = row.optString("media_path").takeIf { it.isNotBlank() && it != "null" } ?: return@mapNotNull null
+            StoryUi(
+                id = row.optString("story_id"), authorId = row.optString("author_id"),
+                authorName = row.optString("author_name", "Пользователь"),
+                username = row.optString("username").takeIf { it.isNotBlank() && it != "null" },
+                mediaUrl = projectUrl.trimEnd('/') + "/storage/v1/object/public/pulse-stories/" + path.split('/').joinToString("/") { enc(it) },
+                createdAt = row.optString("created_at"), expiresAt = row.optString("expires_at"),
+                viewedByMe = row.optBoolean("viewed_by_me"), viewsCount = row.optInt("views_count")
+            )
+        })
+    }
+
+    suspend fun createStoryWithImage(session: SupabaseSession, fileName: String, mimeType: String, bytes: ByteArray): GatewayResult<String> = withContext(Dispatchers.IO) {
+        if (!mimeType.startsWith("image/")) return@withContext GatewayResult(error = "Для истории выберите изображение.")
+        if (mimeType !in setOf("image/jpeg", "image/png", "image/webp", "image/gif")) return@withContext GatewayResult(error = "Поддерживаются JPEG, PNG, WebP и GIF.")
+        if (bytes.isEmpty() || bytes.size > 15 * 1024 * 1024) return@withContext GatewayResult(error = "Размер изображения должен быть не более 15 МБ.")
+        val extension = when (mimeType) { "image/jpeg" -> "jpg"; "image/png" -> "png"; "image/webp" -> "webp"; else -> "gif" }
+        val path = "${session.userId}/${java.util.UUID.randomUUID()}.$extension"
+        val uploadRequest = Request.Builder()
+            .url(projectUrl.trimEnd('/') + "/storage/v1/object/pulse-stories/" + path.split('/').joinToString("/") { enc(it) })
+            .header("apikey", publishableKey).header("Authorization", "Bearer ${session.accessToken}")
+            .header("Content-Type", mimeType).header("x-upsert", "false")
+            .post(bytes.toRequestBody(mimeType.toMediaType())).build()
+        val upload = try { client.newCall(uploadRequest).execute().use { it.code to (it.body?.string().orEmpty()) } }
+            catch (e: Exception) { 0 to (e.message ?: "Ошибка загрузки истории") }
+        if (upload.first !in 200..299) return@withContext GatewayResult(error = errorMessage(upload.second))
+        val response = request("POST", "rest/v1/rpc/create_story", session = session,
+            body = JSONObject().put("p_media_path", path).put("p_media_type", mimeType))
+        if (response.first !in 200..299) return@withContext GatewayResult(error = "Фото загружено, но история не создана: ${errorMessage(response.second)}")
+        GatewayResult(value = response.second.trim().trim('"').takeIf { it.isNotBlank() })
+    }
+
+    suspend fun markStoryViewed(session: SupabaseSession, storyId: String): GatewayResult<Boolean> = withContext(Dispatchers.IO) {
+        val response = request("POST", "rest/v1/rpc/mark_story_viewed", session = session, body = JSONObject().put("p_story_id", storyId))
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        GatewayResult(value = true)
     }
 
     suspend fun toggleSocialPostLike(session: SupabaseSession, postId: String): GatewayResult<Boolean> = withContext(Dispatchers.IO) {

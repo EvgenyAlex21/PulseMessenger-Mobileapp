@@ -134,6 +134,7 @@ import com.pulse.messenger.cloud.FriendUi
 import com.pulse.messenger.cloud.FriendRequestUi
 import com.pulse.messenger.cloud.SocialPostUi
 import com.pulse.messenger.cloud.SocialCommentUi
+import com.pulse.messenger.cloud.StoryUi
 import com.pulse.messenger.cloud.SupabaseSession
 import java.util.UUID
 import java.io.File
@@ -1295,10 +1296,29 @@ private fun SocialFeedScreen(gateway: SupabaseGateway, session: SupabaseSession)
     var commentsByPost by remember { mutableStateOf<Map<String, List<SocialCommentUi>>>(emptyMap()) }
     var commentDrafts by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var commentBusy by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var stories by remember(session.userId) { mutableStateOf<List<StoryUi>>(emptyList()) }
+    var activeStory by remember { mutableStateOf<StoryUi?>(null) }
+    var storyPublishing by remember { mutableStateOf(false) }
     val context = androidx.compose.ui.platform.LocalContext.current
     var selectedImageBytes by remember { mutableStateOf<ByteArray?>(null) }
     var selectedImageName by remember { mutableStateOf("post-image.jpg") }
     var selectedImageMime by remember { mutableStateOf("image/jpeg") }
+    val storyPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+        if (uri != null) scope.launch {
+            val mime = context.contentResolver.getType(uri) ?: "image/jpeg"
+            val bytes = withContext(Dispatchers.IO) { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }
+            if (bytes == null || bytes.isEmpty()) error = "Не удалось прочитать изображение для истории."
+            else {
+                storyPublishing = true
+                val result = gateway.createStoryWithImage(session, "story-${System.currentTimeMillis()}", mime, bytes)
+                if (result.error != null) error = result.error else {
+                    val refreshed = gateway.loadActiveStories(session)
+                    stories = refreshed.value.orEmpty()
+                }
+                storyPublishing = false
+            }
+        }
+    }
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         if (uri != null) {
             scope.launch {
@@ -1324,6 +1344,9 @@ private fun SocialFeedScreen(gateway: SupabaseGateway, session: SupabaseSession)
         val result = gateway.loadSocialFeed(session)
         posts = result.value.orEmpty()
         error = result.error
+        val storyResult = gateway.loadActiveStories(session)
+        stories = storyResult.value.orEmpty()
+        if (error == null) error = storyResult.error
         loading = false
     }
     LaunchedEffect(session.userId) { refresh() }
@@ -1331,6 +1354,34 @@ private fun SocialFeedScreen(gateway: SupabaseGateway, session: SupabaseSession)
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
             Text("Лента", color = PulseInk, fontSize = 25.sp, fontWeight = FontWeight.Bold)
             TextButton(onClick = { scope.launch { refresh() } }) { Text("Обновить") }
+        }
+        Card(colors = CardDefaults.cardColors(containerColor = Color.White), modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Истории", color = PulseInk, fontWeight = FontWeight.SemiBold)
+                        Text("Исчезают через 24 часа", color = PulseMuted, fontSize = 11.sp)
+                    }
+                    TextButton(enabled = !storyPublishing, onClick = { storyPicker.launch("image/*") }) {
+                        Icon(Icons.Default.Add, contentDescription = null, tint = PulsePrimary)
+                        Text(if (storyPublishing) "Загрузка…" else "Добавить", color = PulsePrimary)
+                    }
+                }
+                if (stories.isEmpty()) Text("Пока нет активных историй друзей", color = PulseMuted, fontSize = 12.sp)
+                else androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    items(stories, key = { it.id }) { story ->
+                        Column(Modifier.width(72.dp).clickable {
+                            activeStory = story
+                            scope.launch { gateway.markStoryViewed(session, story.id); stories = gateway.loadActiveStories(session).value.orEmpty() }
+                        }, horizontalAlignment = Alignment.CenterHorizontally) {
+                            Box(Modifier.size(62.dp).border(2.dp, if (story.viewedByMe) PulseLine else PulsePrimary, CircleShape).padding(3.dp).clip(CircleShape)) {
+                                AsyncImage(model = story.mediaUrl, contentDescription = "История ${story.authorName}", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize().clip(CircleShape))
+                            }
+                            Text(story.authorName, color = PulseInk, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
         }
         Card(colors = CardDefaults.cardColors(containerColor = Color.White), modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(12.dp)) {
@@ -1448,6 +1499,22 @@ private fun SocialFeedScreen(gateway: SupabaseGateway, session: SupabaseSession)
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+    activeStory?.let { story ->
+        Dialog(onDismissRequest = { activeStory = null }) {
+            Surface(color = Color(0xFF171927), shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(story.authorName, color = Color.White, fontWeight = FontWeight.SemiBold)
+                            Text("${story.viewsCount} просмотров · 24 часа", color = Color.LightGray, fontSize = 11.sp)
+                        }
+                        IconButton(onClick = { activeStory = null }) { Icon(Icons.Default.Close, contentDescription = "Закрыть", tint = Color.White) }
+                    }
+                    AsyncImage(model = story.mediaUrl, contentDescription = "История", contentScale = ContentScale.Fit, modifier = Modifier.fillMaxWidth().height(480.dp))
                 }
             }
         }

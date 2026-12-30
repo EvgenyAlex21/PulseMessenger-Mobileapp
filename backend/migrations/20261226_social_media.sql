@@ -1,4 +1,4 @@
--- Pulse Messenger 1.0.0: image attachments in social feed.
+-- Pulse Messenger 2.4.0: image attachments in social feed.
 alter table public.social_posts
     add column if not exists media_path text,
     add column if not exists media_type text;

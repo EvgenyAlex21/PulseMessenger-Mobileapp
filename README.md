@@ -275,6 +275,14 @@ Apply `backend/migrations/20261226_social_graph.sql` in the Supabase SQL Editor 
 В этой версии поддерживаются текстовые публикации и комментарии. Загрузка фото/видео и истории пока не реализованы.
 
 
-## Social feed images (1.0.0)
+## Social feed images (2.4.0)
 
 Apply `backend/migrations/20261226_social_media.sql` after the social feed and comments migrations. It creates/configures the `pulse-social-media` Storage bucket, restricts uploads and deletes to the authenticated user's own folder, and extends the feed RPC with image metadata. The bucket is public-read so feed images can be rendered without expiring signed URLs; uploads remain authenticated. Supported formats: JPEG, PNG, WebP and GIF. Maximum upload size: 15 MB.
+
+
+### Pulse 1.0.0 — Stories
+1. Выполните миграции социальной сети в порядке: `20261226_social_graph.sql`, `20261226_social_feed.sql`, `20261226_social_comments.sql`, `20261226_social_media.sql`, затем `20261226_social_stories.sql`.
+2. Миграция создаёт bucket `pulse-stories`, таблицы историй и просмотров, а также RPC-функции для создания, получения и отметки просмотра.
+3. Истории видны автору и пользователям, которые являются его друзьями; срок показа — 24 часа.
+
+Примечание: просроченные истории исключаются из API-выдачи автоматически. Файлы в Storage физически не удаляются этой миграцией; для очистки хранилища настройте отдельную периодическую задачу удаления объектов с истёкшими историями.
