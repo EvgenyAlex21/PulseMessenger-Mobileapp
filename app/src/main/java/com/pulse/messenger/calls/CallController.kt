@@ -4,6 +4,10 @@ import android.content.Context
 import android.content.Intent
 import android.app.NotificationManager
 import android.media.AudioManager
+import android.media.AudioDeviceInfo
+import android.net.ConnectivityManager
+import android.net.Network
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import androidx.compose.runtime.getValue
@@ -31,6 +35,7 @@ internal data class ActiveCallUi(
     val cameraEnabled: Boolean = true,
     val remoteVideoAvailable: Boolean = false,
     val isScreenSharing: Boolean = false,
+    val audioRouteLabel: String = "Авто",
     val startedAtMillis: Long = System.currentTimeMillis()
 )
 
@@ -44,6 +49,10 @@ internal class CallController(
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
     private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    private val connectivityManager = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    @Volatile private var networkWasLost = false
+    @Volatile private var callInitiator = false
 
     var activeCall by mutableStateOf<ActiveCallUi?>(null)
         private set
@@ -82,6 +91,7 @@ internal class CallController(
 
     fun startOutgoing(peerUserId: String, peerName: String, isVideo: Boolean) {
         if (activeCall != null) return
+        callInitiator = true
         scope.launch {
             val created = gateway.createCallSession(session, peerUserId, if (isVideo) "video" else "audio")
             val row = created.value
@@ -123,6 +133,7 @@ internal class CallController(
 
     fun acceptIncoming() {
         val current = activeCall ?: return
+        callInitiator = false
         if (!current.incoming) return
         cancelCallNotification(current.id)
         scope.launch {
@@ -289,6 +300,7 @@ internal class CallController(
         signalingJob = scope.launch {
             var answerApplied = !isCaller
             var answerApplying = false
+            var lastNegotiationIdSeen = 0L
             val startedAt = System.currentTimeMillis()
             while (isActive && activeCall?.id == callId) {
                 val stateResult = gateway.getCallSession(session, callId)
@@ -308,6 +320,33 @@ internal class CallController(
                             onApplied = { mainHandler.post { answerApplied = true; answerApplying = false } },
                             onError = { error -> mainHandler.post { setStatus("Ошибка ответа WebRTC: $error"); answerApplying = false } }
                         )
+                    }
+                }
+
+                val negotiationEvents = gateway.loadCallNegotiationEvents(session, callId, lastNegotiationIdSeen).value.orEmpty()
+                negotiationEvents.forEach { event ->
+                    lastNegotiationIdSeen = maxOf(lastNegotiationIdSeen, event.id)
+                    when {
+                        event.eventType == "restart_request" && isCaller -> createRestartOffer(callId, peerUserId, event.negotiationId)
+                        event.eventType == "offer" && !isCaller && !event.sdp.isNullOrBlank() -> {
+                            engine?.acceptRenegotiationOffer(
+                                event.sdp,
+                                onAnswerCreated = { answer ->
+                                    scope.launch {
+                                        val sent = gateway.sendCallNegotiationEvent(session, callId, peerUserId, "answer", event.negotiationId, answer)
+                                        if (sent.error != null) setStatus("Не удалось подтвердить восстановление: ${sent.error}")
+                                    }
+                                },
+                                onError = { error -> mainHandler.post { setStatus("Не удалось применить новое соединение: $error") } }
+                            )
+                        }
+                        event.eventType == "answer" && isCaller && !event.sdp.isNullOrBlank() -> {
+                            engine?.applyRenegotiationAnswer(
+                                event.sdp,
+                                onApplied = { mainHandler.post { setStatus("Связь восстановлена") } },
+                                onError = { error -> mainHandler.post { setStatus("Не удалось завершить восстановление: $error") } }
+                            )
+                        }
                     }
                 }
 
@@ -335,8 +374,128 @@ internal class CallController(
     private fun configureAudio(video: Boolean) {
         runCatching {
             audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
-            audioManager.isSpeakerphoneOn = video
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val outputs = availableCommunicationOutputs()
+                val preferred = outputs.firstOrNull { it.type == if (video) AudioDeviceInfo.TYPE_BUILTIN_SPEAKER else AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
+                    ?: outputs.firstOrNull()
+                if (preferred != null) audioManager.setCommunicationDevice(preferred)
+                activeCall = activeCall?.copy(audioRouteLabel = preferred?.let(::audioDeviceLabel) ?: "Авто")
+            } else {
+                audioManager.isSpeakerphoneOn = video
+                activeCall = activeCall?.copy(audioRouteLabel = if (video) "Динамик" else "Телефон / гарнитура")
+            }
         }
+        registerNetworkCallback()
+    }
+
+    /** Cycles through Android's currently available call outputs, including Bluetooth and wired headsets. */
+    @Suppress("DEPRECATION")
+    fun cycleAudioRoute() {
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val outputs = availableCommunicationOutputs()
+                if (outputs.isEmpty()) return
+                val selectedId = audioManager.communicationDevice?.id
+                val selectedIndex = outputs.indexOfFirst { it.id == selectedId }
+                val next = outputs[(selectedIndex + 1).mod(outputs.size)]
+                if (audioManager.setCommunicationDevice(next)) activeCall = activeCall?.copy(audioRouteLabel = audioDeviceLabel(next))
+                else setStatus("Android не разрешил переключить аудиоустройство")
+            } else {
+                val nextSpeaker = !audioManager.isSpeakerphoneOn
+                audioManager.isSpeakerphoneOn = nextSpeaker
+                activeCall = activeCall?.copy(audioRouteLabel = if (nextSpeaker) "Динамик" else "Телефон / гарнитура")
+                // Android < 12 owns Bluetooth routing for communication mode; the system
+                // selects a paired headset when it is connected and authorized.
+            }
+        }.onFailure { setStatus("Не удалось переключить звук: ${it.message ?: "ошибка"}") }
+    }
+
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.S)
+    private fun availableCommunicationOutputs(): List<AudioDeviceInfo> = audioManager.availableCommunicationDevices.filter { device ->
+        device.type in setOf(
+            AudioDeviceInfo.TYPE_BUILTIN_EARPIECE,
+            AudioDeviceInfo.TYPE_BUILTIN_SPEAKER,
+            AudioDeviceInfo.TYPE_WIRED_HEADSET,
+            AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+            AudioDeviceInfo.TYPE_USB_HEADSET,
+            AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+            AudioDeviceInfo.TYPE_BLE_HEADSET,
+            AudioDeviceInfo.TYPE_HEARING_AID
+        )
+    }
+
+    private fun audioDeviceLabel(device: AudioDeviceInfo): String = when (device.type) {
+        AudioDeviceInfo.TYPE_BUILTIN_EARPIECE -> "Телефон"
+        AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> "Динамик"
+        AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES -> "Проводная гарнитура"
+        AudioDeviceInfo.TYPE_USB_HEADSET -> "USB-гарнитура"
+        AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_BLE_HEADSET -> "Bluetooth"
+        AudioDeviceInfo.TYPE_HEARING_AID -> "Слуховое устройство"
+        else -> device.productName?.toString()?.takeIf { it.isNotBlank() } ?: "Аудиоустройство"
+    }
+
+    private fun registerNetworkCallback() {
+        if (networkCallback != null) return
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onLost(network: Network) {
+                networkWasLost = true
+                mainHandler.post { setStatus("Сеть изменилась или временно недоступна. Проверяем маршрут…") }
+                // A default-network handover can report onAvailable(new) before onLost(old).
+                // Debounce and query activeNetwork instead of treating every old-network loss as outage.
+                scope.launch {
+                    delay(1_500L)
+                    if (networkWasLost && activeCall != null && connectivityManager.activeNetwork != null) {
+                        networkWasLost = false
+                        restartAfterNetworkChange()
+                    }
+                }
+            }
+            override fun onAvailable(network: Network) {
+                if (!networkWasLost || activeCall == null) return
+                networkWasLost = false
+                restartAfterNetworkChange()
+            }
+        }
+        runCatching {
+            connectivityManager.registerDefaultNetworkCallback(callback)
+            networkCallback = callback
+        }
+    }
+
+    private fun restartAfterNetworkChange() {
+        mainHandler.post {
+            setStatus("Сеть восстановлена. Пересогласуем медиасоединение…")
+            val call = activeCall ?: return@post
+            val negotiationId = java.util.UUID.randomUUID().toString()
+            scope.launch {
+                if (callInitiator) createRestartOffer(call.id, call.peerUserId, negotiationId)
+                else {
+                    val request = gateway.sendCallNegotiationEvent(session, call.id, call.peerUserId, "restart_request", negotiationId)
+                    if (request.error != null) setStatus("Не удалось запросить восстановление: ${request.error}")
+                }
+            }
+        }
+    }
+
+    private fun unregisterNetworkCallback() {
+        val callback = networkCallback ?: return
+        runCatching { connectivityManager.unregisterNetworkCallback(callback) }
+        networkCallback = null
+        networkWasLost = false
+    }
+
+    private fun createRestartOffer(callId: String, peerUserId: String, negotiationId: String) {
+        if (activeCall?.id != callId || !callInitiator) return
+        setStatus("Восстанавливаем ICE-соединение…")
+        engine?.createIceRestartOffer(
+            onCreated = { sdp ->
+                scope.launch {
+                    val sent = gateway.sendCallNegotiationEvent(session, callId, peerUserId, "offer", negotiationId, sdp)
+                    if (sent.error != null) setStatus("Не удалось отправить предложение восстановления: ${sent.error}")
+                }
+            },
+            onError = { error -> mainHandler.post { setStatus("Ошибка ICE restart: $error") } }
+        )
     }
 
     private fun setStatus(message: String) {
@@ -358,8 +517,10 @@ internal class CallController(
         engine?.close()
         engine = null
         PulseCallForegroundService.stop(appContext)
+        unregisterNetworkCallback()
         runCatching {
-            audioManager.isSpeakerphoneOn = false
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) audioManager.clearCommunicationDevice()
+            else audioManager.isSpeakerphoneOn = false
             audioManager.mode = AudioManager.MODE_NORMAL
         }
         activeCall = null
@@ -372,8 +533,10 @@ internal class CallController(
         engine?.close()
         engine = null
         PulseCallForegroundService.stop(appContext)
+        unregisterNetworkCallback()
         runCatching {
-            audioManager.isSpeakerphoneOn = false
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) audioManager.clearCommunicationDevice()
+            else audioManager.isSpeakerphoneOn = false
             audioManager.mode = AudioManager.MODE_NORMAL
         }
     }

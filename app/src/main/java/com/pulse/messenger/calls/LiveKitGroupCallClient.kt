@@ -15,6 +15,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
@@ -53,17 +55,44 @@ import io.livekit.android.compose.ui.VideoTrackView
 import io.livekit.android.room.Room
 import io.livekit.android.room.track.Track
 import io.livekit.android.room.track.screencapture.ScreenCaptureParams
+import com.pulse.messenger.cloud.SupabaseGateway
+import com.pulse.messenger.cloud.SupabaseSession
 import kotlinx.coroutines.launch
 
 /** Group conference UI backed by a real LiveKit Room and subscribed camera tracks. */
 @Composable
 fun GroupCallDialog(
-    credentials: com.pulse.messenger.cloud.SupabaseGateway.GroupRoomToken,
+    credentials: SupabaseGateway.GroupRoomToken,
     roomTitle: String,
+    gateway: SupabaseGateway,
+    session: SupabaseSession,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    var showParticipants by remember { mutableStateOf(false) }
+    var participantsLoading by remember { mutableStateOf(false) }
+    var managementError by remember { mutableStateOf<String?>(null) }
+    var management by remember { mutableStateOf<SupabaseGateway.GroupCallManagementData?>(null) }
+    var leaving by remember { mutableStateOf(false) }
+    fun loadParticipants(action: String = "list", targetUserId: String? = null) {
+        participantsLoading = true
+        managementError = null
+        scope.launch {
+            val result = gateway.manageGroupCall(session, credentials.roomId, action, targetUserId)
+            participantsLoading = false
+            if (result.value != null) management = result.value else managementError = result.error ?: "Не удалось выполнить действие."
+        }
+    }
+    fun leaveConference() {
+        if (leaving) return
+        leaving = true
+        scope.launch {
+            val result = gateway.leaveGroupCall(session, credentials.roomId)
+            if (result.error != null) managementError = result.error
+            onDismiss()
+        }
+    }
     var permissionReady by remember { mutableStateOf(false) }
     var permissionError by remember { mutableStateOf<String?>(null) }
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -83,7 +112,7 @@ fun GroupCallDialog(
     }
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { leaveConference() },
         title = { Text(roomTitle) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -104,9 +133,58 @@ fun GroupCallDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Выйти из конференции") }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick = { showParticipants = true; loadParticipants() }) { Text("Участники") }
+                TextButton(onClick = { leaveConference() }, enabled = !leaving) { Text("Выйти") }
+            }
         }
     )
+    if (showParticipants) {
+        AlertDialog(
+            onDismissRequest = { showParticipants = false },
+            title = { Text("Участники конференции") },
+            text = {
+                Column(
+                    modifier = Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (participantsLoading) Text("Обновляем список…")
+                    managementError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                    val state = management
+                    if (state == null && !participantsLoading) Text("Список участников пока не загружен.")
+                    state?.participants?.forEach { participant ->
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(participant.displayName, style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                text = when (participant.role) { "host" -> "Ведущий"; "moderator" -> "Модератор"; else -> "Участник" } +
+                                    if (participant.microphoneMuted) " · микрофон выключен" else " · микрофон включён",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            if (state.canManage && participant.userId != session.userId && participant.role != "host") {
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    if (!participant.microphoneMuted) TextButton(onClick = { loadParticipants("mute", participant.userId) }, enabled = !participantsLoading) { Text("Выключить микрофон") }
+                                    TextButton(onClick = { loadParticipants("remove", participant.userId) }, enabled = !participantsLoading) { Text("Удалить") }
+                                }
+                                if (state.canPromote && participant.role == "participant") {
+                                    TextButton(onClick = { loadParticipants("promote_moderator", participant.userId) }, enabled = !participantsLoading) { Text("Назначить модератором") }
+                                }
+                                if (state.canPromote && participant.role == "moderator") {
+                                    TextButton(onClick = { loadParticipants("demote_moderator", participant.userId) }, enabled = !participantsLoading) { Text("Снять роль модератора") }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = { loadParticipants() }, enabled = !participantsLoading) { Text("Обновить") }
+                    TextButton(onClick = { showParticipants = false }) { Text("Готово") }
+                }
+            }
+        )
+    }
 }
 
 @Composable

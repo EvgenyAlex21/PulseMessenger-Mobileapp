@@ -9,3 +9,12 @@ verify_jwt = true
 
 [functions.start-group-call]
 verify_jwt = true
+
+[functions.transcribe-attachment]
+verify_jwt = true
+
+[functions.manage-group-call]
+verify_jwt = true
+
+[functions.account-management]
+verify_jwt = true

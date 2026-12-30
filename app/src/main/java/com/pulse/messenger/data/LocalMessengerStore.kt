@@ -31,6 +31,9 @@ class LocalMessengerStore(context: Context) {
                                     read = m.optBoolean("read", true),
                                     messageType = m.optString("messageType", "text"),
                                     serverId = m.optString("serverId").takeIf { it.isNotBlank() },
+                                    clientMessageId = m.optString("clientMessageId").takeIf { it.isNotBlank() },
+                                    topicId = m.optString("topicId").takeIf { it.isNotBlank() },
+                                    threadRootId = m.optString("threadRootId").takeIf { it.isNotBlank() },
                                     replyToServerId = m.optString("replyToServerId").takeIf { it.isNotBlank() },
                                     replyPreview = m.optString("replyPreview").takeIf { it.isNotBlank() },
                                     edited = m.optBoolean("edited"),
@@ -63,6 +66,9 @@ class LocalMessengerStore(context: Context) {
                             online = item.optBoolean("online"),
                             pinned = item.optBoolean("pinned"),
                             muted = item.optBoolean("muted"),
+                            archived = item.optBoolean("archived"),
+                            favorite = item.optBoolean("favorite"),
+                            folderName = item.optString("folderName").takeIf { it.isNotBlank() && it != "null" },
                             kind = runCatching { ChatKind.valueOf(item.optString("kind")) }.getOrDefault(ChatKind.PERSONAL),
                             messages = messages,
                             otherUserId = item.optString("otherUserId").takeIf { it.isNotBlank() }
@@ -87,6 +93,9 @@ class LocalMessengerStore(context: Context) {
                         put("read", message.read)
                         put("messageType", message.messageType)
                         put("serverId", message.serverId)
+                        put("clientMessageId", message.clientMessageId)
+                        put("topicId", message.topicId)
+                        put("threadRootId", message.threadRootId)
                         put("replyToServerId", message.replyToServerId)
                         put("replyPreview", message.replyPreview)
                         put("edited", message.edited)
@@ -112,6 +121,9 @@ class LocalMessengerStore(context: Context) {
                     put("online", chat.online)
                     put("pinned", chat.pinned)
                     put("muted", chat.muted)
+                    put("archived", chat.archived)
+                    put("favorite", chat.favorite)
+                    put("folderName", chat.folderName)
                     put("kind", chat.kind.name)
                     put("otherUserId", chat.otherUserId)
                     put("messages", messages)

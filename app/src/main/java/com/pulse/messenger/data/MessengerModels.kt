@@ -8,7 +8,7 @@ data class AttachmentUi(
     val sizeBytes: Long
 )
 
-enum class DeliveryStatus { SENDING, SENT, DELIVERED, READ }
+enum class DeliveryStatus { QUEUED, SENDING, SENT, DELIVERED, READ }
 
 data class MessageUi(
     val id: Long,
@@ -19,7 +19,12 @@ data class MessageUi(
     val deliveryStatus: DeliveryStatus = if (read) DeliveryStatus.READ else DeliveryStatus.SENT,
     val messageType: String = "text",
     val attachment: AttachmentUi? = null,
+    /** Several media items attached to one album message. */
+    val attachments: List<AttachmentUi> = emptyList(),
     val serverId: String? = null,
+    val clientMessageId: String? = null,
+    val topicId: String? = null,
+    val threadRootId: String? = null,
     val replyToServerId: String? = null,
     val replyPreview: String? = null,
     val replyAuthorName: String? = null,
@@ -49,10 +54,32 @@ data class ChatUi(
     val online: Boolean = false,
     val pinned: Boolean = false,
     val muted: Boolean = false,
+    val archived: Boolean = false,
+    val favorite: Boolean = false,
+    val folderName: String? = null,
     val kind: ChatKind = ChatKind.PERSONAL,
     val messages: List<MessageUi> = emptyList(),
     val otherUserId: String? = null
 )
+
+
+/** Pure inbox filtering used by the Compose screen and unit tests. */
+fun organizeChats(chats: List<ChatUi>, filter: String, query: String): List<ChatUi> {
+    val filtered = chats.filter { chat ->
+        val matchesSearch = query.isBlank() || chat.title.contains(query, ignoreCase = true) || chat.lastMessage.contains(query, ignoreCase = true)
+        val matchesFilter = when (filter) {
+            "Личные" -> chat.kind == ChatKind.PERSONAL && !chat.archived
+            "Группы" -> chat.kind == ChatKind.GROUP && !chat.archived
+            "Каналы" -> chat.kind == ChatKind.CHANNEL && !chat.archived
+            "Избранное" -> chat.favorite && !chat.archived
+            "Архив" -> chat.archived
+            "Все" -> !chat.archived
+            else -> chat.folderName == filter && !chat.archived
+        }
+        matchesSearch && matchesFilter
+    }
+    return filtered.sortedWith(compareByDescending<ChatUi> { it.pinned }.thenByDescending { it.favorite })
+}
 
 data class ContactUi(
     val name: String,

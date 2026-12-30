@@ -65,12 +65,16 @@ Deno.serve(async (req) => {
     .eq("chat_id", room.chat_id).eq("user_id", userData.user.id).maybeSingle();
   if (!membership) return json({ error: "forbidden" }, 403);
 
+  const { data: existingParticipant } = await admin.from("group_call_participants")
+    .select("role,is_banned").eq("room_id", room.id).eq("user_id", userData.user.id).maybeSingle();
+  if (existingParticipant?.is_banned) return json({ error: "removed_from_conference" }, 403);
+  const role = userData.user.id === room.created_by ? "host" : existingParticipant?.role === "moderator" ? "moderator" : "participant";
   const { error: participantError } = await admin.from("group_call_participants").upsert({
-    room_id: room.id, user_id: userData.user.id, role: userData.user.id === room.created_by ? "host" : "participant",
+    room_id: room.id, user_id: userData.user.id, role,
     joined_at: new Date().toISOString(), left_at: null,
   }, { onConflict: "room_id,user_id" });
   if (participantError) return json({ error: "participant_registration_failed" }, 500);
 
   const token = await signLiveKitToken(apiKey, apiSecret, userData.user.id, room.livekit_room);
-  return json({ token, server_url: livekitUrl, room_name: room.livekit_room, expires_in: 600 });
+  return json({ room_id: room.id, token, server_url: livekitUrl, room_name: room.livekit_room, expires_in: 600 });
 });

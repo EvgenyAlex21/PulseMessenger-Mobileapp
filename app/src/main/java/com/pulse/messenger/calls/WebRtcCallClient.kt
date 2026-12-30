@@ -59,6 +59,8 @@ class WebRtcCallClient(
     private var surfaceTextureHelper: SurfaceTextureHelper? = null
     private var remoteRenderer: SurfaceViewRenderer? = null
     private var remoteVideoTrack: VideoTrack? = null
+    @Volatile private var remoteDescriptionReady = false
+    private val pendingRemoteCandidates = mutableListOf<IceCandidate>()
 
     init {
         synchronized(INIT_LOCK) {
@@ -203,11 +205,66 @@ class WebRtcCallClient(
         ), MediaConstraints())
     }
 
+    /** Creates an SDP offer that explicitly requests an ICE restart on the existing peer. */
+    fun createIceRestartOffer(onCreated: (String) -> Unit, onError: (String) -> Unit) {
+        if (disposed.get()) return
+        remoteDescriptionReady = false
+        val constraints = MediaConstraints().apply {
+            mandatory.add(MediaConstraints.KeyValuePair("IceRestart", "true"))
+        }
+        peerConnection.createOffer(sdpObserver(
+            onCreate = { description ->
+                peerConnection.setLocalDescription(sdpObserver(
+                    onSet = { onCreated(description.description) },
+                    onFailure = onError
+                ), description)
+            },
+            onFailure = onError
+        ), constraints)
+    }
+
+    /** Applies a remote ICE-restart offer and returns the matching answer. */
+    fun acceptRenegotiationOffer(offerSdp: String, onAnswerCreated: (String) -> Unit, onError: (String) -> Unit) {
+        if (disposed.get()) return
+        val offer = SessionDescription(SessionDescription.Type.OFFER, offerSdp)
+        remoteDescriptionReady = false
+        peerConnection.setRemoteDescription(sdpObserver(
+            onSet = {
+                remoteDescriptionReady = true
+                flushRemoteCandidates()
+                peerConnection.createAnswer(sdpObserver(
+                    onCreate = { answer ->
+                        peerConnection.setLocalDescription(sdpObserver(
+                            onSet = { onAnswerCreated(answer.description) },
+                            onFailure = onError
+                        ), answer)
+                    },
+                    onFailure = onError
+                ), MediaConstraints())
+            },
+            onFailure = onError
+        ), offer)
+    }
+
+    /** Applies the answer to an ICE-restart offer without rebuilding media tracks. */
+    fun applyRenegotiationAnswer(answerSdp: String, onApplied: () -> Unit, onError: (String) -> Unit) {
+        if (disposed.get()) return
+        val answer = SessionDescription(SessionDescription.Type.ANSWER, answerSdp)
+        remoteDescriptionReady = false
+        peerConnection.setRemoteDescription(sdpObserver(
+            onSet = { remoteDescriptionReady = true; flushRemoteCandidates(); onApplied() },
+            onFailure = onError
+        ), answer)
+    }
+
     fun acceptOffer(offerSdp: String, onAnswerCreated: (String) -> Unit, onError: (String) -> Unit) {
         if (disposed.get()) return
         val offer = SessionDescription(SessionDescription.Type.OFFER, offerSdp)
+        remoteDescriptionReady = false
         peerConnection.setRemoteDescription(sdpObserver(
             onSet = {
+                remoteDescriptionReady = true
+                flushRemoteCandidates()
                 peerConnection.createAnswer(sdpObserver(
                     onCreate = { answer ->
                         peerConnection.setLocalDescription(sdpObserver(
@@ -228,15 +285,25 @@ class WebRtcCallClient(
         onError: (String) -> Unit = {}
     ) {
         if (disposed.get()) return
+        remoteDescriptionReady = false
         peerConnection.setRemoteDescription(
-            sdpObserver(onSet = onApplied, onFailure = onError),
+            sdpObserver(onSet = { remoteDescriptionReady = true; flushRemoteCandidates(); onApplied() }, onFailure = onError),
             SessionDescription(SessionDescription.Type.ANSWER, answerSdp)
         )
     }
 
+    @Synchronized
     fun addRemoteCandidate(candidate: String, sdpMid: String?, sdpMLineIndex: Int) {
         if (disposed.get()) return
-        peerConnection.addIceCandidate(IceCandidate(sdpMid, sdpMLineIndex, candidate))
+        val ice = IceCandidate(sdpMid, sdpMLineIndex, candidate)
+        if (remoteDescriptionReady) peerConnection.addIceCandidate(ice) else pendingRemoteCandidates.add(ice)
+    }
+
+    @Synchronized
+    private fun flushRemoteCandidates() {
+        if (disposed.get()) return
+        pendingRemoteCandidates.forEach { peerConnection.addIceCandidate(it) }
+        pendingRemoteCandidates.clear()
     }
 
     fun setMicrophoneEnabled(enabled: Boolean) {

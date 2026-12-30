@@ -73,19 +73,79 @@ function notificationBody(message: Record<string, unknown>) {
   }
 }
 
+type PushTarget = {
+  token: string;
+  soundEnabled: boolean;
+  vibrationEnabled: boolean;
+  importance: number;
+  quietHours?: QuietHoursSchedule;
+};
+
+type QuietHoursSchedule = {
+  enabled?: boolean;
+  start_time?: string;
+  end_time?: string;
+  days_mask?: number;
+  allow_calls?: boolean;
+  allow_high_priority?: boolean;
+  time_zone?: string;
+};
+
+function clockMinutes(value: unknown): number | null {
+  const match = String(value ?? "").match(/^(\d{2}):(\d{2})(?::\d{2}(?:\.\d+)?)?$/);
+  if (!match) return null;
+  const hour = Number(match[1]);
+  const minute = Number(match[2]);
+  if (hour < 0 || hour > 23 || minute < 0 || minute > 59) return null;
+  return hour * 60 + minute;
+}
+
+// Monday is bit 0 and Sunday is bit 6. The saved IANA time zone keeps a
+// user's schedule consistent across devices and handles daylight-saving changes.
+function isWithinQuietHours(schedule: QuietHoursSchedule | undefined, now = new Date()): boolean {
+  if (!schedule || schedule.enabled !== true) return false;
+  const start = clockMinutes(schedule.start_time);
+  const end = clockMinutes(schedule.end_time);
+  if (start === null || end === null || start === end) return false;
+  const mask = Number(schedule.days_mask ?? 127);
+  if (!Number.isInteger(mask) || mask < 1 || mask > 127) return false;
+  const timeZone = String(schedule.time_zone || "UTC");
+  let parts: Record<string, string> = {};
+  try {
+    for (const part of new Intl.DateTimeFormat("en-US", {
+      timeZone, weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+    }).formatToParts(now)) {
+      if (part.type !== "literal") parts[part.type] = part.value;
+    }
+  } catch {
+    // Invalid/missing time zones must never accidentally suppress all push.
+    return false;
+  }
+  const dayIndexes: Record<string, number> = { Mon: 0, Tue: 1, Wed: 2, Thu: 3, Fri: 4, Sat: 5, Sun: 6 };
+  const today = dayIndexes[parts.weekday];
+  const minute = Number(parts.hour) * 60 + Number(parts.minute);
+  if (!Number.isInteger(today) || !Number.isFinite(minute)) return false;
+  const selected = (day: number) => (mask & (1 << day)) !== 0;
+  if (start < end) return selected(today) && minute >= start && minute < end;
+  if (minute >= start) return selected(today);
+  if (minute < end) return selected((today + 6) % 7);
+  return false;
+}
+
 async function sendToTokens(
-  tokens: string[],
+  targets: PushTarget[],
   data: Record<string, string>,
   serviceAccount: Record<string, string>,
   ttlSeconds = 3600,
 ) {
-  if (!tokens.length) return { sent: 0, invalidTokens: [] as string[] };
+  if (!targets.length) return { sent: 0, invalidTokens: [] as string[] };
   const accessToken = await getFcmAccessToken(serviceAccount);
   const invalidTokens: string[] = [];
   let sent = 0;
-  for (let offset = 0; offset < tokens.length; offset += 100) {
-    const batch = tokens.slice(offset, offset + 100);
-    const results = await Promise.all(batch.map(async (token) => {
+  for (let offset = 0; offset < targets.length; offset += 100) {
+    const batch = targets.slice(offset, offset + 100);
+    const results = await Promise.all(batch.map(async (target) => {
+      const token = target.token;
       const response = await fetch(
         `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(serviceAccount.project_id)}/messages:send`,
         {
@@ -97,7 +157,21 @@ async function sendToTokens(
           body: JSON.stringify({
             message: {
               token,
-              data,
+              data: {
+                ...data,
+                sound_enabled: String(target.soundEnabled),
+                vibration_enabled: String(target.vibrationEnabled),
+                importance: String(target.importance),
+                ...(target.quietHours ? {
+                  quiet_hours_enabled: String(target.quietHours.enabled === true),
+                  quiet_hours_start_time: String(target.quietHours.start_time ?? "22:00").slice(0, 5),
+                  quiet_hours_end_time: String(target.quietHours.end_time ?? "07:00").slice(0, 5),
+                  quiet_hours_days_mask: String(target.quietHours.days_mask ?? 127),
+                  quiet_hours_allow_calls: String(target.quietHours.allow_calls !== false),
+                  quiet_hours_allow_high_priority: String(target.quietHours.allow_high_priority === true),
+                  quiet_hours_time_zone: String(target.quietHours.time_zone ?? "UTC"),
+                } : {}),
+              },
               android: {
                 priority: "HIGH",
                 ttl: `${ttlSeconds}s`,
@@ -123,6 +197,89 @@ async function sendToTokens(
   return { sent, invalidTokens };
 }
 
+// Preferences are account-scoped and default to enabled until the user changes them.
+// This helper is intentionally server-side: webhook payloads cannot choose recipients.
+async function usersWithEnabledPreference(userIds: string[], eventType: string): Promise<string[]> {
+  const uniqueIds = [...new Set(userIds.filter(Boolean))];
+  if (!uniqueIds.length) return [];
+  const { data, error } = await adminDb
+    .from("app_notification_preferences")
+    .select("user_id,enabled")
+    .in("user_id", uniqueIds)
+    .eq("event_type", eventType);
+  if (error) throw error;
+  const disabled = new Set((data ?? [])
+    .filter((row) => row.enabled === false)
+    .map((row) => String(row.user_id)));
+  return uniqueIds.filter((userId) => !disabled.has(userId));
+}
+
+async function tokensForUsers(userIds: string[], eventType: string): Promise<PushTarget[]> {
+  const uniqueIds = [...new Set(userIds.filter(Boolean))];
+  if (!uniqueIds.length) return [];
+  const [
+    { data: tokens, error: tokenError },
+    { data: preferences, error: preferenceError },
+    { data: schedules, error: scheduleError },
+  ] = await Promise.all([
+    adminDb.from("push_tokens").select("user_id,token").in("user_id", uniqueIds),
+    adminDb.from("app_notification_preferences")
+      .select("user_id,sound_enabled,vibration_enabled,importance")
+      .in("user_id", uniqueIds)
+      .eq("event_type", eventType),
+    adminDb.from("user_notification_quiet_hours")
+      .select("user_id,enabled,start_time,end_time,days_mask,allow_calls,allow_high_priority,time_zone")
+      .in("user_id", uniqueIds),
+  ]);
+  if (tokenError) throw tokenError;
+  // Older deployments can continue to send with defaults until each additive migration is applied.
+  const preferenceColumnsAvailable = !preferenceError;
+  if (preferenceError && !String(preferenceError.message ?? "").toLowerCase().includes("column")) {
+    throw preferenceError;
+  }
+  const scheduleTableAvailable = !scheduleError;
+  if (scheduleError) {
+    const code = String((scheduleError as { code?: string }).code ?? "");
+    if (code !== "42P01" && code !== "PGRST205") throw scheduleError;
+  }
+  const byUser = new Map<string, Record<string, unknown>>();
+  for (const row of preferences ?? []) byUser.set(String(row.user_id), row as Record<string, unknown>);
+  const schedulesByUser = new Map<string, QuietHoursSchedule>();
+  if (scheduleTableAvailable) {
+    for (const row of schedules ?? []) schedulesByUser.set(String(row.user_id), row as QuietHoursSchedule);
+  }
+  const targets: PushTarget[] = [];
+  const seen = new Set<string>();
+  for (const row of tokens ?? []) {
+    const token = String(row.token ?? "");
+    if (!token || seen.has(token)) continue;
+    seen.add(token);
+    const userId = String(row.user_id ?? "");
+    const prefs = byUser.get(userId);
+    const importance = preferenceColumnsAvailable
+      ? (Number.isFinite(Number(prefs?.importance ?? 3)) ? Math.max(1, Math.min(3, Number(prefs?.importance ?? 3))) : 3)
+      : 3;
+    const schedule = schedulesByUser.get(userId);
+    if (isWithinQuietHours(schedule)) {
+      const exceptionAllowed = eventType === "incoming_call"
+        ? schedule?.allow_calls === true
+        : importance >= 3 && schedule?.allow_high_priority === true;
+      if (!exceptionAllowed) continue;
+    }
+    targets.push({
+      token,
+      soundEnabled: preferenceColumnsAvailable ? prefs?.sound_enabled !== false : true,
+      vibrationEnabled: preferenceColumnsAvailable ? prefs?.vibration_enabled !== false : true,
+      importance,
+      quietHours: scheduleTableAvailable ? (schedule ?? {
+        enabled: false, start_time: "22:00", end_time: "07:00", days_mask: 127,
+        allow_calls: true, allow_high_priority: false, time_zone: "UTC",
+      }) : undefined,
+    });
+  }
+  return targets;
+}
+
 Deno.serve(async (request) => {
   if (request.method !== "POST") return new Response("Method not allowed", { status: 405 });
   if (!webhookSecret || request.headers.get("x-pulse-webhook-secret") !== webhookSecret) {
@@ -142,12 +299,12 @@ Deno.serve(async (request) => {
       const callerId = String(record.caller_id);
       const calleeId = String(record.callee_id);
       if (callerId === calleeId) return Response.json({ ignored: true });
-      const [{ data: caller }, { data: tokenRows, error: tokenError }] = await Promise.all([
+      const eligibleRecipients = await usersWithEnabledPreference([calleeId], "incoming_call");
+      if (!eligibleRecipients.length) return Response.json({ sent: 0, suppressed: "preference_disabled" });
+      const [{ data: caller }, tokens] = await Promise.all([
         adminDb.from("profiles").select("display_name,username").eq("id", callerId).maybeSingle(),
-        adminDb.from("push_tokens").select("token").eq("user_id", calleeId),
+        tokensForUsers(eligibleRecipients, "incoming_call"),
       ]);
-      if (tokenError) throw tokenError;
-      const tokens = [...new Set((tokenRows ?? []).map((row) => row.token as string).filter(Boolean))];
       const callerName = String(caller?.display_name || caller?.username || "Пользователь").slice(0, 80);
       const isVideo = record.call_type === "video";
       const result = await sendToTokens(tokens, {
@@ -173,15 +330,17 @@ Deno.serve(async (request) => {
       ]);
       const recipientId = String(post?.author_id ?? "");
       if (!recipientId || recipientId === actorId) return Response.json({ sent: 0, reason: "self_event" });
-      const { data: tokenRows, error: tokenError } = await adminDb.from("push_tokens").select("token").eq("user_id", recipientId);
-      if (tokenError) throw tokenError;
+      const eventType = event.table === "social_post_comments" ? "social_comment" : "social_like";
+      const eligibleRecipients = await usersWithEnabledPreference([recipientId], eventType);
+      if (!eligibleRecipients.length) return Response.json({ sent: 0, suppressed: "preference_disabled" });
+      const tokens = await tokensForUsers(eligibleRecipients, eventType);
       const actorName = String(actor?.display_name || actor?.username || "Пользователь").slice(0, 80);
       const isComment = event.table === "social_post_comments";
       const commentBody = isComment ? String(record.body ?? "").trim().slice(0, 140) : "";
       const result = await sendToTokens(
-        [...new Set((tokenRows ?? []).map((row) => row.token as string).filter(Boolean))],
+        tokens,
         {
-          event_type: isComment ? "social_comment" : "social_like",
+          event_type: eventType,
           title: isComment ? `${actorName} прокомментировал публикацию` : `${actorName} поставил отметку «Нравится»`,
           body: isComment ? (commentBody || "Новый комментарий") : String(post?.body ?? "Ваша публикация").slice(0, 140),
           post_id: postId,
@@ -189,7 +348,7 @@ Deno.serve(async (request) => {
         serviceAccount,
         3600,
       );
-      return Response.json({ sent: result.sent, event: isComment ? "social_comment" : "social_like" });
+      return Response.json({ sent: result.sent, event: eventType });
     }
 
     if (event.table === "friend_requests") {
@@ -197,14 +356,15 @@ Deno.serve(async (request) => {
       const receiverId = String(record.receiver_id);
       const senderId = String(record.sender_id);
       if (receiverId === senderId) return Response.json({ ignored: true });
-      const [{ data: sender }, { data: tokenRows, error: tokenError }] = await Promise.all([
+      const eligibleRecipients = await usersWithEnabledPreference([receiverId], "friend_request");
+      if (!eligibleRecipients.length) return Response.json({ sent: 0, suppressed: "preference_disabled" });
+      const [{ data: sender }, tokens] = await Promise.all([
         adminDb.from("profiles").select("display_name,username").eq("id", senderId).maybeSingle(),
-        adminDb.from("push_tokens").select("token").eq("user_id", receiverId),
+        tokensForUsers(eligibleRecipients, "friend_request"),
       ]);
-      if (tokenError) throw tokenError;
       const senderName = String(sender?.display_name || sender?.username || "Пользователь").slice(0, 80);
       const result = await sendToTokens(
-        [...new Set((tokenRows ?? []).map((row) => row.token as string).filter(Boolean))],
+        tokens,
         { event_type: "friend_request", title: "Новая заявка в друзья", body: `${senderName} хочет добавить вас в друзья`, request_id: String(record.id ?? "") },
         serviceAccount,
         3600,
@@ -222,13 +382,14 @@ Deno.serve(async (request) => {
         adminDb.from("pulse_channel_members").select("user_id").eq("channel_id", channelId).neq("user_id", authorId),
       ]);
       if (membersError) throw membersError;
-      const recipientIds = (members ?? []).map((member) => member.user_id as string);
+      const recipientIds = (members ?? []).map((member) => String(member.user_id ?? ""));
       if (!recipientIds.length) return Response.json({ sent: 0 });
-      const { data: tokenRows, error: tokenError } = await adminDb.from("push_tokens").select("token").in("user_id", recipientIds);
-      if (tokenError) throw tokenError;
+      const eligibleRecipients = await usersWithEnabledPreference(recipientIds, "channel_post");
+      if (!eligibleRecipients.length) return Response.json({ sent: 0, suppressed: "preference_disabled" });
+      const tokens = await tokensForUsers(eligibleRecipients, "channel_post");
       const authorName = String(author?.display_name || "Администратор").slice(0, 80);
       const result = await sendToTokens(
-        [...new Set((tokenRows ?? []).map((row) => row.token as string).filter(Boolean))],
+        tokens,
         { event_type: "channel_post", title: String(channel?.title || "Pulse — канал").slice(0, 80), body: `${authorName}: ${String(record.body ?? "Новая публикация").slice(0, 140)}`, channel_id: channelId },
         serviceAccount,
         3600,
@@ -246,23 +407,56 @@ Deno.serve(async (request) => {
       adminDb.from("profiles").select("display_name").eq("id", senderId).maybeSingle(),
       adminDb.from("chat_members").select("user_id").eq("chat_id", chatId).neq("user_id", senderId),
     ]);
-    const recipientIds = (members ?? []).map((member) => member.user_id as string);
+    const recipientIds = (members ?? []).map((member) => String(member.user_id ?? ""));
     if (!recipientIds.length) return Response.json({ sent: 0 });
-    const { data: tokenRows, error: tokenError } = await adminDb
-      .from("push_tokens").select("token").in("user_id", recipientIds);
-    if (tokenError) throw tokenError;
-    const tokens = [...new Set((tokenRows ?? []).map((row) => row.token as string).filter(Boolean))];
-    const title = String(chat?.title || sender?.display_name || "Pulse Messenger").slice(0, 80);
+
     const body = notificationBody(record);
-    const result = await sendToTokens(tokens, {
-      event_type: "new_message",
-      title,
-      body,
-      chat_id: chatId,
-      message_id: String(record.id),
-      message_type: String(record.message_type ?? "text"),
-    }, serviceAccount, 3600);
-    return Response.json({ sent: result.sent, invalidTokensRemoved: result.invalidTokens.length });
+    const title = String(chat?.title || sender?.display_name || "Pulse Messenger").slice(0, 80);
+    const messageType = String(record.message_type ?? "text");
+    const bodyText = String(record.body ?? "");
+    const mentionedUserIds = new Set<string>();
+    if (chat?.type === "group" && messageType === "text" && bodyText.trim()) {
+      const mentionedUsernames = new Set(
+        bodyText.split(/\s+/)
+          .map((token) => token.match(/^@([a-z0-9_]{2,32})[,.!?;:]?$/i)?.[1]?.toLowerCase())
+          .filter((username): username is string => Boolean(username)),
+      );
+      if (mentionedUsernames.size) {
+        const { data: recipientProfiles, error: profilesError } = await adminDb
+          .from("profiles")
+          .select("id,username")
+          .in("id", recipientIds);
+        if (profilesError) throw profilesError;
+        for (const profile of recipientProfiles ?? []) {
+          const username = String(profile.username ?? "").toLowerCase();
+          if (username && mentionedUsernames.has(username)) mentionedUserIds.add(String(profile.id));
+        }
+      }
+    }
+
+    const groups = [
+      { eventType: "message_mention", userIds: recipientIds.filter((id) => mentionedUserIds.has(id)) },
+      { eventType: "new_message", userIds: recipientIds.filter((id) => !mentionedUserIds.has(id)) },
+    ].filter((group) => group.userIds.length > 0);
+    let totalSent = 0;
+    let invalidTokensRemoved = 0;
+    for (const group of groups) {
+      const eligibleRecipients = await usersWithEnabledPreference(group.userIds, group.eventType);
+      if (!eligibleRecipients.length) continue;
+      const tokens = await tokensForUsers(eligibleRecipients, group.eventType);
+      const notificationTitle = group.eventType === "message_mention" ? "Вас упомянули в группе" : title;
+      const result = await sendToTokens(tokens, {
+        event_type: group.eventType,
+        title: notificationTitle,
+        body: group.eventType === "message_mention" ? `${String(sender?.display_name || "Участник")}: ${body}`.slice(0, 180) : body,
+        chat_id: chatId,
+        message_id: String(record.id),
+        message_type: messageType,
+      }, serviceAccount, 3600);
+      totalSent += result.sent;
+      invalidTokensRemoved += result.invalidTokens.length;
+    }
+    return Response.json({ sent: totalSent, invalidTokensRemoved, mentionRecipients: mentionedUserIds.size });
   } catch (error) {
     console.error("send-push failed", error);
     return Response.json({ error: "Push delivery failed" }, { status: 500 });

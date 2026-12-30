@@ -111,6 +111,30 @@ supabase functions deploy send-push --no-verify-jwt
 
 Edge Function различает события по имени таблицы. Для сообщения push получают остальные участники чата; для вызова — только `callee_id` при `status = ringing`; для комментария и лайка — автор публикации (кроме случая, когда автор взаимодействует со своей записью); для заявки в друзья — получатель; для публикации в канале — остальные участники канала. Все получатели и токены определяются на сервере. Для звонка Android создаёт отдельное уведомление категории CALL с действиями «Ответить» и «Отклонить». Для остальных событий используется общий канал «Сообщения». Невалидные/отозванные токены удаляются. Секрет webhook и сервисный JSON хранятся только в Supabase secrets.
 
+### Категории и синхронизация настроек (4.23.0)
+
+После `20261226_notification_preferences.sql` и `20261226_group_mentions.sql` примените `migrations/20261226_notification_preferences_v2.sql`. Миграция добавляет категории `new_message`, `message_mention` и `incoming_call`, расширяет допустимые типы и сохраняет ранее выбранные значения. Категории комментариев, лайков, заявок и публикаций каналов остаются совместимыми.
+
+Настройки загружаются из Supabase RPC `list_notification_preferences` и сохраняются через `set_notification_preference`; поэтому они синхронизируются между устройствами одного аккаунта. Edge Function `send-push` проверяет `app_notification_preferences` на сервере для каждого получателя: выключенные категории не отправляются в FCM. Для группового текстового сообщения участники, которых автор упомянул как `@username`, проверяются по категории `message_mention`; для остальных участников используется `new_message`. После изменения Edge Function её нужно повторно развернуть:
+
+```bash
+supabase functions deploy send-push --no-verify-jwt
+```
+
+Существующие шесть Database Webhooks остаются без изменений. Если FCM не настроен, категории push не начнут доставляться до настройки Firebase и webhook; центр уведомлений продолжает работать независимо.
+
+### Параметры доставки и расписание «Не беспокоить» (4.24.0–4.25.0)
+
+Для индивидуального звука, вибрации и важности категорий сначала примените `migrations/20261226_notification_delivery_preferences.sql` после миграции `notification_preferences_v2.sql`. Для расписания «Не беспокоить» затем примените `migrations/20261226_notification_quiet_hours.sql`. Порядок важен. Обе миграции рассчитаны на уже существующую таблицу `app_notification_preferences` и не требуют изменения Database Webhooks.
+
+В приложении пользователь задаёт интервал, дни недели, часовой пояс устройства и исключения для входящих звонков/уведомлений с высокой важностью. Часовой пояс сохраняется в аккаунте, поэтому расписание на всех устройствах аккаунта работает в одном часовом поясе; при смене часового пояса нужно повторно сохранить расписание. Серверная функция вычисляет тихие часы и не отправляет соответствующий FCM push. События при этом остаются в центре уведомлений. Android использует локальную копию расписания как дополнительную проверку, если на устройство всё же дошёл push.
+
+После обеих миграций разверните обновлённую Edge Function:
+
+```bash
+supabase functions deploy send-push --no-verify-jwt
+```
+
 ## 7. Realtime, реакции, закрепления и presence
 
 В Dashboard → Database → Publications убедитесь, что таблицы `public.messages`, `public.message_receipts`, `public.message_reactions` и `public.pinned_messages` находятся в `supabase_realtime`. SQL пытается добавить их автоматически. Если в SQL Editor появилась notice, добавьте таблицы вручную.
@@ -226,3 +250,102 @@ Apply `20261226_group_activities_v4.sql` after the 4.2.0 migration to enable the
 ### Poll deletion 4.4.0
 Apply `20261226_group_activities_v5.sql` after the previous group-activities migrations. It adds `delete_group_poll`, which authorizes the poll creator or a group owner/admin and deletes votes, options, and the poll in one database transaction.
 \n### Миграция 4.5.0 — редактирование опросов\nВыполните `migrations/20261226_group_activities_v6.sql` после предыдущих миграций групповых активностей. Функция разрешает автору или администратору/владельцу группы изменить опрос только до первого голоса и до закрытия опроса.\n
+
+## 4.24.0 — Параметры звука и вибрации push-уведомлений
+
+Примените `migrations/20261226_notification_delivery_preferences.sql` после `migrations/20261226_notification_preferences_v2.sql`. Миграция добавляет поля `sound_enabled`, `vibration_enabled`, `importance` и RPC `set_notification_delivery_preference`; `list_notification_preferences` теперь возвращает эти поля вместе с флагом `enabled`. Важность: `1` — низкая, `2` — обычная, `3` — высокая.
+
+После миграции повторно разверните Edge Function:
+
+```bash
+supabase functions deploy send-push --no-verify-jwt
+```
+
+`send-push` добавляет параметры конкретного получателя в data-only FCM payload. Android-клиент создаёт отдельный канал для каждой категории и комбинации звука/вибрации/важности. Настройки каналов Android пользователь может дополнительно переопределить в системных настройках устройства.
+
+
+## 10. SMS OTP, Google/Apple OAuth и Passkeys (4.27.0)
+
+Полная инструкция по настройке провайдеров, WebAuthn RP ID, Android origin и Digital Asset Links находится в `../PASSKEYS_ANDROID_SETUP.md`.
+
+Краткий порядок:
+
+1. В Authentication → Providers включить Phone и настроить реального SMS-провайдера; задать серверные rate limits/anti-bot protection.
+2. Включить Google и Apple OAuth, указать credentials у Supabase и добавить `pulse://auth/callback` в Redirect URLs.
+3. Для passkeys открыть Authentication → Passkeys, включить экспериментальную возможность, задать постоянные RP Display Name/ID и разрешённые origins.
+4. Для Android использовать origin `android:apk-key-hash:<base64url SHA-256 signing certificate>`. Не путать его со стандартным `sha256_cert_fingerprints` в `assetlinks.json` — это два разных представления сертификата.
+5. Разместить `backend/passkeys/assetlinks.json.example` после заполнения fingerprint по адресу `https://<RP-ID>/.well-known/assetlinks.json`.
+6. Проверить создание и вход с passkey на подписанном APK; экспериментальный статус Supabase означает, что без этого этапа функция не считается production-подтверждённой.
+
+Для Android используются AndroidX Credential Manager 1.6.0 и Supabase Auth two-step passkey endpoints. Приватный ключ создаётся и остаётся в credential provider; приложение отправляет только WebAuthn registration/assertion response для серверной проверки. Никогда не помещайте private key passkey в базу или SharedPreferences.
+
+
+## 8. Pulse 4.28.0: media indexing, phone discovery and call reconnect
+
+Apply these SQL files in Supabase SQL Editor after the foundational schema and the corresponding feature tables exist:
+
+1. `migrations/20261226_media_privacy_discovery.sql` — run after `profiles`, `messages`, `message_attachments`, `friend_requests`, and social graph setup. It adds user blocks/reports, first-message privacy, phone-discovery RPC and a private OCR/transcription index.
+2. `migrations/20261226_search_attachment_text.sql` — run after the previous file and after the global-search pagination/filter migrations. It replaces `search_pulse_advanced` with the `p_chat_query` parameter and adds private OCR/transcription matches.
+3. `migrations/20261226_call_reconnect.sql` — run after the migration that creates `call_sessions`. It adds participant-only signaling rows used for ICE restart in 1:1 calls.
+
+Deploy the authenticated audio transcription function and configure its provider key only in Supabase:
+
+```bash
+supabase secrets set OPENAI_API_KEY="YOUR_OPENAI_API_KEY"
+supabase secrets set OPENAI_TRANSCRIPTION_MODEL="gpt-transcribe"
+supabase functions deploy transcribe-attachment
+```
+
+`verify_jwt=true` is set in `backend/supabase/config.toml`. The function uses the caller JWT for membership and Storage checks; the service-role key and OpenAI key are used only inside Edge Runtime. Current limits are 25 MiB per audio file and 50 transcription requests per user per UTC day. Confirm the provider's current file-size and model limits before production use.
+
+Phone discovery is opt-in. The Android client asks for `READ_CONTACTS` only when the user explicitly starts contact matching; it sends at most 100 normalized numbers per RPC call. A profile is discoverable only when it has a confirmed phone number and the owner has enabled phone discovery. Do not configure this as background or continuous address-book upload.
+
+For call reconnect, ensure the 1:1 call service has valid STUN/TURN. The client can initiate ICE restart after network handover, but the database signaling table does not replace a TURN relay. Group call host/moderator operations are provided by `manage-group-call` (see section 8 below); never put the LiveKit API secret in the Android client.
+
+
+## 8. Group-call moderation (4.28.0)
+
+Apply `migrations/20261226_group_call_moderation.sql` after `migrations/20261226_group_calls_sfu.sql`. The migration adds the per-room removal flag used to prevent a removed participant from obtaining a new join token.
+
+Deploy the server-side conference management function:
+
+```bash
+supabase functions deploy manage-group-call
+supabase functions deploy livekit-token
+```
+
+The existing LiveKit secrets `LIVEKIT_URL`, `LIVEKIT_API_KEY`, and `LIVEKIT_API_SECRET` must be configured in Supabase. `manage-group-call` signs a short-lived room-scoped `roomAdmin` token on the server and calls LiveKit RoomService for participant listing, remote microphone mute and participant removal. It checks group membership and the caller's host/moderator/admin role before each action. The Android APK never receives the LiveKit API secret.
+
+The host can grant/revoke moderator status. A moderator can mute/remove ordinary participants but cannot act on another moderator or the host. Chat owners/admins retain room moderation rights; only the host or group owner can appoint moderators. Leaving as host transfers the host role to the earliest still-connected participant; an empty conference is marked ended. A removed participant is banned from re-obtaining a new token for that conference; a new conference has a separate room state.
+
+LiveKit still must be reachable over the configured URL and must allow RoomService calls. The remote mute operation affects microphone tracks only; it does not forcibly disable a remote camera or stop screen sharing. Verify these actions on a staging LiveKit deployment before public release.
+
+
+### 4.29.0 — персональная организация чатов
+
+Для облачной синхронизации закрепления, избранного, архива и папок примените `migrations/20261226_chat_user_settings.sql` после базовых миграций, создающих `chats` и `chat_members`. Таблица хранит только персональные настройки пользователя и не меняет общие данные чата. RLS разрешает операции только владельцу настроек, который состоит в соответствующем чате. Для новой базы тот же объект включён в `supabase_schema.sql`.
+
+## 10. Экспорт данных, архив настроек и удаление аккаунта (1.0.0)
+
+Перед подключением раздела **Профиль → Данные и аккаунт**:
+
+1. Сделайте резервную копию базы данных Supabase.
+2. После всех миграций Pulse (включая каналы, социальные функции, group moderation и `chat_user_settings`) выполните `migrations/20261226_account_lifecycle.sql` в SQL Editor. Миграция делает одно-колоночные FK на `auth.users` с `NO ACTION/RESTRICT` nullable и переводит их на `ON DELETE SET NULL`; каскадные ссылки продолжают удаляться штатно.
+3. Убедитесь, что в Edge Runtime доступны стандартные `SUPABASE_URL`, `SUPABASE_ANON_KEY` и `SUPABASE_SERVICE_ROLE_KEY`. Service-role key не должен попадать в Android, клиентские ресурсы или Git.
+4. Проверьте в `supabase/config.toml`, что для `account-management` стоит `verify_jwt = true`, затем разверните функцию:
+
+```bash
+supabase functions deploy account-management
+```
+
+Функция повторно проверяет пользователя через `auth.getUser()` и берёт user id только из проверенной JWT-сессии. Service-role используется исключительно внутри Edge Function для выборок по этому user id и связанных с ним записей.
+
+### Поведение экспорта и восстановления
+
+JSON-файл содержит профиль/Auth-контакты текущего пользователя, его доступные чаты и историю сообщений, персональные настройки, социальные записи, доступные каналы/групповые активности и медиа-манифест. Бинарные медиафайлы не включены. `.pulsebackup` — зашифрованная версия того же экспорта: AES-256-GCM и PBKDF2 с идентификатором KDF в заголовке. Восстановление импортирует только разрешённые персональные настройки в тот же существующий `user_id`, чтобы не дублировать общие сообщения и файлы. Оно не восстанавливает удалённый аккаунт или удалённую облачную переписку.
+
+### Поведение удаления аккаунта
+
+Пользователь вводит `УДАЛИТЬ`; сервер дополнительно требует `last_sign_in_at` не старше 30 минут. При необходимости пользователь должен повторно войти. Владение общими чатами/каналами передаётся другому участнику, чаты без оставшихся участников удаляются, сообщения в общих чатах сохраняются с `sender_id = NULL`, а их вложения остаются в Storage. Личные аватары, истории и медиа публикаций удаляются. Ошибки Storage/Auth должны проверяться в Edge Function logs: операции с Storage и PostgreSQL не образуют одну атомарную транзакцию.
+
+Перед production-включением выполните `tests/account_lifecycle_acceptance.md` на отдельном staging-проекте. В частности, проверьте реальную схему FK после миграции, RLS, передачу владельца, сохранность media общих чатов и отказ удаления при устаревшей сессии.
