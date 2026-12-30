@@ -2901,6 +2901,7 @@ private fun GroupActivitiesScreen(
     var createEvent by remember { mutableStateOf(false) }
     var editingEvent by remember { mutableStateOf<GroupEventUi?>(null) }
     var pollPendingDelete by remember { mutableStateOf<GroupPollUi?>(null) }
+    var editingPoll by remember { mutableStateOf<GroupPollUi?>(null) }
     var question by remember { mutableStateOf("") }
     var optionsText by remember { mutableStateOf("Да\nНет") }
     var pollAnonymous by remember { mutableStateOf(false) }
@@ -2975,6 +2976,12 @@ private fun GroupActivitiesScreen(
                                         if (r.error != null) error = r.error else refresh()
                                     }
                                 }) { Text("Завершить") }
+                                if (poll.createdBy == session.userId && !poll.isClosed && poll.options.sumOf { it.votes } == 0) TextButton(onClick = {
+                                    editingPoll = poll
+                                    question = poll.question
+                                    optionsText = poll.options.joinToString("\n") { it.text }
+                                    pollAnonymous = poll.isAnonymous
+                                }) { Text("Изменить") }
                                 if (poll.createdBy == session.userId) TextButton(onClick = {
                                     pollPendingDelete = poll
                                 }) { Text("Удалить", color = Color(0xFFB3261E)) }
@@ -3048,8 +3055,8 @@ private fun GroupActivitiesScreen(
         }) { Text("Удалить", color = Color(0xFFB3261E)) } },
         dismissButton = { TextButton(onClick = { pollPendingDelete = null }) { Text("Отмена") } }
     ) }
-    if (createPoll) AlertDialog(
-        onDismissRequest = { createPoll = false }, title = { Text("Новый опрос") },
+    if (createPoll || editingPoll != null) AlertDialog(
+        onDismissRequest = { createPoll = false; editingPoll = null }, title = { Text(if (editingPoll == null) "Новый опрос" else "Изменить опрос") },
         text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(question, { question = it }, label = { Text("Вопрос") }, singleLine = true)
             OutlinedTextField(optionsText, { optionsText = it }, label = { Text("Варианты — каждый с новой строки") }, minLines = 3)
@@ -3061,11 +3068,16 @@ private fun GroupActivitiesScreen(
         confirmButton = { TextButton(onClick = {
             val opts = optionsText.lines().map { it.trim() }.filter { it.isNotEmpty() }.distinct()
             if (question.isNotBlank() && opts.size >= 2) scope.launch {
-                val r = gateway.createGroupPoll(session, chat.id, question.trim(), opts, pollAnonymous)
-                if (r.error != null) error = r.error else { createPoll = false; question = ""; optionsText = "Да\nНет"; pollAnonymous = false; refresh() }
+                val target = editingPoll
+                val r = if (target == null) gateway.createGroupPoll(session, chat.id, question.trim(), opts, pollAnonymous)
+                    else gateway.updateGroupPoll(session, target.id, question.trim(), opts, pollAnonymous)
+                if (r.error != null) error = r.error else {
+                    createPoll = false; editingPoll = null
+                    question = ""; optionsText = "Да\nНет"; pollAnonymous = false; refresh()
+                }
             } else error = "Нужны вопрос и минимум два варианта."
-        }) { Text("Создать") } },
-        dismissButton = { TextButton(onClick = { createPoll = false }) { Text("Отмена") } }
+        }) { Text(if (editingPoll == null) "Создать" else "Сохранить") } },
+        dismissButton = { TextButton(onClick = { createPoll = false; editingPoll = null }) { Text("Отмена") } }
     )
     if (createEvent || editingEvent != null) AlertDialog(
         onDismissRequest = { createEvent = false; editingEvent = null }, title = { Text(if (editingEvent == null) "Новое событие" else "Редактирование события") },

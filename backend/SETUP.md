@@ -223,5 +223,6 @@ Apply `20261226_group_activities_v3.sql` after the previous group activity migra
 Apply `20261226_group_activities_v4.sql` after the 4.2.0 migration to enable the `update_group_event` RPC.
 
 
-### Poll deletion 1.0.0
+### Poll deletion 4.4.0
 Apply `20261226_group_activities_v5.sql` after the previous group-activities migrations. It adds `delete_group_poll`, which authorizes the poll creator or a group owner/admin and deletes votes, options, and the poll in one database transaction.
+\n### Миграция 1.0.0 — редактирование опросов\nВыполните `migrations/20261226_group_activities_v6.sql` после предыдущих миграций групповых активностей. Функция разрешает автору или администратору/владельцу группы изменить опрос только до первого голоса и до закрытия опроса.\n

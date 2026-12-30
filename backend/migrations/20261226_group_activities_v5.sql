@@ -1,4 +1,4 @@
--- Pulse Messenger 1.0.0: allow poll creators and group moderators to delete polls.
+-- Pulse Messenger 4.4.0: allow poll creators and group moderators to delete polls.
 -- Votes and options are explicitly removed before the poll for predictable FK behavior.
 create or replace function public.delete_group_poll(p_poll_id uuid)
 returns boolean

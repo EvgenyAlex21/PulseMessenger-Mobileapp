@@ -262,6 +262,13 @@ class SupabaseGateway(
         if (r.first !in 200..299) GatewayResult(error = errorMessage(r.second)) else GatewayResult(value = true)
     }
 
+    suspend fun updateGroupPoll(session: SupabaseSession, pollId: String, question: String, options: List<String>, anonymous: Boolean): GatewayResult<Boolean> = withContext(Dispatchers.IO) {
+        val r = request("POST", "rest/v1/rpc/update_group_poll", session = session,
+            body = JSONObject().put("p_poll_id", pollId).put("p_question", question)
+                .put("p_options", JSONArray(options)).put("p_is_anonymous", anonymous))
+        if (r.first !in 200..299) GatewayResult(error = errorMessage(r.second)) else GatewayResult(value = true)
+    }
+
     suspend fun deleteGroupPoll(session: SupabaseSession, pollId: String): GatewayResult<Boolean> = withContext(Dispatchers.IO) {
         val r = request("POST", "rest/v1/rpc/delete_group_poll", session = session,
             body = JSONObject().put("p_poll_id", pollId))
