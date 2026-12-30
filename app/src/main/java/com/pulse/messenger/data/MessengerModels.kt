@@ -25,7 +25,8 @@ data class MessageUi(
     val edited: Boolean = false,
     val deleted: Boolean = false,
     val pinned: Boolean = false,
-    val reactions: List<MessageReaction> = emptyList()
+    val reactions: List<MessageReaction> = emptyList(),
+    val createdAt: String? = null
 )
 
 data class MessageReaction(

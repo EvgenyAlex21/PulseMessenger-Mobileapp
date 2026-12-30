@@ -546,19 +546,37 @@ class SupabaseGateway(
         GatewayResult(value = result)
     }
 
-    suspend fun loadMessages(session: SupabaseSession, chatId: String): GatewayResult<List<MessageUi>> = withContext(Dispatchers.IO) {
+    suspend fun loadMessages(session: SupabaseSession, chatId: String): GatewayResult<List<MessageUi>> =
+        loadMessagePage(session, chatId, beforeCreatedAt = null, pageSize = 50)
+
+    suspend fun loadOlderMessages(
+        session: SupabaseSession,
+        chatId: String,
+        beforeCreatedAt: String,
+        pageSize: Int = 50
+    ): GatewayResult<List<MessageUi>> =
+        loadMessagePage(session, chatId, beforeCreatedAt, pageSize.coerceIn(10, 100))
+
+    private suspend fun loadMessagePage(
+        session: SupabaseSession,
+        chatId: String,
+        beforeCreatedAt: String?,
+        pageSize: Int
+    ): GatewayResult<List<MessageUi>> = withContext(Dispatchers.IO) {
+        val cursorFilter = beforeCreatedAt?.let { "&created_at=lt.${enc(it)}" } ?: ""
         val response = request(
             "GET",
-            "rest/v1/messages?select=id,body,sender_id,created_at,message_type,reply_to,edited_at,deleted_at,message_attachments(id,storage_path,file_name,mime_type,size_bytes),message_receipts(user_id,delivered_at,read_at),message_reactions(user_id,reaction),pinned_messages(id)&chat_id=eq.${enc(chatId)}&order=created_at.asc&limit=500",
+            "rest/v1/messages?select=id,body,sender_id,created_at,message_type,reply_to,edited_at,deleted_at,message_attachments(id,storage_path,file_name,mime_type,size_bytes),message_receipts(user_id,delivered_at,read_at),message_reactions(user_id,reaction),pinned_messages(id)&chat_id=eq.${enc(chatId)}$cursorFilter&order=created_at.desc&limit=$pageSize",
             session = session
         )
         if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
         val array = runCatching { JSONArray(response.second) }.getOrElse {
             return@withContext GatewayResult(error = "Не удалось разобрать историю сообщений.")
         }
-        val messages = (0 until array.length()).mapNotNull { i ->
+        val newestFirst = (0 until array.length()).mapNotNull { i ->
             array.optJSONObject(i)?.toCloudMessage(session.userId, messageSequence.getAndIncrement())
         }
+        val messages = newestFirst.asReversed()
         val previews = messages.associateBy { it.serverId }
         val withReplyPreview = messages.map { message ->
             val preview = message.replyToServerId?.let { previews[it]?.text }
@@ -1769,6 +1787,7 @@ private fun JSONObject.toCloudMessage(currentUserId: String, fallbackId: Long): 
         edited = !isNull("edited_at") && optString("edited_at").isNotBlank(),
         deleted = isDeleted,
         pinned = pinned,
-        reactions = reactions
+        reactions = reactions,
+        createdAt = created
     )
 }

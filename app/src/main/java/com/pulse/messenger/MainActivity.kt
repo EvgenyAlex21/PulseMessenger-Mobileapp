@@ -327,6 +327,8 @@ private fun MessengerApp(
     var showGroupActivities by remember { mutableStateOf(false) }
     var showNewChat by remember { mutableStateOf(false) }
     var cloudChatIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var loadingOlderChatId by remember { mutableStateOf<String?>(null) }
+    var hasOlderMessages by remember { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
@@ -727,6 +729,7 @@ private fun MessengerApp(
             gateway.markChatRead(session, chatId)
             val result = gateway.loadMessages(session, chatId)
             result.value?.let { remoteMessages ->
+                hasOlderMessages = hasOlderMessages + (chatId to (remoteMessages.size >= 50))
                 chats = chats.map { chat ->
                     if (chat.id == chatId) {
                         val last = remoteMessages.lastOrNull()
@@ -763,7 +766,7 @@ private fun MessengerApp(
                         if (message.messageType != "text") delay(650)
                         val refreshedMessages = gateway.loadMessages(session, chatId).value
                         if (refreshedMessages != null) {
-                            chats = chats.map { chat -> if (chat.id == chatId) chat.copy(messages = refreshedMessages) else chat }
+                            chats = chats.map { chat -> if (chat.id == chatId) chat.copy(messages = mergeMessageWindow(chat.messages, refreshedMessages)) else chat }
                         }
                     }
                 }
@@ -772,7 +775,7 @@ private fun MessengerApp(
                     scope.launch {
                         val refreshedMessages = gateway.loadMessages(session, chatId).value
                         if (refreshedMessages != null) {
-                            chats = chats.map { chat -> if (chat.id == chatId) chat.copy(messages = refreshedMessages) else chat }
+                            chats = chats.map { chat -> if (chat.id == chatId) chat.copy(messages = mergeMessageWindow(chat.messages, refreshedMessages)) else chat }
                         }
                     }
                 }
@@ -964,6 +967,35 @@ private fun MessengerApp(
                             }
                         }
                     },
+                    canLoadOlderMessages = hasOlderMessages[selectedChat.id] == true,
+                    isLoadingOlderMessages = loadingOlderChatId == selectedChat.id,
+                    onLoadOlderMessages = {
+                        val activeChat = selectedChat
+                        val activeSession = session
+                        val oldest = activeChat.messages.firstOrNull()?.createdAt
+                        if (gateway != null && activeSession != null && oldest != null &&
+                            loadingOlderChatId != activeChat.id && hasOlderMessages[activeChat.id] != false
+                        ) {
+                            loadingOlderChatId = activeChat.id
+                            scope.launch {
+                                val older = gateway.loadOlderMessages(activeSession, activeChat.id, oldest)
+                                older.value?.let { page ->
+                                    chats = chats.map { current ->
+                                        if (current.id == activeChat.id) {
+                                            val known = current.messages.mapNotNull { it.serverId }.toSet()
+                                            val uniqueOlder = page.filter { it.serverId == null || it.serverId !in known }
+                                            current.copy(messages = uniqueOlder + current.messages)
+                                        } else current
+                                    }
+                                    hasOlderMessages = hasOlderMessages + (activeChat.id to (page.size >= 50))
+                                }
+                                older.error?.let { error ->
+                                    Toast.makeText(context, "Не удалось загрузить старые сообщения: $error", Toast.LENGTH_LONG).show()
+                                }
+                                loadingOlderChatId = null
+                            }
+                        }
+                    },
                     onAttachment = {
                         if (session != null && selectedChat.id in cloudChatIds) showAttachmentDialog = true
                         else Toast.makeText(context, "Вложения доступны в облачных чатах после входа в аккаунт.", Toast.LENGTH_LONG).show()
@@ -995,7 +1027,7 @@ private fun MessengerApp(
                                 val result = gateway.editMessage(session, message.serverId!!, editedText)
                                 if (result.error == null) {
                                     gateway.loadMessages(session, selectedChat.id).value?.let { updated ->
-                                        chats = chats.map { if (it.id == selectedChat.id) it.copy(messages = updated) else it }
+                                        chats = chats.map { if (it.id == selectedChat.id) it.copy(messages = mergeMessageWindow(it.messages, updated)) else it }
                                     }
                                 } else Toast.makeText(context, "Не удалось изменить сообщение: ${result.error}", Toast.LENGTH_LONG).show()
                             }
@@ -1008,7 +1040,7 @@ private fun MessengerApp(
                             scope.launch {
                                 val result = gateway.deleteMessage(session, message.serverId!!)
                                 if (result.error == null) {
-                                    gateway.loadMessages(session, selectedChat.id).value?.let { updated -> chats = chats.map { if (it.id == selectedChat.id) it.copy(messages = updated) else it } }
+                                    gateway.loadMessages(session, selectedChat.id).value?.let { updated -> chats = chats.map { if (it.id == selectedChat.id) it.copy(messages = mergeMessageWindow(it.messages, updated)) else it } }
                                 } else Toast.makeText(context, "Не удалось удалить сообщение: ${result.error}", Toast.LENGTH_LONG).show()
                             }
                         } else {
@@ -1023,7 +1055,7 @@ private fun MessengerApp(
                                 val result = gateway.moderateDeleteGroupMessage(session, selectedChat.id, message.serverId!!)
                                 if (result.error == null) {
                                     gateway.loadMessages(session, selectedChat.id).value?.let { updated ->
-                                        chats = chats.map { if (it.id == selectedChat.id) it.copy(messages = updated) else it }
+                                        chats = chats.map { if (it.id == selectedChat.id) it.copy(messages = mergeMessageWindow(it.messages, updated)) else it }
                                     }
                                 } else Toast.makeText(context, "Удаление отклонено: ${result.error}", Toast.LENGTH_LONG).show()
                             }
@@ -1033,7 +1065,7 @@ private fun MessengerApp(
                         if (gateway != null && session != null && !message.serverId.isNullOrBlank()) {
                             scope.launch {
                                 val result = gateway.toggleReaction(session, message.serverId!!, emoji)
-                                if (result.error == null) gateway.loadMessages(session, selectedChat.id).value?.let { updated -> chats = chats.map { if (it.id == selectedChat.id) it.copy(messages = updated) else it } }
+                                if (result.error == null) gateway.loadMessages(session, selectedChat.id).value?.let { updated -> chats = chats.map { if (it.id == selectedChat.id) it.copy(messages = mergeMessageWindow(it.messages, updated)) else it } }
                                 else Toast.makeText(context, "Реакция не отправлена: ${result.error}", Toast.LENGTH_LONG).show()
                             }
                         } else {
@@ -1057,7 +1089,7 @@ private fun MessengerApp(
                         if (gateway != null && session != null && !message.serverId.isNullOrBlank()) {
                             scope.launch {
                                 val result = gateway.setPinned(session, selectedChat.id, message.serverId!!, pinned)
-                                if (result.error == null) gateway.loadMessages(session, selectedChat.id).value?.let { updated -> chats = chats.map { if (it.id == selectedChat.id) it.copy(messages = updated) else it } }
+                                if (result.error == null) gateway.loadMessages(session, selectedChat.id).value?.let { updated -> chats = chats.map { if (it.id == selectedChat.id) it.copy(messages = mergeMessageWindow(it.messages, updated)) else it } }
                                 else Toast.makeText(context, "Не удалось изменить закрепление: ${result.error}", Toast.LENGTH_LONG).show()
                             }
                         } else {
@@ -2099,6 +2131,14 @@ private fun ChatListItem(chat: ChatUi, onClick: () -> Unit) {
     }
 }
 
+private fun mergeMessageWindow(existing: List<MessageUi>, latestPage: List<MessageUi>): List<MessageUi> {
+    val latestIds = latestPage.mapNotNull { it.serverId }.toSet()
+    val retained = existing.filter { message ->
+        message.serverId == null || message.serverId !in latestIds
+    }
+    return retained + latestPage
+}
+
 @Composable
 private fun ChatScreen(
     chat: ChatUi,
@@ -2120,6 +2160,9 @@ private fun ChatScreen(
     onReactMessage: (MessageUi, String) -> Unit = { _, _ -> },
     onPinMessage: (MessageUi, Boolean) -> Unit = { _, _ -> },
     onForwardMessage: (MessageUi) -> Unit = {},
+    canLoadOlderMessages: Boolean = false,
+    isLoadingOlderMessages: Boolean = false,
+    onLoadOlderMessages: () -> Unit = {},
     onOpenAttachment: (AttachmentUi) -> Unit
 ) {
     var draft by remember(chat.id) { mutableStateOf("") }
@@ -2141,9 +2184,9 @@ private fun ChatScreen(
                 (message.attachment?.fileName?.contains(query, ignoreCase = true) == true)) index else null
         }
     }
-    LaunchedEffect(chat.messages.size) {
+    LaunchedEffect(chat.messages.lastOrNull()?.id) {
         if (chat.messages.isNotEmpty() && highlightedMessageId == null) {
-            listState.animateScrollToItem(chat.messages.lastIndex + 1)
+            listState.animateScrollToItem(chat.messages.lastIndex + 2)
         }
     }
     LaunchedEffect(chatSearchMatches) {
@@ -2157,7 +2200,7 @@ private fun ChatScreen(
             val messageIndex = chatSearchMatches[safePosition]
             highlightedMessageId = chat.messages[messageIndex].id
             searchScope.launch {
-                listState.animateScrollToItem(messageIndex + 1)
+                listState.animateScrollToItem(messageIndex + 2)
             }
         }
     }
@@ -2268,6 +2311,23 @@ private fun ChatScreen(
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 18.dp),
                     verticalArrangement = Arrangement.spacedBy(9.dp)
                 ) {
+                    item(key = "load_older_messages") {
+                        if (canLoadOlderMessages || isLoadingOlderMessages) {
+                            TextButton(
+                                onClick = onLoadOlderMessages,
+                                enabled = !isLoadingOlderMessages,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    if (isLoadingOlderMessages) "Загружаем сообщения…" else "Загрузить предыдущие сообщения",
+                                    color = PulsePrimary,
+                                    fontSize = 12.sp
+                                )
+                            }
+                        } else {
+                            Spacer(Modifier.height(0.dp))
+                        }
+                    }
                     item {
                         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                             Surface(color = Color(0xFFE9EAF2), shape = RoundedCornerShape(20.dp)) {
