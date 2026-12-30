@@ -19,6 +19,8 @@ import org.webrtc.RtpReceiver
 import org.webrtc.RtpSender
 import org.webrtc.ScreenCapturerAndroid
 import org.webrtc.RtpTransceiver
+import org.webrtc.StatsObserver
+import org.webrtc.StatsReport
 import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
 import org.webrtc.SurfaceViewRenderer
@@ -32,11 +34,21 @@ import java.util.concurrent.atomic.AtomicBoolean
  * A small 1:1 WebRTC peer client. Signaling (SDP/ICE) is intentionally delegated
  * to CallController/SupabaseGateway; media packets are sent peer-to-peer.
  */
+data class WebRtcQualitySnapshot(
+    val connectionState: String,
+    val transport: String,
+    val rttMs: Int?,
+    val jitterMs: Int?,
+    val packetLossPercent: Double?,
+    val bitrateKbps: Int?,
+    val videoFps: Double?
+)
+
 class WebRtcCallClient(
     context: Context,
     private val videoEnabled: Boolean,
     private val stunUrl: String,
-    private val turnUrl: String,
+    private val turnUrls: List<String>,
     private val turnUsername: String,
     private val turnCredential: String,
     private val onIceCandidate: (IceCandidate) -> Unit,
@@ -61,6 +73,7 @@ class WebRtcCallClient(
     private var remoteVideoTrack: VideoTrack? = null
     @Volatile private var remoteDescriptionReady = false
     private val pendingRemoteCandidates = mutableListOf<IceCandidate>()
+    @Volatile private var lastConnectionState = "new"
 
     init {
         synchronized(INIT_LOCK) {
@@ -83,8 +96,11 @@ class WebRtcCallClient(
             PeerConnection.IceServer.builder(stunUrl.ifBlank { "stun:stun.l.google.com:19302" })
                 .createIceServer()
         )
-        if (turnUrl.isNotBlank()) {
-            iceServers += PeerConnection.IceServer.builder(turnUrl)
+        // Keep every TURN URI returned by the credential service. Providers often
+        // return UDP/TCP/TLS alternatives; using only the first silently removes
+        // fallback transports on restrictive networks.
+        turnUrls.filter { it.isNotBlank() }.distinct().forEach { uri ->
+            iceServers += PeerConnection.IceServer.builder(uri)
                 .setUsername(turnUsername)
                 .setPassword(turnCredential)
                 .createIceServer()
@@ -306,6 +322,68 @@ class WebRtcCallClient(
         pendingRemoteCandidates.clear()
     }
 
+    /** Collects bounded aggregate call metrics; no audio, video, IP address or SDP is exported. */
+    @Suppress("DEPRECATION")
+    fun collectQualitySnapshot(onResult: (WebRtcQualitySnapshot?) -> Unit) {
+        if (disposed.get()) return
+        val started = runCatching {
+            peerConnection.getStats(object : StatsObserver {
+                override fun onComplete(reports: Array<StatsReport>) {
+                    if (disposed.get()) return
+                    onResult(parseQualityReports(reports, lastConnectionState))
+                }
+            }, null)
+        }.getOrDefault(false)
+        if (!started) onResult(null)
+    }
+
+    private fun parseQualityReports(reports: Array<StatsReport>, connectionState: String): WebRtcQualitySnapshot? {
+        fun values(report: StatsReport): Map<String, String> = report.values.associate { it.name to it.value.toString() }
+        fun number(map: Map<String, String>, vararg keys: String): Double? = keys.firstNotNullOfOrNull { key ->
+            map[key]?.toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0.0 }
+        }
+        val mapped = reports.map { it to values(it) }
+        val pair = mapped.firstOrNull { (report, row) ->
+            (report.type == "googCandidatePair" && row["googActiveConnection"] in setOf("true", "1")) ||
+                (report.type == "candidate-pair" && (row["selected"] == "true" || (row["nominated"] == "true" && row["state"] == "succeeded")))
+        }
+        val pairValues = pair?.second.orEmpty()
+        val rtt = number(pairValues, "currentRoundTripTime", "roundTripTime")?.times(1000.0)
+            ?: number(pairValues, "googRtt")
+        var received = 0.0
+        var lost = 0.0
+        var maxJitterMs: Double? = null
+        var maxFps: Double? = null
+        mapped.filter { (report, _) -> report.type == "ssrc" || report.type == "inbound-rtp" || report.type == "outbound-rtp" }.forEach { (report, row) ->
+            if (report.type != "outbound-rtp") {
+                received += number(row, "packetsReceived", "googSpeechInputLevel").takeIf { "packetsReceived" in row } ?: 0.0
+                lost += number(row, "packetsLost").orEmptyNumber()
+                val jitter = number(row, "jitter")?.times(1000.0) ?: number(row, "googJitterReceived")
+                if (jitter != null) maxJitterMs = maxOf(maxJitterMs ?: 0.0, jitter)
+            }
+            val fps = number(row, "framesPerSecond", "googFrameRateSent", "googFrameRateReceived")
+            if (fps != null) maxFps = maxOf(maxFps ?: 0.0, fps)
+        }
+        val packetLoss = if (received + lost > 0) (lost / (received + lost) * 100.0).coerceIn(0.0, 100.0) else null
+        val bandwidth = number(pairValues, "availableOutgoingBitrate", "googAvailableSendBandwidth")
+        val localCandidateId = pairValues["localCandidateId"]
+        val localCandidate = mapped.firstOrNull { (report, _) -> report.id == localCandidateId }?.second.orEmpty()
+        val candidateType = localCandidate["candidateType"] ?: pairValues["googLocalCandidateType"]
+        val transport = if (candidateType.equals("relay", ignoreCase = true)) "turn" else "p2p"
+        if (rtt == null && maxJitterMs == null && packetLoss == null && bandwidth == null && maxFps == null) return null
+        return WebRtcQualitySnapshot(
+            connectionState = connectionState,
+            transport = transport,
+            rttMs = rtt?.toInt()?.coerceIn(0, 60_000),
+            jitterMs = maxJitterMs?.toInt()?.coerceIn(0, 10_000),
+            packetLossPercent = packetLoss?.coerceIn(0.0, 100.0),
+            bitrateKbps = bandwidth?.div(1000.0)?.toInt()?.coerceIn(0, 100_000),
+            videoFps = maxFps?.coerceIn(0.0, 240.0)
+        )
+    }
+
+    private fun Double?.orEmptyNumber(): Double = this ?: 0.0
+
     fun setMicrophoneEnabled(enabled: Boolean) {
         audioTrack.setEnabled(enabled)
     }
@@ -336,6 +414,14 @@ class WebRtcCallClient(
 
     override fun onSignalingChange(state: PeerConnection.SignalingState?) = Unit
     override fun onIceConnectionChange(state: PeerConnection.IceConnectionState?) {
+        lastConnectionState = when (state) {
+            PeerConnection.IceConnectionState.CONNECTED, PeerConnection.IceConnectionState.COMPLETED -> "connected"
+            PeerConnection.IceConnectionState.CHECKING -> "connecting"
+            PeerConnection.IceConnectionState.DISCONNECTED -> "disconnected"
+            PeerConnection.IceConnectionState.FAILED -> "failed"
+            PeerConnection.IceConnectionState.CLOSED -> "closed"
+            else -> "new"
+        }
         onConnectionState(when (state) {
             PeerConnection.IceConnectionState.CONNECTED, PeerConnection.IceConnectionState.COMPLETED -> "Соединение установлено"
             PeerConnection.IceConnectionState.CHECKING -> "Устанавливаем соединение…"

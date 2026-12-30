@@ -14,6 +14,25 @@ import javax.crypto.spec.GCMParameterSpec
 
 data class PendingAlbumUploadState(val uploadUrl: String, val confirmedOffset: Long)
 
+/** Idempotent chat mutation waiting for connectivity. */
+data class PendingChatMutation(
+    val operationId: String,
+    val kind: String, // edit, delete, reaction, pin, chat_settings, read_chat, delivered_chat
+    val chatId: String,
+    val messageId: String? = null,
+    val text: String? = null,
+    val emoji: String? = null,
+    val desiredReactionState: Boolean? = null,
+    val archived: Boolean? = null,
+    val favorite: Boolean? = null,
+    val folderName: String? = null,
+    val pinned: Boolean? = null,
+    val createdAtEpochMs: Long = System.currentTimeMillis(),
+    val attempts: Int = 0,
+    val nextAttemptAtEpochMs: Long = 0L,
+    val lastError: String? = null
+)
+
 /** Encrypted, account-scoped durable outbox for text and file messages. */
 data class PendingTextMessage(
     val clientMessageId: String,
@@ -36,10 +55,93 @@ data class PendingTextMessage(
     val lastError: String? = null
 )
 
+/** Deterministic last-intent-wins coalescing for offline mutations. */
+internal fun coalesceChatMutations(current: List<PendingChatMutation>, mutation: PendingChatMutation): List<PendingChatMutation> {
+    require(mutation.kind in setOf("edit", "delete", "reaction", "pin", "chat_settings", "read_chat", "delivered_chat"))
+    if (mutation.kind == "chat_settings") return current.filterNot { it.kind == "chat_settings" && it.chatId == mutation.chatId } + mutation
+    if (mutation.kind in setOf("read_chat", "delivered_chat")) return current.filterNot { it.kind == mutation.kind && it.chatId == mutation.chatId } + mutation
+    if (mutation.kind == "pin") return current.filterNot { it.kind == "pin" && it.chatId == mutation.chatId && it.messageId == mutation.messageId } + mutation
+    require(!mutation.messageId.isNullOrBlank()) { "Для изменения сообщения нужен messageId." }
+    if (mutation.kind == "delete") return current.filterNot { it.messageId == mutation.messageId } + mutation
+    if (current.any { it.messageId == mutation.messageId && it.kind == "delete" }) return current
+    val filtered = current.filterNot { it.messageId == mutation.messageId && it.kind == mutation.kind &&
+        (mutation.kind != "reaction" || it.emoji == mutation.emoji) }
+    return filtered + mutation
+}
+
 class PendingMessageOutbox(context: Context) {
     private val appContext = context.applicationContext
     private val prefs = appContext.getSharedPreferences("pulse_secure_outbox", Context.MODE_PRIVATE)
     private val alias = "pulse_messenger_outbox_key"
+
+    @Synchronized
+    fun enqueueMutation(userId: String, mutation: PendingChatMutation) {
+        require(mutation.kind in setOf("edit", "delete", "reaction", "pin", "chat_settings", "read_chat", "delivered_chat"))
+        require(mutation.chatId.isNotBlank())
+        if (mutation.kind in setOf("edit", "delete", "reaction", "pin")) require(!mutation.messageId.isNullOrBlank())
+        val current = readMutations(userId)
+        val next = coalesceChatMutations(current, mutation)
+        if (next.size == current.size && next == current) return
+        require(next.size <= 300) { "Очередь изменений переполнена." }
+        writeMutations(userId, next)
+    }
+
+    /** Persist a per-account, per-chat draft encrypted at rest with Android Keystore AES-GCM. */
+    @Synchronized
+    fun saveDraft(userId: String, chatId: String, text: String) {
+        require(userId.isNotBlank() && chatId.isNotBlank())
+        val storageKey = draftStorageKey(userId, chatId)
+        if (text.isBlank()) {
+            check(prefs.edit().remove(storageKey).commit()) { "Не удалось очистить локальный черновик." }
+            return
+        }
+        require(text.length <= 20_000) { "Черновик слишком большой." }
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key())
+        cipher.updateAAD(draftAad(userId, chatId))
+        val encrypted = cipher.doFinal(text.toByteArray(Charsets.UTF_8))
+        val packed = Base64.encodeToString(cipher.iv, Base64.NO_WRAP) + ":" +
+            Base64.encodeToString(encrypted, Base64.NO_WRAP)
+        check(prefs.edit().putString(storageKey, packed).commit()) { "Не удалось сохранить локальный черновик." }
+    }
+
+    /** Returns null for a missing or undecryptable draft; never returns ciphertext as text. */
+    @Synchronized
+    fun loadDraft(userId: String, chatId: String): String? = runCatching {
+        require(userId.isNotBlank() && chatId.isNotBlank())
+        val packed = prefs.getString(draftStorageKey(userId, chatId), null) ?: return null
+        val parts = packed.split(":", limit = 2)
+        require(parts.size == 2)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, Base64.decode(parts[0], Base64.NO_WRAP)))
+        cipher.updateAAD(draftAad(userId, chatId))
+        String(cipher.doFinal(Base64.decode(parts[1], Base64.NO_WRAP)), Charsets.UTF_8)
+    }.getOrNull()
+
+    @Synchronized
+    fun deleteDraft(userId: String, chatId: String) {
+        check(prefs.edit().remove(draftStorageKey(userId, chatId)).commit()) { "Не удалось удалить локальный черновик." }
+    }
+
+    @Synchronized
+    fun pendingMutations(userId: String): List<PendingChatMutation> = readMutations(userId).sortedBy { it.createdAtEpochMs }
+
+    @Synchronized
+    fun removeMutation(userId: String, operationId: String) {
+        writeMutations(userId, readMutations(userId).filterNot { it.operationId == operationId })
+    }
+
+    @Synchronized
+    fun deferMutation(userId: String, operationId: String, error: String?) {
+        val now = System.currentTimeMillis()
+        writeMutations(userId, readMutations(userId).map { item ->
+            if (item.operationId != operationId) item else {
+                val attempts = item.attempts + 1
+                val delay = (5_000L * (1L shl attempts.coerceAtMost(8))).coerceAtMost(15 * 60_000L)
+                item.copy(attempts = attempts, nextAttemptAtEpochMs = now + delay, lastError = error?.take(240))
+            }
+        })
+    }
 
     @Synchronized
     fun enqueue(userId: String, item: PendingTextMessage) {
@@ -146,7 +248,7 @@ class PendingMessageOutbox(context: Context) {
 
     @Synchronized
     fun clearUser(userId: String) {
-        prefs.edit().remove(storageKey(userId)).apply()
+        prefs.edit().remove(storageKey(userId)).remove(mutationStorageKey(userId)).apply()
         appContext.filesDir.listFiles()?.filter { it.name.startsWith("pulse_outbox_${safe(userId)}_") }?.forEach { it.delete() }
     }
 
@@ -232,7 +334,60 @@ class PendingMessageOutbox(context: Context) {
         }
     }
 
+
+    private fun readMutations(userId: String): List<PendingChatMutation> = runCatching {
+        val packed = prefs.getString(mutationStorageKey(userId), null) ?: return emptyList()
+        val parts = packed.split(":", limit = 2)
+        require(parts.size == 2)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, Base64.decode(parts[0], Base64.NO_WRAP)))
+        val plain = cipher.doFinal(Base64.decode(parts[1], Base64.NO_WRAP))
+        val array = JSONArray(String(plain, Charsets.UTF_8))
+        (0 until array.length()).mapNotNull { i ->
+            val row = array.optJSONObject(i) ?: return@mapNotNull null
+            PendingChatMutation(
+                operationId = row.optString("operationId"), kind = row.optString("kind"),
+                chatId = row.optString("chatId"), messageId = row.optString("messageId"),
+                text = row.optString("text").takeUnless { it == "null" || it.isBlank() },
+                emoji = row.optString("emoji").takeUnless { it == "null" || it.isBlank() },
+                desiredReactionState = if (row.has("desiredReactionState") && !row.isNull("desiredReactionState")) row.optBoolean("desiredReactionState") else null,
+                archived = if (row.has("archived") && !row.isNull("archived")) row.optBoolean("archived") else null,
+                favorite = if (row.has("favorite") && !row.isNull("favorite")) row.optBoolean("favorite") else null,
+                folderName = row.optString("folderName").takeUnless { it.isBlank() || it == "null" },
+                pinned = if (row.has("pinned") && !row.isNull("pinned")) row.optBoolean("pinned") else null,
+                createdAtEpochMs = row.optLong("createdAtEpochMs"), attempts = row.optInt("attempts"),
+                nextAttemptAtEpochMs = row.optLong("nextAttemptAtEpochMs"),
+                lastError = row.optString("lastError").takeUnless { it == "null" || it.isBlank() }
+            ).takeIf { it.operationId.isNotBlank() && it.kind in setOf("edit", "delete", "reaction", "pin", "chat_settings", "read_chat", "delivered_chat") && it.chatId.isNotBlank() && (it.kind in setOf("chat_settings", "read_chat", "delivered_chat") || !it.messageId.isNullOrBlank()) }
+        }
+    }.getOrDefault(emptyList())
+
+    private fun writeMutations(userId: String, items: List<PendingChatMutation>) {
+        if (items.isEmpty()) { prefs.edit().remove(mutationStorageKey(userId)).commit(); return }
+        val array = JSONArray()
+        items.forEach { item -> array.put(JSONObject()
+            .put("operationId", item.operationId).put("kind", item.kind)
+            .put("chatId", item.chatId).put("messageId", item.messageId)
+            .put("text", item.text).put("emoji", item.emoji)
+            .put("desiredReactionState", item.desiredReactionState)
+            .put("archived", item.archived).put("favorite", item.favorite).put("folderName", item.folderName).put("pinned", item.pinned)
+            .put("createdAtEpochMs", item.createdAtEpochMs).put("attempts", item.attempts)
+            .put("nextAttemptAtEpochMs", item.nextAttemptAtEpochMs).put("lastError", item.lastError)) }
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key())
+        val packed = Base64.encodeToString(cipher.iv, Base64.NO_WRAP) + ":" +
+            Base64.encodeToString(cipher.doFinal(array.toString().toByteArray(Charsets.UTF_8)), Base64.NO_WRAP)
+        check(prefs.edit().putString(mutationStorageKey(userId), packed).commit()) { "Не удалось сохранить очередь изменений." }
+    }
+
     private fun storageKey(userId: String) = "pending_${userId}"
+    private fun mutationStorageKey(userId: String) = "mutations_${userId}"
+    private fun draftStorageKey(userId: String, chatId: String): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest("$userId|$chatId".toByteArray(Charsets.UTF_8))
+        return "draft_" + Base64.encodeToString(digest, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+    }
+    private fun draftAad(userId: String, chatId: String) = "pulse-draft-v1|$userId|$chatId".toByteArray(Charsets.UTF_8)
     private fun safe(value: String) = value.replace(Regex("[^A-Za-z0-9_-]"), "_")
     private fun attachmentFile(userId: String, clientMessageId: String) =
         java.io.File(appContext.filesDir, "pulse_outbox_${safe(userId)}_${safe(clientMessageId)}.bin")

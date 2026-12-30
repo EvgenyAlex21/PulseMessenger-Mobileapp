@@ -50,12 +50,14 @@ fun PulseAuthScreen(
     onAuthenticated: (SupabaseSession) -> Unit,
     onDemoMode: () -> Unit,
     onLaunchOAuth: (provider: String) -> Unit = {},
-    onPasskeySignIn: suspend () -> Unit = {}
+    onPasskeySignIn: suspend () -> Unit = {},
+    recoveryRedirectUri: String = "com.pulse.messenger://auth/callback"
 ) {
     var authMethod by remember { mutableStateOf("email") }
     var isSignUp by remember { mutableStateOf(false) }
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
+    var confirmPassword by remember { mutableStateOf("") }
     var phone by remember { mutableStateOf("") }
     var otp by remember { mutableStateOf("") }
     var displayName by remember { mutableStateOf("") }
@@ -65,6 +67,7 @@ fun PulseAuthScreen(
     var messageIsError by remember { mutableStateOf(false) }
     var resendCooldown by remember { mutableStateOf(0) }
     var passkeySigningIn by remember { mutableStateOf(false) }
+    var canResendConfirmation by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(resendCooldown) {
@@ -228,26 +231,44 @@ fun PulseAuthScreen(
                         visualTransformation = PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password)
                     )
+                    if (isSignUp) {
+                        OutlinedTextField(
+                            value = confirmPassword,
+                            onValueChange = { confirmPassword = it },
+                            label = { Text("Повторите пароль") },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password)
+                        )
+                    }
                     Button(
                         onClick = {
                             if (!gateway.isConfigured) {
                                 messageIsError = true
                                 message = "Сначала настройте подключение к Supabase."
-                            } else if (!email.contains('@') || password.length < 6 || (isSignUp && displayName.isBlank())) {
+                            } else if (!AuthInputPolicy.isValidEmail(email) || password.isBlank() ||
+                                (isSignUp && (!AuthInputPolicy.isValidPassword(password) || !AuthInputPolicy.passwordsMatch(password, confirmPassword) || !AuthInputPolicy.isValidDisplayName(displayName)))) {
                                 messageIsError = true
-                                message = "Введите корректную почту, пароль не короче 6 символов и имя для регистрации."
+                                message = if (isSignUp) "Проверьте почту, имя (2–80 символов), пароль (не менее 8 символов) и совпадение паролей."
+                                    else "Введите корректную почту и пароль."
                             } else {
                                 loading = true
                                 message = ""
                                 messageIsError = false
                                 scope.launch {
-                                    val result = if (isSignUp) gateway.signUp(email, password, displayName)
+                                    val result = if (isSignUp) gateway.signUp(email, password, displayName, recoveryRedirectUri)
                                     else gateway.signIn(email, password)
                                     loading = false
                                     when (result) {
                                         is AuthOutcome.SignedIn -> onAuthenticated(result.session)
-                                        is AuthOutcome.NeedsEmailConfirmation -> { messageIsError = false; message = result.message }
-                                        is AuthOutcome.Failed -> { messageIsError = true; message = result.message }
+                                        is AuthOutcome.NeedsEmailConfirmation -> {
+                                            messageIsError = false
+                                            message = result.message
+                                            isSignUp = false
+                                            canResendConfirmation = true
+                                        }
+                                        is AuthOutcome.Failed -> { messageIsError = true; message = result.message; canResendConfirmation = false }
                                     }
                                 }
                             }
@@ -259,10 +280,46 @@ fun PulseAuthScreen(
                         else Text(if (isSignUp) "Создать аккаунт" else "Войти")
                     }
                     TextButton(
-                        onClick = { isSignUp = !isSignUp; message = "" },
+                        onClick = { isSignUp = !isSignUp; message = ""; canResendConfirmation = false; confirmPassword = "" },
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(if (isSignUp) "Уже есть аккаунт? Войти" else "Нет аккаунта? Зарегистрироваться")
+                    }
+                    if (!isSignUp) {
+                        TextButton(
+                            onClick = {
+                                if (!AuthInputPolicy.isValidEmail(email)) {
+                                    messageIsError = true
+                                    message = "Сначала введите корректный адрес электронной почты."
+                                } else {
+                                    loading = true
+                                    scope.launch {
+                                        val result = gateway.requestPasswordRecovery(email, recoveryRedirectUri)
+                                        loading = false
+                                        messageIsError = result.error != null
+                                        message = result.error ?: "Если аккаунт с таким адресом существует, на почту отправлена ссылка для смены пароля."
+                                    }
+                                }
+                            },
+                            enabled = !loading && gateway.isConfigured,
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text("Забыли пароль?") }
+                    }
+                    if (canResendConfirmation && !isSignUp) {
+                        TextButton(
+                            onClick = {
+                                loading = true
+                                scope.launch {
+                                    val result = gateway.resendSignupConfirmation(email, recoveryRedirectUri)
+                                    loading = false
+                                    messageIsError = result.error != null
+                                    message = result.error ?: "Если подтверждение ещё требуется, письмо отправлено повторно. Проверьте входящие и папку «Спам»."
+                                    canResendConfirmation = result.error != null
+                                }
+                            },
+                            enabled = !loading && gateway.isConfigured,
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text("Отправить письмо подтверждения повторно") }
                     }
                 }
 
@@ -304,6 +361,77 @@ fun PulseAuthScreen(
                 TextButton(onClick = onDemoMode, modifier = Modifier.fillMaxWidth()) {
                     Text("Продолжить в демо-режиме")
                 }
+            }
+        }
+    }
+}
+
+@Composable
+fun PulsePasswordRecoveryScreen(
+    gateway: SupabaseGateway,
+    session: SupabaseSession,
+    onCompleted: (PasswordUpdateState) -> Unit,
+    onCancel: () -> Unit
+) {
+    var password by remember { mutableStateOf("") }
+    var confirmation by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+
+    Box(Modifier.fillMaxSize().padding(22.dp), contentAlignment = Alignment.Center) {
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(28.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
+        ) {
+            Column(Modifier.fillMaxWidth().padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("Новый пароль", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                Text("Придумайте новый пароль для аккаунта Pulse. Минимум 8 символов.", style = MaterialTheme.typography.bodyMedium)
+                OutlinedTextField(
+                    value = password,
+                    onValueChange = { password = it },
+                    label = { Text("Новый пароль") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password)
+                )
+                OutlinedTextField(
+                    value = confirmation,
+                    onValueChange = { confirmation = it },
+                    label = { Text("Повторите новый пароль") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password)
+                )
+                Button(
+                    onClick = {
+                        if (!AuthInputPolicy.isValidPassword(password) || !AuthInputPolicy.passwordsMatch(password, confirmation)) {
+                            error = true
+                            message = "Пароли должны совпадать и содержать не менее 8 символов."
+                        } else {
+                            busy = true
+                            scope.launch {
+                                val result = gateway.updatePassword(session, password)
+                                busy = false
+                                error = result.error != null
+                                if (result.error == null) result.value?.let(onCompleted)
+                                else message = result.error
+                            }
+                        }
+                    },
+                    enabled = !busy && gateway.isConfigured && password.isNotBlank() && confirmation.isNotBlank(),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    if (busy) CircularProgressIndicator(modifier = Modifier.width(20.dp), strokeWidth = 2.dp)
+                    else Text("Сохранить новый пароль")
+                }
+                if (message.isNotBlank()) Text(message, color = if (error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
+                TextButton(onClick = onCancel, modifier = Modifier.fillMaxWidth()) { Text("Отмена") }
             }
         }
     }

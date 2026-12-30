@@ -1,0 +1,21 @@
+[package]
+name = "pulse-mls-core"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.94.0"
+license = "UNLICENSED"
+description = "Experimental OpenMLS core for Pulse Messenger; not yet wired into Android messaging."
+
+[lib]
+name = "pulse_mls_core"
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+openmls = "=0.10.0"
+openmls_basic_credential = "=0.7.0"
+openmls_rust_crypto = "=0.7.0"
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+panic = "abort"

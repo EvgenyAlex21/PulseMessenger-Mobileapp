@@ -73,7 +73,16 @@ class PulseMessagingService : FirebaseMessagingService() {
                 kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO).launch {
                     val gateway = SupabaseGateway(BuildConfig.SUPABASE_URL, BuildConfig.SUPABASE_PUBLISHABLE_KEY)
                     val activeSession = resolveSession(storedSession, gateway)
-                    if (activeSession != null) gateway.markChatDelivered(activeSession, chatId)
+                    if (activeSession != null) {
+                        val delivered = gateway.markChatDelivered(activeSession, chatId)
+                        if (com.pulse.messenger.data.OutboxRetryPolicy.isRetryableNetworkError(delivered.error)) {
+                            val outbox = com.pulse.messenger.data.PendingMessageOutbox(this@PulseMessagingService)
+                            outbox.enqueueMutation(activeSession.userId, com.pulse.messenger.data.PendingChatMutation(
+                                operationId = java.util.UUID.randomUUID().toString(), kind = "delivered_chat", chatId = chatId
+                            ))
+                            com.pulse.messenger.data.OutboxSyncWorker.enqueue(this@PulseMessagingService)
+                        }
+                    }
                 }
             }
         }
@@ -87,8 +96,19 @@ class PulseMessagingService : FirebaseMessagingService() {
         storedSession: com.pulse.messenger.cloud.SupabaseSession,
         gateway: SupabaseGateway
     ): com.pulse.messenger.cloud.SupabaseSession? {
-        if (storedSession.expiresAtEpochSeconds * 1000L > System.currentTimeMillis() + 60_000L) return storedSession
-        return gateway.refresh(storedSession).value?.also { SecureSessionStore(this).write(it) }
+        val store = SecureSessionStore(this)
+        return when (val outcome = com.pulse.messenger.cloud.SessionRefreshCoordinator.refreshIfNeeded(
+            gateway = gateway,
+            store = store,
+            expected = storedSession
+        )) {
+            is com.pulse.messenger.cloud.SessionRefreshOutcome.Active -> outcome.session
+            is com.pulse.messenger.cloud.SessionRefreshOutcome.Retryable -> store.read()?.takeIf {
+                it.expiresAtEpochSeconds * 1000L > System.currentTimeMillis()
+            }
+            com.pulse.messenger.cloud.SessionRefreshOutcome.SignedOut,
+            com.pulse.messenger.cloud.SessionRefreshOutcome.Superseded -> null
+        }
     }
 
     private fun showCategoryNotification(data: Map<String, String>, eventType: String, settings: DeliverySettings) {

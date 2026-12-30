@@ -16,6 +16,9 @@ import androidx.compose.runtime.setValue
 import com.pulse.messenger.BuildConfig
 import com.pulse.messenger.cloud.SupabaseGateway
 import com.pulse.messenger.cloud.SupabaseSession
+import com.pulse.messenger.data.classifyCallQuality
+import com.pulse.messenger.data.CallQualityBand
+import com.pulse.messenger.data.CallQualityRecoveryPolicy
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -36,6 +39,7 @@ internal data class ActiveCallUi(
     val remoteVideoAvailable: Boolean = false,
     val isScreenSharing: Boolean = false,
     val audioRouteLabel: String = "Авто",
+    val qualityLabel: String = "",
     val startedAtMillis: Long = System.currentTimeMillis()
 )
 
@@ -60,6 +64,10 @@ internal class CallController(
     private var engine: WebRtcCallClient? = null
     private var incomingWatchJob: Job? = null
     private var signalingJob: Job? = null
+    private var qualitySamplingJob: Job? = null
+    private var automaticRecoveryAttempts = 0
+    private var lastAutomaticRecoveryAt = 0L
+    private val qualityRecoveryPolicy = CallQualityRecoveryPolicy()
     private var lastSignalCursor = 0L
     @Volatile private var preferredIncomingCallId: String? = null
 
@@ -92,6 +100,9 @@ internal class CallController(
     fun startOutgoing(peerUserId: String, peerName: String, isVideo: Boolean) {
         if (activeCall != null) return
         callInitiator = true
+        automaticRecoveryAttempts = 0
+        lastAutomaticRecoveryAt = 0L
+        qualityRecoveryPolicy.reset()
         scope.launch {
             val created = gateway.createCallSession(session, peerUserId, if (isVideo) "video" else "audio")
             val row = created.value
@@ -134,6 +145,9 @@ internal class CallController(
     fun acceptIncoming() {
         val current = activeCall ?: return
         callInitiator = false
+        automaticRecoveryAttempts = 0
+        lastAutomaticRecoveryAt = 0L
+        qualityRecoveryPolicy.reset()
         if (!current.incoming) return
         cancelCallNotification(current.id)
         scope.launch {
@@ -256,12 +270,14 @@ internal class CallController(
     private suspend fun createEngine(isVideo: Boolean, peerUserId: String, callId: String): Boolean {
         return try {
             engine?.close()
-            val turn = if (BuildConfig.WEBRTC_TURN_URL.isNotBlank()) gateway.fetchTurnCredentials(session).value else null
+            // Credentials are issued by the server; do not gate TURN on a static
+            // URL compiled into the APK. The server may return several URI fallbacks.
+            val turn = gateway.fetchTurnCredentials(session).value
             engine = WebRtcCallClient(
                 context = appContext,
                 videoEnabled = isVideo,
                 stunUrl = BuildConfig.WEBRTC_STUN_URL,
-                turnUrl = turn?.urls?.firstOrNull().orEmpty(),
+                turnUrls = turn?.urls.orEmpty(),
                 turnUsername = turn?.username.orEmpty(),
                 turnCredential = turn?.credential.orEmpty(),
                 onIceCandidate = { candidate: IceCandidate ->
@@ -273,7 +289,14 @@ internal class CallController(
                     }
                 },
                 onConnectionState = { message ->
-                    mainHandler.post { activeCall = activeCall?.copy(statusText = message) }
+                    mainHandler.post {
+                        activeCall = activeCall?.copy(statusText = message)
+                        when {
+                            message == "Соединение установлено" || message == "Связь восстановлена" -> automaticRecoveryAttempts = 0
+                            message.startsWith("Связь прервана") || message.startsWith("Не удалось установить соединение") ->
+                                requestAutomaticIceRecovery(callId, peerUserId)
+                        }
+                    }
                 },
                 onRemoteVideo = {
                     mainHandler.post { activeCall = activeCall?.copy(remoteVideoAvailable = true) }
@@ -298,6 +321,7 @@ internal class CallController(
         signalingJob?.cancel()
         lastSignalCursor = 0L
         signalingJob = scope.launch {
+            startCallQualitySampling(callId)
             var answerApplied = !isCaller
             var answerApplying = false
             var lastNegotiationIdSeen = 0L
@@ -366,6 +390,38 @@ internal class CallController(
                     return@launch
                 }
                 delay(900)
+            }
+        }
+    }
+
+    private fun startCallQualitySampling(callId: String) {
+        qualitySamplingJob?.cancel()
+        qualitySamplingJob = scope.launch {
+            // A 15-second cadence is sufficient for quality trends and bounds telemetry volume.
+            while (isActive && activeCall?.id == callId) {
+                engine?.collectQualitySnapshot { snapshot ->
+                    if (snapshot != null) scope.launch {
+                        val current = activeCall?.takeIf { it.id == callId } ?: return@launch
+                        val band = classifyCallQuality(snapshot.rttMs, snapshot.jitterMs, snapshot.packetLossPercent)
+                        val qualityName = when (band) {
+                            CallQualityBand.EXCELLENT -> "Отличное"
+                            CallQualityBand.GOOD -> "Хорошее"
+                            CallQualityBand.POOR -> "Низкое"
+                            CallQualityBand.CRITICAL -> "Критическое"
+                            CallQualityBand.UNKNOWN -> "Оценивается"
+                        }
+                        val details = listOfNotNull(
+                            snapshot.rttMs?.let { "RTT ${it} мс" },
+                            snapshot.packetLossPercent?.let { "потери ${"%.1f".format(java.util.Locale.US, it)}%" }
+                        ).joinToString(" · ")
+                        activeCall = current.copy(qualityLabel = "Качество: $qualityName${if (details.isBlank()) "" else " · $details"} · ${if (snapshot.transport == "turn") "TURN" else "P2P"}")
+                        gateway.recordCallQualitySample(session, callId, snapshot)
+                        if (qualityRecoveryPolicy.observe(band, System.currentTimeMillis())) {
+                            requestAutomaticIceRecovery(callId, current.peerUserId)
+                        }
+                    }
+                }
+                delay(15_000L)
             }
         }
     }
@@ -463,16 +519,27 @@ internal class CallController(
     }
 
     private fun restartAfterNetworkChange() {
-        mainHandler.post {
-            setStatus("Сеть восстановлена. Пересогласуем медиасоединение…")
-            val call = activeCall ?: return@post
+        val call = activeCall ?: return
+        requestAutomaticIceRecovery(call.id, call.peerUserId, networkHandover = true)
+    }
+
+    /** Bounded ICE restart policy avoids an uncontrolled restart loop on persistently bad networks. */
+    private fun requestAutomaticIceRecovery(callId: String, peerUserId: String, networkHandover: Boolean = false) {
+        if (activeCall?.id != callId) return
+        val now = System.currentTimeMillis()
+        if (now - lastAutomaticRecoveryAt < 12_000L || automaticRecoveryAttempts >= 3) return
+        lastAutomaticRecoveryAt = now
+        automaticRecoveryAttempts++
+        val attempt = automaticRecoveryAttempts
+        scope.launch {
+            delay(if (networkHandover) 1_000L else 1_500L * attempt)
+            if (activeCall?.id != callId) return@launch
+            setStatus("Восстанавливаем соединение (попытка $attempt/3)…")
             val negotiationId = java.util.UUID.randomUUID().toString()
-            scope.launch {
-                if (callInitiator) createRestartOffer(call.id, call.peerUserId, negotiationId)
-                else {
-                    val request = gateway.sendCallNegotiationEvent(session, call.id, call.peerUserId, "restart_request", negotiationId)
-                    if (request.error != null) setStatus("Не удалось запросить восстановление: ${request.error}")
-                }
+            if (callInitiator) createRestartOffer(callId, peerUserId, negotiationId)
+            else {
+                val request = gateway.sendCallNegotiationEvent(session, callId, peerUserId, "restart_request", negotiationId)
+                if (request.error != null) setStatus("Не удалось запросить восстановление: ${request.error}")
             }
         }
     }
@@ -514,6 +581,11 @@ internal class CallController(
         activeCall?.id?.let(::cancelCallNotification)
         signalingJob?.cancel()
         signalingJob = null
+        qualitySamplingJob?.cancel()
+        qualitySamplingJob = null
+        automaticRecoveryAttempts = 0
+        lastAutomaticRecoveryAt = 0L
+        qualityRecoveryPolicy.reset()
         engine?.close()
         engine = null
         PulseCallForegroundService.stop(appContext)
@@ -530,6 +602,11 @@ internal class CallController(
     fun dispose() {
         incomingWatchJob?.cancel()
         signalingJob?.cancel()
+        qualitySamplingJob?.cancel()
+        qualitySamplingJob = null
+        automaticRecoveryAttempts = 0
+        lastAutomaticRecoveryAt = 0L
+        qualityRecoveryPolicy.reset()
         engine?.close()
         engine = null
         PulseCallForegroundService.stop(appContext)

@@ -1,4 +1,4 @@
--- Pulse Messenger 1.0.0: account deletion must not be blocked by historical authorship.
+-- Pulse Messenger 4.30.0: account deletion must not be blocked by historical authorship.
 -- User-owned rows that already use ON DELETE CASCADE are still removed normally.
 -- Single-column NO ACTION/RESTRICT references to auth.users become nullable SET NULL references.
 -- Shared chats, group activities and moderation/audit history can retain content without a live user.

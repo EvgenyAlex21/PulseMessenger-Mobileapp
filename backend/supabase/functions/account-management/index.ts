@@ -11,7 +11,7 @@ const json = (body: unknown, status = 200) => new Response(JSON.stringify(body),
 });
 const PAGE_SIZE = 1000;
 const MAX_ROWS_PER_TABLE = 20000;
-const MAX_EXPORT_RESPONSE_BYTES = 4 * 1024 * 1024;
+const MAX_EXPORT_RESPONSE_BYTES = 16 * 1024 * 1024;
 const MAX_IN_VALUES = 100;
 const VALID_BACKUP_KIND = "pulse-account-backup";
 const VALID_SCHEMA_VERSION = 1;
@@ -106,6 +106,11 @@ async function exportAccount(admin: any, userId: string, authUser: any) {
   const ownReceipts = await eqRows(admin, "message_receipts", "user_id", userId);
   const ownPins = await eqRows(admin, "pinned_messages", "pinned_by", userId);
   const chatSettings = await eqRows(admin, "chat_user_settings", "user_id", userId);
+  const ownStickerPacks = await eqRows(admin, "sticker_packs", "creator_id", userId);
+  const ownStickerPackIds = uniqueStrings(ownStickerPacks.map((row) => row.id));
+  const ownStickers = ownStickerPackIds.length
+    ? await inRows(admin, "stickers", "pack_id", ownStickerPackIds)
+    : [];
 
   const [notifications, notificationPreferences, quietHours, presence, savedSearches, recentSearches,
     blocks, friendRequests, userReports, contentReports] = await Promise.all([
@@ -213,6 +218,8 @@ async function exportAccount(admin: any, userId: string, authUser: any) {
     message_receipts: ownReceipts,
     pinned_messages: ownPins,
     chat_user_settings: chatSettings,
+    sticker_packs: ownStickerPacks,
+    stickers: ownStickers,
     notifications,
     notification_preferences: notificationPreferences,
     notification_quiet_hours: quietHours,
@@ -252,6 +259,7 @@ async function exportAccount(admin: any, userId: string, authUser: any) {
     ...attachments.map((row) => ({ bucket: "pulse-media", path: row.storage_path, file_name: row.file_name, mime_type: row.mime_type, size_bytes: row.size_bytes })),
     ...posts.filter((row) => row.media_path).map((row) => ({ bucket: "pulse-social-media", path: row.media_path, mime_type: row.media_type ?? null })),
     ...stories.map((row) => ({ bucket: "pulse-stories", path: row.media_path, mime_type: row.media_type ?? null })),
+    ...ownStickers.map((row) => ({ bucket: "pulse-stickers", path: row.storage_path, file_name: row.storage_path.split("/").pop(), mime_type: row.mime_type })),
     ...(profileRows[0]?.avatar_url ? [{ bucket: "pulse-avatars", path: profileRows[0].avatar_url }] : []),
   ];
   return {
@@ -578,7 +586,7 @@ Deno.serve(async (req) => {
       if (responseBytes > MAX_EXPORT_RESPONSE_BYTES) {
         return json({
           error: "export_too_large_for_single_response",
-          message: "Экспорт превышает лимит 4 МиБ для одной загрузки. Уменьшите объём истории или используйте будущую потоковую выгрузку.",
+          message: "Метаданные экспорта превышают лимит 16 МиБ для одного ответа. Бинарные медиафайлы передаются отдельным потоковым этапом.",
           max_bytes: MAX_EXPORT_RESPONSE_BYTES,
           actual_bytes: responseBytes,
         }, 413);

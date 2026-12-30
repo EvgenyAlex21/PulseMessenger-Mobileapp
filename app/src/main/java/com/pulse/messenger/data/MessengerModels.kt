@@ -32,7 +32,11 @@ data class MessageUi(
     val deleted: Boolean = false,
     val pinned: Boolean = false,
     val reactions: List<MessageReaction> = emptyList(),
-    val createdAt: String? = null
+    val createdAt: String? = null,
+    val locationLatitude: Double? = null,
+    val locationLongitude: Double? = null,
+    val locationAccuracyMeters: Double? = null,
+    val locationLabel: String? = null
 )
 
 data class MessageReaction(

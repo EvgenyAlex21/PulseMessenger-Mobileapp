@@ -11,7 +11,12 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-data class OAuthPkceState(val verifier: String, val state: String)
+/** One-time PKCE verifier. OAuth state/CSRF is managed by Supabase Auth itself. */
+data class OAuthPkceState(
+    val verifier: String,
+    val createdAtEpochMillis: Long,
+    val provider: String
+)
 
 /** Stores one-time OAuth PKCE material encrypted with a key kept in Android Keystore. */
 class OAuthPkceStore(context: Context) {
@@ -19,16 +24,25 @@ class OAuthPkceStore(context: Context) {
     private val alias = "pulse_messenger_oauth_pkce_key"
 
     @Synchronized
-    fun write(value: OAuthPkceState) {
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, key())
-        val encrypted = cipher.doFinal(JSONObject()
-            .put("verifier", value.verifier)
-            .put("state", value.state)
-            .toString().toByteArray(Charsets.UTF_8))
-        val packed = Base64.encodeToString(cipher.iv, Base64.NO_WRAP) + ":" +
-            Base64.encodeToString(encrypted, Base64.NO_WRAP)
-        preferences.edit().putString("pending", packed).commit()
+    fun write(value: OAuthPkceState): Boolean {
+        if (value.verifier.length !in 43..128 || value.provider !in setOf("google", "apple")) return false
+        repeat(2) { attempt ->
+            val written = runCatching {
+                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                cipher.init(Cipher.ENCRYPT_MODE, key())
+                val encrypted = cipher.doFinal(JSONObject()
+                    .put("verifier", value.verifier)
+                    .put("created_at", value.createdAtEpochMillis)
+                    .put("provider", value.provider)
+                    .toString().toByteArray(Charsets.UTF_8))
+                val packed = Base64.encodeToString(cipher.iv, Base64.NO_WRAP) + ":" +
+                    Base64.encodeToString(encrypted, Base64.NO_WRAP)
+                preferences.edit().putString("pending", packed).commit()
+            }.getOrDefault(false)
+            if (written) return true
+            if (attempt == 0) deleteKey()
+        }
+        return false
     }
 
     @Synchronized
@@ -37,9 +51,10 @@ class OAuthPkceStore(context: Context) {
     }
 
     @Synchronized
-    fun consume(): OAuthPkceState? {
+    fun consume(nowEpochMillis: Long = System.currentTimeMillis()): OAuthPkceState? {
         val packed = preferences.getString("pending", null) ?: return null
-        preferences.edit().remove("pending").commit()
+        // The verifier is strictly one-time, including malformed/expired attempts.
+        if (!preferences.edit().remove("pending").commit()) return null
         return runCatching {
             val parts = packed.split(":", limit = 2)
             require(parts.size == 2)
@@ -48,8 +63,21 @@ class OAuthPkceStore(context: Context) {
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, iv))
             val json = JSONObject(String(cipher.doFinal(encrypted), Charsets.UTF_8))
-            OAuthPkceState(json.getString("verifier"), json.getString("state"))
-        }.getOrNull()
+            val createdAt = json.getLong("created_at")
+            require(nowEpochMillis >= createdAt && nowEpochMillis - createdAt <= MAX_AGE_MILLIS)
+            OAuthPkceState(
+                verifier = json.getString("verifier"),
+                createdAtEpochMillis = createdAt,
+                provider = json.getString("provider")
+            ).also { require(it.provider in setOf("google", "apple")) }
+        }.getOrElse {
+            deleteKey()
+            null
+        }
+    }
+
+    private fun deleteKey() {
+        runCatching { KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(alias) }
     }
 
     private fun key(): SecretKey {
@@ -63,5 +91,9 @@ class OAuthPkceStore(context: Context) {
                 .build())
             generateKey()
         }
+    }
+
+    private companion object {
+        const val MAX_AGE_MILLIS = 5 * 60 * 1000L
     }
 }

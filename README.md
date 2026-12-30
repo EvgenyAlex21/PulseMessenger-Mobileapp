@@ -1,12 +1,98 @@
 # Pulse Messenger — Android 1.0.0
 
-**Актуальная версия:** `1.0.0` (`versionCode 61`). Kotlin + Jetpack Compose, Supabase backend.
+**Актуальная версия:** `1.0.0` (`versionCode 71`). Kotlin + Jetpack Compose, Supabase backend.
 
-Pulse Messenger включает личные и групповые чаты, вложения, голосовые сообщения, звонки, каналы, социальную ленту, истории, поиск, опросы/события и инструменты управления группами.
+Pulse Messenger объединяет личные и групповые чаты, сообщения и медиа, поиск, каналы, социальную ленту, истории, контакты, звонки, уведомления и инструменты модерации.
 
-Актуальный список оставшихся задач и ограничений: `REMAINING_ROADMAP_1.0.0.md`.
+## Документы проекта
 
-## Что важно в 1.0.0
+- `AUTH_ANDROID_SETUP.md` — настройка email/SMS/OAuth/passkeys, redirect URLs и Auth session migration.
+- `FEATURE_3_1_AUTH_IMPLEMENTATION_1.0.0.md` — технический отчёт по Auth 3.1.
+- `FEATURE_AUDIT_1.0.0.md` — полный функциональный аудит Pulse.
+- `RELEASE_VALIDATION_1.0.0.md` и `AUTH_3_1_VALIDATION_1.0.0.json` — статус проверок и их машинный отчёт.
+- `ACCEPTANCE_1.0.0.md` — ручная приёмка регистрации, восстановления, провайдеров и управления устройствами.
+- `backend/tests/auth_session_management_acceptance.md` — отдельные staging/SQL/negative сценарии для списка и отзыва сессий.
+- `FULL_PROJECT_STATUS.md` — актуальный полный статус проекта.
+- `REMAINING_ROADMAP_1.0.0.md` — следующий план работ и приоритеты.
+- `CHANGELOG.md` — история изменений.
+- `SECURITY_E2E_PASSKEYS_PLAN.md` — границы passkeys и план настоящего E2E.
+- `native/mls-core/ANDROID_STORAGE_VAULT.md` — свойства/ограничения защищённого Android record vault и следующий шаг к OpenMLS StorageProvider.
+
+## 1.0.0 — Auth 3.1: восстановление, OAuth PKCE и управление сеансами
+
+- Email/password signup с проверкой полей, confirmation resend и password recovery; после смены пароля требуется повторный вход.
+- SMS OTP с E.164/OTP validation и cooldown; требует включённого Phone Auth и внешнего SMS provider.
+- Google/Apple OAuth с S256 PKCE, encrypted one-time verifier, 5-minute lifetime и deep-link callback.
+- Сессия зашифрована AES-256-GCM под Android Keystore. Единый refresh coordinator охватывает Activity, FCM и WorkManager; transient outage не очищает токены.
+- Профиль показывает устройства и позволяет завершать отдельные/все другие Auth sessions; для этого требуется применить `backend/migrations/20261226_auth_session_management.sql`.
+
+**Граница готовности:** исходники и сценарии готовы к staging acceptance, но провайдерные настройки, миграция и live acceptance не выполнены. Android Gradle/instrumentation build в данной среде не подтверждён; access JWT может действовать до `exp` после удаления refresh session.
+
+## 4.39.0 — защищённый Android record vault для MLS foundation
+
+- Добавлен `MlsEncryptedRecordVault` в `app/src/main/java/com/pulse/messenger/security/`: запись/чтение opaque byte records в app-private `noBackupFilesDir`.
+- Значение шифруется AES-256-GCM ключом Android Keystore; nonce генерируется самим Keystore. AAD связывает ciphertext с HMAC-индексами записи и группы, а group/record identifiers не лежат в SQLite открытым текстом.
+- Индексы строятся через отдельный неэкспортируемый HMAC-SHA-256 ключ. При пропаже Keystore alias при существующей базе хранилище завершается с ошибкой, а не генерирует новый ключ и не делает вид, что состояние восстановимо.
+- Есть транзакционный batch API и instrumentation tests для persistence, rollback, group isolation/deletion и AEAD tampering.
+
+**Критическая граница:** класс пока не реализует OpenMLS `StorageProvider`, не связан с Rust crate и не включён в message send/receive. SQLite row deletion не равна необратимому уничтожению MLS key material; пока не выполнена per-key crypto-erasure и crash-safe provider transaction boundary, это только Android Keystore-encrypted persistence substrate. Не активировать E2E чаты.
+
+## 4.38.0 — нативная основа OpenMLS
+
+- В проект добавлен экспериментальный Rust core на OpenMLS 0.10.0 с точными прямыми версиями зависимостей и Rust toolchain 1.94.0.
+- Добавлен компонентный MLS integration test: два участника создают группу, второй присоединяется через Welcome, затем получает и расшифровывает подписанное MLS application message.
+- Добавлен минимальный диагностический C ABI: версия native ABI, ID ciphersuite и probe инициализации RustCrypto provider (без API передачи сообщений/ключей и без JNI).
+- Добавлен GitHub Actions workflow для проверки на host и cross-compile четырёх Android ABI: arm64-v8a, armeabi-v7a, x86_64 и x86.
+- Инструкции: `native/mls-core/README.md`; сборочные исходники Rust лежат отдельно от Android/Kotlin messaging path.
+
+**Граница готовности:** native crate пока не подключён к APK и SupabaseGateway. Cargo отсутствует в текущей среде, поэтому host integration test и Android ABI workflow не запускались, а Cargo.lock и `.so` артефакты не сформированы. Это не готовый Android bridge и не production E2E. Provider в тесте использует in-memory storage и Basic Credentials; нужна безопасная постоянная реализация хранения, device authentication, Kotlin FFI и аудит. E2E state нельзя переводить в `active`.
+
+## 4.37.0 — адаптивное восстановление звонка
+
+- При трёх последовательных плохих сетевых измерениях (POOR/CRITICAL) инициируется ограниченный ICE restart.
+- Хорошее/неопределённое измерение сбрасывает счётчик деградации; действует cooldown 60 секунд и максимум две quality-triggered попытки на звонок.
+- Это не cross-SFU failover и не гарантия использования TURN: результат зависит от ICE и доступной инфраструктуры.
+- Тесты policy добавлены в `CallQualityRecoveryPolicyTest.kt`.
+
+## 4.36.0 — точность телеметрии групповых звонков
+
+- Исправлено устаревшее состояние LiveKit в периодическом callback: сбор статистики перезапускается при смене connection state, поэтому метрики больше не продолжают подписываться на начальное состояние `connecting`.
+- В UI группового звонка дополнительно отображаются приблизительный входящий bitrate (по дельте `bytesReceived`) и FPS входящего видео, если WebRTC stats provider их сообщает.
+- В телеметрию добавлены `bitrate_kbps` и `video_fps`; сервер ограничивает допустимые диапазоны и хранит только агрегированные метрики без IP, SDP, track IDs и содержимого медиа.
+- Добавлены unit-тесты расчёта bitrate: нормальный интервал, сброс счётчика, отрицательные значения, некорректный интервал и нулевая дельта.
+- Новая миграция: `backend/migrations/20261226220000_group_call_quality_extended_metrics.sql`.
+
+**Граница готовности:** это улучшение наблюдаемости, не LiveKit failover. Cross-region/cross-SFU switch, P2P↔SFU handoff, production TURN-проверка и реальное устройство всё ещё требуют отдельной инфраструктуры и тестов. E2E/OpenMLS, full new-account restore и cross-device encrypted draft sync остаются release blockers.
+
+## 4.35.0 — потоковый backup и качество групповых звонков
+
+- `PULSEBACKUP2` шифрует архив потоком AES-256-GCM по фрагментам и включает бинарные объекты Storage. Формат обнаруживает неверный пароль, изменение/обрезание архива и лишние данные. Legacy `PULSEBACKUP1` остаётся доступен для импорта.
+- ZIP-манифест содержит медиа из `pulse-media`, `pulse-social-media`, `pulse-stories`, `pulse-avatars` и `pulse-stickers`. Лимит каждого файла — 250 МиБ, суммарный лимит — 2 ГиБ, максимум 10 000 объектов.
+- LiveKit-групповые звонки показывают сетевое качество по subscriber RTC stats и отправляют агрегированные метрики с ограничением частоты и сроком хранения. Включены adaptive stream/dynacast.
+- Появилась отдельная SQL-миграция `20261226210000_group_call_quality_sampling.sql`.
+- Maintenance миграция `20261226203000_release_435_maintenance_hardening.sql` восстанавливает зависшие claims расписания и ограничивает повторные операции.
+- Экспорт метаданных Edge Function допускает до 16 МиБ; бинарные файлы скачиваются отдельно.
+
+**Не считать готовым:** OpenMLS Android bridge и настоящее E2E, full restore всей истории и медиа в новый аккаунт, облачная синхронизация черновиков, UI отложенных MLS-сообщений, пользовательские графические sticker packs, LiveKit failover на резервный SFU и production-валидация. Текущая резервная копия включает и проверяет медиа, однако приложение пока восстанавливает только allowlist настроек в тот же аккаунт; медиа и связанные записи не переиндексируются в новом аккаунте.
+
+## Что добавлено в 4.34.0 и 4.33.0
+
+### 4.34.0 — локальные черновики и конфликты
+- Composer автоматически сохраняет и восстанавливает черновики по аккаунту и чату.
+- На диске текст черновика хранится только в AES-GCM ciphertext под ключом Android Keystore; AAD защищает от перестановки ciphertext между чатами/аккаунтами.
+- Конфликт одинаковой revision с разным содержимым сохраняет обе версии и требует ручного решения, вместо ложного статуса «слияние».
+- Облачная синхронизация черновиков между устройствами ещё не включена.
+
+
+- Добавлены backend-контракты для MLS/E2E, encrypted drafts, scheduled messages, disappearing messages, sticker packs, locations, chunked encrypted backups и call quality telemetry.
+- Offline outbox теперь повторяет read/delivered receipts; добавлены revision/CAS API для encrypted drafts.
+- Disappearing messages получают TTL по правилам after-send/after-read; для удаления есть service-role RPC.
+- WebRTC учитывает все TURN URI из credentials для транспортного fallback.
+- Подробности и ограничения — в `FULL_PROJECT_STATUS.md`, `SECURITY_E2E_PASSKEYS_PLAN.md` и `backend/tests/next_generation_messaging_acceptance.md`.
+
+**Граница готовности:** 4.34.0 остаётся инкрементальным release поверх foundation 4.33.0, не полная реализация всех функций. E2E engine, media encryption, автоматическая синхронизация drafts, scheduled dispatcher, binary backup/restore orchestration, sticker/location UI и LiveKit failover ещё не готовы. Миграция не применена автоматически. Полная Gradle-сборка не подтверждена из-за недоступности `services.gradle.org`.
+
+## Что важно в 4.30.0
 
 - Экспорт личных данных в JSON из раздела **Профиль → Данные и аккаунт**.
 - Создание зашифрованного архива экспорта `.pulsebackup` с паролем (AES-256-GCM + PBKDF2-HMAC-SHA256; на старых Android-провайдерах — PBKDF2-HMAC-SHA1 с идентификатором KDF в заголовке файла).
@@ -14,7 +100,7 @@ Pulse Messenger включает личные и групповые чаты, в
 - Удаление аккаунта с серверной проверкой повторной авторизации, очисткой принадлежащих аккаунту файлов и передачей владения общими чатами.
 - Сообщения в общих чатах могут сохраниться после удаления автора, но становятся анонимными (`sender_id = NULL`).
 
-## Настройка функций 1.0.0
+## Настройка функций 4.30.0
 
 1. Сделайте резервную копию существующей базы данных.
 2. Примените `backend/migrations/20261226_account_lifecycle.sql` в Supabase SQL Editor после всех миграций, создающих таблицы Pulse (включая группы, каналы и соцсеть). Миграция переводит некаскадные ссылки на пользователя в `ON DELETE SET NULL`; это нужно для безопасного удаления аккаунта без потери сообщений других участников.
@@ -25,9 +111,9 @@ Pulse Messenger включает личные и групповые чаты, в
 
 ### Экспорт и восстановление
 
-Экспорт JSON включает профиль, доступные чаты, сообщения, связанные записи/реакции, избранное/архив/папки, сохранённые поиски, уведомления, блокировки, социальные данные, каналы, групповые активности и историю звонков без SDP/ICE. Для медиа включается манифест storage-путей и метаданных, но не сами бинарные файлы. Один ответ Edge Function ограничен 4 МиБ; большие аккаунты получают явную ошибку вместо скрытой обрезки. Потоковая/пакетная выгрузка больших архивов остаётся отдельной задачей. Экспорт может содержать личную переписку: сохраняйте его в защищённом месте.
+Экспорт JSON включает профиль, доступные чаты, сообщения, связанные записи/реакции, избранное/архив/папки, сохранённые поиски, уведомления, блокировки, социальные данные, каналы, групповые активности и историю звонков без SDP/ICE. В `PULSEBACKUP2` манифест используется для потокового добавления бинарных объектов Storage в ZIP; это отдельный этап после JSON-ответа Edge Function. Метаданные одного ответа Edge Function ограничены 16 МиБ. Экспорт может содержать личную переписку: сохраняйте его в защищённом месте.
 
-Зашифрованная резервная копия создаётся с пользовательским паролем длиной не менее 10 символов. Потерянный пароль восстановить нельзя. Это архив экспорта и настроек, а не полный образ Storage. Восстановление разрешено только в аккаунт с тем же `user_id` и переносит лишь настройки, которые безопасно восстановить без дублирования общей переписки. Оно не воссоздаёт удалённый аккаунт, чаты или файлы; облачные сообщения и медиа, которые ещё существуют в Supabase, обычно синхронизируются после повторного входа.
+`PULSEBACKUP2` создаётся с пользовательским паролем не короче 12 символов, PBKDF2-HMAC-SHA256 и AES-256-GCM по фрагментам. Потерянный пароль восстановить нельзя. Архив теперь содержит бинарные медиафайлы и проверяет их целостность при чтении, но cloud restore пока переносит только безопасный allowlist настроек в аккаунт с тем же `user_id`. Это не полное восстановление сообщений/чатов и не перенос медиа-связей в новый аккаунт.
 
 ### Удаление аккаунта
 
@@ -388,7 +474,7 @@ supabase functions deploy livekit-token
 
 ## Release 2.0.0
 
-Android `versionName=4.4.0`, `versionCode=35`. See CHANGELOG for changes.
+Android `versionName=4.38.0`, `versionCode=69`. See CHANGELOG for changes.
 
 ## Pulse Messenger 2.2.0 — Social Feed
 

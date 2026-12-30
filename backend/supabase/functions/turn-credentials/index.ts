@@ -25,7 +25,10 @@ Deno.serve(async (request: Request) => {
 
   const supabaseUrl = Deno.env.get("SUPABASE_URL");
   const anonKey = Deno.env.get("SUPABASE_ANON_KEY");
-  const turnUrl = Deno.env.get("TURN_URL");
+  const configuredTurnUrls = Deno.env.get("TURN_URLS") ?? Deno.env.get("TURN_URL") ?? "";
+  const turnUrls = configuredTurnUrls.split(",").map((value) => value.trim())
+    .filter((value) => value.startsWith("turn:") || value.startsWith("turns:"))
+    .slice(0, 8);
   const sharedSecret = Deno.env.get("TURN_SHARED_SECRET");
   const requestedTtl = Number(Deno.env.get("TURN_TTL_SECONDS") ?? "3600");
   const ttlSeconds = Number.isFinite(requestedTtl)
@@ -33,7 +36,7 @@ Deno.serve(async (request: Request) => {
     : 3600;
   const authHeader = request.headers.get("Authorization");
 
-  if (!supabaseUrl || !anonKey || !turnUrl || !sharedSecret || !authHeader?.startsWith("Bearer ")) {
+  if (!supabaseUrl || !anonKey || turnUrls.length === 0 || !sharedSecret || !authHeader?.startsWith("Bearer ")) {
     return new Response(JSON.stringify({ error: "TURN service is not configured" }), {
       status: 503,
       headers: { ...corsHeaders, "Content-Type": "application/json" },
@@ -72,7 +75,7 @@ Deno.serve(async (request: Request) => {
   const signature = new Uint8Array(await crypto.subtle.sign("HMAC", hmacKey, encoder.encode(username)));
   const credential = base64(signature);
 
-  return new Response(JSON.stringify({ urls: [turnUrl], username, credential, ttl: ttlSeconds }), {
+  return new Response(JSON.stringify({ urls: turnUrls, username, credential, ttl: ttlSeconds }), {
     status: 200,
     headers: { ...corsHeaders, "Content-Type": "application/json", "Cache-Control": "no-store" },
   });

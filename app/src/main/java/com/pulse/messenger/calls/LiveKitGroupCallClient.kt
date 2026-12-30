@@ -53,11 +53,21 @@ import io.livekit.android.compose.state.rememberParticipants
 import io.livekit.android.compose.state.rememberTracks
 import io.livekit.android.compose.ui.VideoTrackView
 import io.livekit.android.room.Room
+import io.livekit.android.RoomOptions
+import io.livekit.android.compose.state.rememberConnectionState
+import org.webrtc.RTCStatsCollectorCallback
+import org.webrtc.RTCStatsReport
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.delay
 import io.livekit.android.room.track.Track
 import io.livekit.android.room.track.screencapture.ScreenCaptureParams
 import com.pulse.messenger.cloud.SupabaseGateway
 import com.pulse.messenger.cloud.SupabaseSession
+import com.pulse.messenger.data.CallQualityBand
+import com.pulse.messenger.data.classifyCallQuality
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicReference
 
 /** Group conference UI backed by a real LiveKit Room and subscribed camera tracks. */
 @Composable
@@ -124,9 +134,10 @@ fun GroupCallDialog(
                         audio = true,
                         video = false,
                         connect = true,
+                        roomOptions = RoomOptions(adaptiveStream = true, dynacast = true),
                         onError = { _, error -> permissionError = error?.message ?: "Не удалось подключиться к LiveKit." }
                     ) { room ->
-                        GroupCallRoomContent(room = room)
+                        GroupCallRoomContent(room = room, roomId = credentials.roomId, gateway = gateway, session = session)
                     }
                     else -> Text("Запрашиваем разрешение на микрофон…")
                 }
@@ -187,9 +198,107 @@ fun GroupCallDialog(
     }
 }
 
+private data class LiveKitStatsBaseline(val sampledAtMs: Long, val bytesReceived: Long)
+
+internal fun estimateInboundBitrateKbps(previousBytes: Long, currentBytes: Long, elapsedMs: Long): Int? {
+    if (previousBytes < 0L || currentBytes < previousBytes || elapsedMs !in 1..120_000) return null
+    return (((currentBytes - previousBytes).toDouble() * 8.0) / elapsedMs)
+        .toInt().coerceIn(0, 100_000)
+}
+
+private data class LiveKitQualitySample(
+    val rttMs: Int?,
+    val jitterMs: Int?,
+    val packetLossPercent: Double?,
+    val bitrateKbps: Int?,
+    val videoFps: Double?,
+    val connectionState: String
+)
+
+private fun readLiveKitQuality(
+    report: RTCStatsReport,
+    connectionState: String,
+    baseline: AtomicReference<LiveKitStatsBaseline?>,
+    nowMs: Long = System.currentTimeMillis()
+): LiveKitQualitySample {
+    val stats = report.statsMap.values.toList()
+    fun number(value: Any?): Double? = (value as? Number)?.toDouble()?.takeIf { it.isFinite() && it >= 0.0 }
+    val pair = stats.firstOrNull { row ->
+        row.type == "candidate-pair" && (
+            row.members["selected"] == true ||
+                (row.members["nominated"] == true && row.members["state"] == "succeeded")
+        )
+    }
+    val rtt = number(pair?.members?.get("currentRoundTripTime"))?.times(1000.0)?.toInt()
+    val inbound = stats.filter { it.type == "inbound-rtp" }
+    val received = inbound.sumOf { number(it.members["packetsReceived"]) ?: 0.0 }
+    val lost = inbound.sumOf { number(it.members["packetsLost"]) ?: 0.0 }
+    val loss = if (received + lost > 0) lost / (received + lost) * 100.0 else null
+    val jitter = inbound.mapNotNull { number(it.members["jitter"])?.times(1000.0) }.maxOrNull()?.toInt()
+    val bytesReceived = inbound.sumOf { number(it.members["bytesReceived"])?.toLong() ?: 0L }
+    val previous = baseline.getAndSet(LiveKitStatsBaseline(nowMs, bytesReceived))
+    val bitrateKbps = previous?.let { old ->
+        estimateInboundBitrateKbps(old.bytesReceived, bytesReceived, nowMs - old.sampledAtMs)
+    }
+    val videoFps = inbound.filter { row -> row.members["kind"] == "video" || row.members["mediaType"] == "video" }
+        .mapNotNull { number(it.members["framesPerSecond"]) }.maxOrNull()
+    val state = connectionState.lowercase(java.util.Locale.ROOT).let {
+        if (it in setOf("new", "connecting", "connected", "disconnected", "failed", "closed")) it else "connecting"
+    }
+    return LiveKitQualitySample(rtt, jitter, loss, bitrateKbps, videoFps, state)
+}
+
+private fun summarizeLiveKitStats(sample: LiveKitQualitySample): String {
+    if (sample.rttMs == null && sample.jitterMs == null && sample.packetLossPercent == null && sample.bitrateKbps == null && sample.videoFps == null) {
+        return "Качество: статистика пока недоступна · ${sample.connectionState}"
+    }
+    val band = classifyCallQuality(sample.rttMs, sample.jitterMs, sample.packetLossPercent)
+    val title = when (band) {
+        CallQualityBand.EXCELLENT -> "Отличное"
+        CallQualityBand.GOOD -> "Хорошее"
+        CallQualityBand.POOR -> "Низкое"
+        CallQualityBand.CRITICAL -> "Критическое"
+        CallQualityBand.UNKNOWN -> "Оценивается"
+    }
+    val details = listOfNotNull(
+        sample.rttMs?.let { "RTT ${it} мс" },
+        sample.jitterMs?.let { "джиттер ${it} мс" },
+        sample.packetLossPercent?.let { "потери ${"%.1f".format(java.util.Locale.US, it)}%" },
+        sample.bitrateKbps?.let { "${it} кбит/с" },
+        sample.videoFps?.let { "${"%.0f".format(java.util.Locale.US, it)} FPS" }
+    ).joinToString(" · ")
+    return "Качество LiveKit: $title · $details"
+}
+
 @Composable
-private fun GroupCallRoomContent(room: Room) {
+private fun GroupCallRoomContent(room: Room, roomId: String, gateway: SupabaseGateway, session: SupabaseSession) {
     val participants by rememberParticipants(room)
+    val connectionState by rememberConnectionState(room)
+    var qualityLabel by remember(room) { mutableStateOf("Качество: собираем статистику…") }
+    val statsScope = rememberCoroutineScope()
+    val statsBaseline = remember(room) { AtomicReference<LiveKitStatsBaseline?>(null) }
+    // Include connectionState in the effect key: otherwise the callback keeps the
+    // state captured at the first render and telemetry can report stale "connecting".
+    LaunchedEffect(room, connectionState) {
+        while (isActive) {
+            room.getSubscriberRTCStats(object : RTCStatsCollectorCallback {
+                override fun onStatsDelivered(report: RTCStatsReport) {
+                    val sample = readLiveKitQuality(report, connectionState.name, statsBaseline)
+                    val label = summarizeLiveKitStats(sample)
+                    statsScope.launch(Dispatchers.Main) { qualityLabel = label }
+                    if (sample.connectionState == "connected" && (sample.rttMs != null || sample.jitterMs != null || sample.packetLossPercent != null || sample.bitrateKbps != null || sample.videoFps != null)) {
+                        statsScope.launch(Dispatchers.IO) {
+                            gateway.recordGroupCallQualitySample(
+                                session, roomId, sample.rttMs, sample.jitterMs, sample.packetLossPercent,
+                                sample.connectionState, sample.bitrateKbps, sample.videoFps
+                            )
+                        }
+                    }
+                }
+            })
+            delay(15_000L)
+        }
+    }
     val cameraTracks by rememberTracks(
         sources = listOf(Track.Source.CAMERA, Track.Source.SCREEN_SHARE),
         passedRoom = room
@@ -217,8 +326,9 @@ private fun GroupCallRoomContent(room: Room) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Text("Участники: ${participants.size}", style = MaterialTheme.typography.titleSmall)
-            Text("LiveKit SFU", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+            Text("LiveKit SFU · ${connectionState.name}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
         }
+        Text(qualityLabel, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (cameraTracks.isEmpty()) {
             Surface(
                 modifier = Modifier.fillMaxWidth().heightIn(min = 132.dp),

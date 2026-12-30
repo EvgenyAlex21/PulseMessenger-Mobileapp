@@ -11,6 +11,8 @@ import androidx.work.WorkerParameters
 import com.pulse.messenger.BuildConfig
 import com.pulse.messenger.cloud.SecureSessionStore
 import com.pulse.messenger.cloud.SupabaseGateway
+import com.pulse.messenger.cloud.SessionRefreshCoordinator
+import com.pulse.messenger.cloud.SessionRefreshOutcome
 import java.util.concurrent.TimeUnit
 
 /** Persistent outbox drain. WorkManager resumes after process death and waits for connectivity. */
@@ -22,15 +24,22 @@ class OutboxSyncWorker(appContext: Context, params: WorkerParameters) : Coroutin
         val api = SupabaseGateway(BuildConfig.SUPABASE_URL, BuildConfig.SUPABASE_PUBLISHABLE_KEY)
         if (!api.isConfigured) return Result.failure()
 
-        if (session.expiresAtEpochSeconds * 1000L <= System.currentTimeMillis() + 60_000L) {
-            val refreshed = api.refresh(session)
-            val nextSession = refreshed.value ?: return Result.retry()
-            session = nextSession
-            sessionStore.write(nextSession)
+        when (val refresh = SessionRefreshCoordinator.refreshIfNeeded(
+            gateway = api,
+            store = sessionStore,
+            expected = session
+        )) {
+            is SessionRefreshOutcome.Active -> session = refresh.session
+            is SessionRefreshOutcome.Retryable -> {
+                // Do not drain authenticated work with an expired token. Keep the queue intact.
+                if (session.expiresAtEpochSeconds * 1000L <= System.currentTimeMillis() + 60_000L) return Result.retry()
+            }
+            SessionRefreshOutcome.SignedOut, SessionRefreshOutcome.Superseded -> return Result.success()
         }
 
         val pending = outbox.pending(session.userId)
-        if (pending.isEmpty()) return Result.success()
+        val pendingMutations = outbox.pendingMutations(session.userId)
+        if (pending.isEmpty() && pendingMutations.isEmpty()) return Result.success()
         var nextRetryAt = Long.MAX_VALUE
         var failed = false
         for (item in pending) {
@@ -94,9 +103,36 @@ class OutboxSyncWorker(appContext: Context, params: WorkerParameters) : Coroutin
                     ?.let { nextRetryAt = minOf(nextRetryAt, it.nextAttemptAtEpochMs) }
             }
         }
+        // Mutations use explicit desired state (especially reactions), never toggle semantics,
+        // so a retry after a lost response cannot undo a successfully applied operation.
+        for (mutation in outbox.pendingMutations(session.userId)) {
+            val now = System.currentTimeMillis()
+            if (mutation.nextAttemptAtEpochMs > now) { nextRetryAt = minOf(nextRetryAt, mutation.nextAttemptAtEpochMs); continue }
+            val result = when (mutation.kind) {
+                "edit" -> api.editMessage(session, mutation.messageId.orEmpty(), mutation.text.orEmpty())
+                "delete" -> api.deleteMessage(session, mutation.messageId.orEmpty())
+                "reaction" -> api.setReactionState(session, mutation.messageId.orEmpty(), mutation.emoji.orEmpty(), mutation.desiredReactionState == true)
+                "pin" -> api.setPinned(session, mutation.chatId, mutation.messageId.orEmpty(), mutation.pinned == true)
+                "chat_settings" -> api.updateChatUserSettings(
+                    session, mutation.chatId, mutation.archived == true, mutation.favorite == true,
+                    mutation.folderName, mutation.pinned == true
+                )
+                "read_chat" -> api.markChatRead(session, mutation.chatId)
+                "delivered_chat" -> api.markChatDelivered(session, mutation.chatId)
+                else -> null
+            }
+            if (result?.error == null) outbox.removeMutation(session.userId, mutation.operationId)
+            else {
+                outbox.deferMutation(session.userId, mutation.operationId, result.error)
+                failed = true
+                outbox.pendingMutations(session.userId).firstOrNull { it.operationId == mutation.operationId }
+                    ?.let { nextRetryAt = minOf(nextRetryAt, it.nextAttemptAtEpochMs) }
+            }
+        }
         val remaining = outbox.pending(session.userId)
-        if (remaining.isNotEmpty()) {
-            val earliest = remaining.minOfOrNull { it.nextAttemptAtEpochMs } ?: nextRetryAt
+        val remainingMutations = outbox.pendingMutations(session.userId)
+        if (remaining.isNotEmpty() || remainingMutations.isNotEmpty()) {
+            val earliest = (remaining.map { it.nextAttemptAtEpochMs } + remainingMutations.map { it.nextAttemptAtEpochMs }).minOrNull() ?: nextRetryAt
             val delayMs = (earliest - System.currentTimeMillis()).coerceAtLeast(15_000L)
             enqueue(applicationContext, delayMs)
         }

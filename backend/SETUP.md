@@ -11,6 +11,10 @@
 
 SQL содержит `message_receipts`, `push_tokens`, `pinned_messages` и `user_presence`; триггер квитанций; RPC `mark_chat_delivered`, `mark_chat_read`, `mark_all_chats_delivered`; RLS-политики. Realtime используется для `messages`, `message_receipts`, `message_reactions` и `pinned_messages`. Typing-индикатор передаётся через Realtime Broadcast и не записывается в БД.
 
+### Миграции 4.36.0 — расширенные метрики LiveKit
+
+После `20261226210000_group_call_quality_sampling.sql` примените `migrations/20261226220000_group_call_quality_extended_metrics.sql`. Миграция добавляет nullable `bitrate_kbps` и `video_fps` с ограничениями диапазонов. Она не включает failover и не меняет сетевую маршрутизацию звонков.
+
 ## 2. Ключи Android-клиента
 
 В Supabase Dashboard откройте Connect и скопируйте Project URL и Publishable key (или legacy anon key). В корне Android-проекта скопируйте `secrets.properties.example` в `secrets.properties`:
@@ -167,15 +171,15 @@ supabase functions deploy send-push --no-verify-jwt
 For production, do not place a permanent TURN username/password in the APK. The app asks the authenticated Edge Function for short-lived coturn REST credentials.
 
 1. Configure your coturn server with a long random static-auth-secret (REST API mode).
-2. In the Supabase project, set the server-side secrets:
+2. Configure all coturn nodes with the same REST shared secret, then set the server-side URI list. Use comma-separated `TURN_URLS`; the legacy single `TURN_URL` remains supported:
 
 ```bash
-supabase secrets set TURN_URL="turn:turn.example.com:3478?transport=udp"
-supabase secrets set TURN_SHARED_SECRET="YOUR_COTURN_STATIC_AUTH_SECRET"
+supabase secrets set TURN_URLS="turn:turn-a.example.com:3478?transport=udp,turn:turn-a.example.com:3478?transport=tcp,turns:turn-b.example.com:5349?transport=tcp"
+supabase secrets set TURN_SHARED_SECRET="YOUR_SHARED_COTURN_STATIC_AUTH_SECRET"
 supabase secrets set TURN_TTL_SECONDS="3600"
 ```
 
-3. Deploy the authenticated function:
+3. Deploy the authenticated function. The Android client fetches short-lived credentials whenever it initializes a call and installs every returned UDP/TCP/TLS URI as an ICE server. If TURN is unavailable, the client currently falls back to STUN/P2P; LiveKit failover is not yet implemented:
 
 ```bash
 supabase functions deploy turn-credentials
@@ -325,7 +329,7 @@ LiveKit still must be reachable over the configured URL and must allow RoomServi
 
 Для облачной синхронизации закрепления, избранного, архива и папок примените `migrations/20261226_chat_user_settings.sql` после базовых миграций, создающих `chats` и `chat_members`. Таблица хранит только персональные настройки пользователя и не меняет общие данные чата. RLS разрешает операции только владельцу настроек, который состоит в соответствующем чате. Для новой базы тот же объект включён в `supabase_schema.sql`.
 
-## 10. Экспорт данных, архив настроек и удаление аккаунта (1.0.0)
+## 10. Экспорт данных, архив настроек и удаление аккаунта (4.30.0)
 
 Перед подключением раздела **Профиль → Данные и аккаунт**:
 
@@ -349,3 +353,67 @@ JSON-файл содержит профиль/Auth-контакты текуще
 Пользователь вводит `УДАЛИТЬ`; сервер дополнительно требует `last_sign_in_at` не старше 30 минут. При необходимости пользователь должен повторно войти. Владение общими чатами/каналами передаётся другому участнику, чаты без оставшихся участников удаляются, сообщения в общих чатах сохраняются с `sender_id = NULL`, а их вложения остаются в Storage. Личные аватары, истории и медиа публикаций удаляются. Ошибки Storage/Auth должны проверяться в Edge Function logs: операции с Storage и PostgreSQL не образуют одну атомарную транзакцию.
 
 Перед production-включением выполните `tests/account_lifecycle_acceptance.md` на отдельном staging-проекте. В частности, проверьте реальную схему FK после миграции, RLS, передачу владельца, сохранность media общих чатов и отказ удаления при устаревшей сессии.
+
+## 10. Next-generation messaging foundation (4.33.0)
+
+Before applying this migration, create a staging database backup and ensure the base schema has the chat membership helper `public.is_chat_member(uuid)`, `messages`, `message_receipts`, `call_sessions` and the private `pulse-media` bucket/policies.
+
+Apply `backend/migrations/20261226_next_generation_messaging.sql` in Supabase SQL Editor. It adds device/MLS transport tables, encrypted draft CAS, scheduled-message rows, disappearing-message TTL triggers, sticker/location tables, encrypted backup manifests/media index, call quality samples, isolated `pulse-backups` and `pulse-stickers` buckets, and Storage denial for new uploads to E2E-active chats.
+
+Important deployment notes:
+
+- **Do not set `pulse_e2e_conversations.state='active'` manually.** Android does not yet include the OpenMLS JNI/UniFFI bridge. The DB and Storage guards intentionally reject plaintext message/media writes once a chat is active. Until the native crypto client, device verification, media encryption, push redaction and audit are complete, keep conversations out of `active`.
+- `pulse_mls_events` accepts opaque protocol events; RLS checks chat membership and active device ownership, but it does not validate MLS signatures or epoch correctness. Those checks belong to the OpenMLS client and must be audited.
+- Draft payloads must be encrypted by the client before `saveEncryptedChatDraft` / `upsert_chat_draft`. The SQL function uses revision compare-and-set; `conflict` must be surfaced/merged by the client. The composer autosave UI and automatic cross-device draft worker are not yet wired.
+- `scheduled_messages` stores encrypted payloads, but a trusted scheduled dispatcher/cron that revalidates permissions and inserts messages is still required. Do not promise scheduled delivery until it is deployed and tested.
+- `purge_expired_messages` is service-role only. Configure a trusted `pg_cron` or Edge Function job to invoke it regularly; authenticated users cannot call it. Retention UI and policy permission controls remain to be added.
+- Backup tables and Storage bucket are only the storage contract. Client-side media encryption, chunk upload/resume, full export manifest, new-account ID remapping and restore UI remain unimplemented.
+- `call_quality_samples` is a telemetry schema only. Client `getStats` sampling, reporting and automatic LiveKit fallback remain unimplemented. Android now uses every TURN URI returned by `turn-credentials`.
+- Sticker and location tables/buckets are schema contracts. Sticker pack management UI and explicit one-time/live location UI remain unimplemented. Coordinates are blocked in E2E-active chats and must be sent only inside encrypted MLS payloads.
+
+Run `backend/tests/next_generation_messaging_acceptance.md` against staging before any rollout. SQL migration deployment, Edge Function/cron deployment, Android build and real-device acceptance are separate gates.
+
+## 11. Pulse 4.35.0 — binary backup archive, LiveKit QoS and maintenance worker
+
+### Database migrations
+
+Make a fresh staging backup first. Apply the following files only after their prerequisite tables exist:
+
+1. `migrations/20261226_next_generation_messaging.sql` — only if the next-generation foundation from 4.33.0 has not already been applied. Requires the core messaging schema, `public.is_chat_member(uuid)`, `messages`, `message_attachments`, and the existing chat/storage objects.
+2. `migrations/20261226193000_call_quality_sampling_hardening.sql` — after `call_quality_samples` from the next-generation migration and `call_sessions`.
+3. `migrations/20261226203000_release_435_maintenance_hardening.sql` — after `scheduled_messages` and `expired_media_cleanup` from the next-generation migration.
+4. `migrations/20261226210000_group_call_quality_sampling.sql` — after `20261226_group_calls_sfu.sql` and the next-generation migration. It creates a separate RLS-protected LiveKit room telemetry table; samples are rate-limited to one per 10 seconds per user/room and trimmed to 30 days / 1,500 rows.
+
+Do not execute the next-generation migration twice as a substitute for version tracking. Use the project's Supabase migration history and confirm each migration was applied once.
+
+### Scheduled dispatch and retention cleanup
+
+`message-maintenance` handles due encrypted scheduled-message envelopes, calls the service-role expiry purge, and processes queued media cleanup. It does not decrypt MLS payloads. It validates chat membership, active sender device and current MLS epoch immediately before delivery. A stale/changed epoch is failed instead of sending ciphertext that the recipient may not be able to decrypt.
+
+The function is intentionally protected by a separate secret header (JWT verification is disabled only because this endpoint is called by a trusted scheduler):
+
+```bash
+openssl rand -hex 32
+supabase secrets set PULSE_MAINTENANCE_SECRET="PASTE_THE_GENERATED_SECRET"
+supabase functions deploy message-maintenance --no-verify-jwt
+```
+
+Call `https://YOUR_PROJECT_REF.supabase.co/functions/v1/message-maintenance` from a trusted scheduler once per minute with `POST` and header `x-pulse-maintenance-secret: <same secret>`. Keep the secret only in the scheduler secret store / Supabase secrets. Never place it in the Android app, SQL, a public cron URL, or source control. Monitor non-2xx responses and the JSON counters. The supplied function does not create its own cron schedule; configure a Supabase Cron/pg_cron + secure HTTP invocation or an external secret-capable scheduler.
+
+**Important:** scheduled messages are currently accepted only as already encrypted MLS envelopes and the Android app has no MLS engine or scheduling UI yet. The worker and server validation can be staged independently, but the end-user feature must remain unavailable until the reviewed native MLS client can generate, verify, and decrypt these envelopes.
+
+### Backup v2
+
+The app creates `PULSEBACKUP2`, a password-protected streaming AES-256-GCM container (256 KiB chunks, PBKDF2-HMAC-SHA256 with 310,000 iterations, 12-character minimum password). The plaintext inside the authenticated container is a ZIP containing the account JSON snapshot, a media index, and binary objects copied from `pulse-media`, `pulse-social-media`, `pulse-stories`, `pulse-avatars`, and `pulse-stickers`. Limits are 10,000 media objects, 250 MiB/object and 2 GiB total. Missing objects or unsafe/unsupported paths abort the archive rather than silently dropping content. Legacy `PULSEBACKUP1` remains importable.
+
+This update **does not complete cloud disaster recovery**. During v2 import, the app authenticates/decrypts the archive and verifies every media entry and index, then invokes the existing safe settings restore. It does not reinsert all messages/chats/social objects, re-upload and re-link binary media, remap IDs, recover MLS identity keys, or restore to a different `user_id`. A new account restore must not be described as supported. Treat the archive as a verified portable data/media container until the full remapping and server-side import pipeline has been reviewed and implemented.
+
+The JSON metadata endpoint is capped at 16 MiB. Media bytes are fetched separately via the authenticated user's Storage access; they are not embedded into the JSON Edge Function response.
+
+### Group-call quality
+
+Apply `20261226210000_group_call_quality_sampling.sql`. The Android LiveKit room polls subscriber RTC stats every 15 seconds and stores aggregate RTT, jitter, loss and connection state. No audio/video, SDP, IP address, track identifiers or device fingerprint are sent. Validate table RLS, rate limiting, retention and actual stats on a staging LiveKit room. `adaptiveStream` and `dynacast` optimise subscribed video layers but do not perform backup SFU selection or a cross-region LiveKit failover. 1:1 WebRTC still needs a working TURN service; supplying multiple TURN URIs is transport fallback, not proof of relay availability.
+
+### 4.35.0 release gates
+
+Run `backend/tests/release_435_acceptance.md`. A successful migration/Edge Function deployment is not equivalent to Android compilation, two-device sync, MLS audit, TURN traversal, or LiveKit failover. All of those remain separate acceptance gates. Do not mark the app E2E-enabled or production-ready based only on the current schema/worker foundations.

@@ -7,7 +7,11 @@ import com.pulse.messenger.data.ChatUi
 import com.pulse.messenger.data.MessageUi
 import com.pulse.messenger.data.MessageReaction
 import com.pulse.messenger.data.DeliveryStatus
+import com.pulse.messenger.data.EncryptedDraftSnapshot
+import com.pulse.messenger.data.ScheduledMessagePolicy
+import com.pulse.messenger.calls.WebRtcQualitySnapshot
 import android.net.Uri
+import android.util.Base64
 import java.security.SecureRandom
 import com.pulse.messenger.data.CallHistoryItem
 import com.pulse.messenger.data.ProfileRules
@@ -134,8 +138,26 @@ data class MessagingPrivacyUi(val whoCanMessageFirst: String = "everyone", val a
 data class PresencePrivacy(val showOnlineStatus: Boolean = true, val showLastSeen: Boolean = true)
 data class PasskeyChallengeUi(val challengeId: String, val options: JSONObject)
 data class PasskeyUi(val id: String, val friendlyName: String, val createdAt: String, val lastUsedAt: String?)
+data class AuthSessionUi(
+    val sessionId: String,
+    val deviceName: String,
+    val platform: String,
+    val appVersion: String?,
+    val createdAt: String,
+    val lastSeenAt: String,
+    val isCurrent: Boolean
+)
 
-data class GatewayResult<T>(val value: T? = null, val error: String? = null) {
+data class PasswordUpdateState(
+    /** A fresh token pair, when the current Supabase session survived password rotation. */
+    val session: SupabaseSession?,
+    /** True when password changed but the client must authenticate again. */
+    val reauthenticationRequired: Boolean
+)
+
+data class ChatRetentionSettings(val ttlSeconds: Long = 0L, val startFrom: String = "after_read")
+
+data class GatewayResult<T>(val value: T? = null, val error: String? = null, val statusCode: Int? = null) {
     val isSuccess: Boolean get() = error == null && value != null
 }
 
@@ -171,12 +193,16 @@ class SupabaseGateway(
         AuthOutcome.SignedIn(session)
     }
 
-    suspend fun signUp(email: String, password: String, displayName: String): AuthOutcome = withContext(Dispatchers.IO) {
+    suspend fun signUp(email: String, password: String, displayName: String, redirectUri: String? = null): AuthOutcome = withContext(Dispatchers.IO) {
+        if (!isValidEmail(email)) return@withContext AuthOutcome.Failed("Введите корректный адрес электронной почты.")
+        if (!AuthInputPolicy.isValidPassword(password)) return@withContext AuthOutcome.Failed("Пароль должен содержать не менее 8 символов.")
+        if (!AuthInputPolicy.isValidDisplayName(displayName)) return@withContext AuthOutcome.Failed("Имя должно содержать от 2 до 80 символов.")
         val body = JSONObject()
             .put("email", email.trim())
             .put("password", password)
             .put("data", JSONObject().put("display_name", displayName.trim()))
-        val response = request("POST", "auth/v1/signup", body = body)
+        val signupPath = "auth/v1/signup" + redirectUri?.takeIf { it.isNotBlank() }?.let { "?redirect_to=${enc(it)}" }.orEmpty()
+        val response = request("POST", signupPath, body = body)
         if (response.first !in 200..299) return@withContext AuthOutcome.Failed(errorMessage(response.second))
         val session = parseSession(response.second)
         if (session != null) {
@@ -187,9 +213,59 @@ class SupabaseGateway(
         }
     }
 
+    suspend fun requestPasswordRecovery(email: String, redirectUri: String): GatewayResult<Unit> = withContext(Dispatchers.IO) {
+        if (!isValidEmail(email)) return@withContext GatewayResult(error = "Введите корректный адрес электронной почты.")
+        val response = request("POST", "auth/v1/recover?redirect_to=${enc(redirectUri)}", body = JSONObject().put("email", email.trim()))
+        if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second), statusCode = response.first)
+        else GatewayResult(value = Unit)
+    }
+
+    suspend fun resendSignupConfirmation(email: String, redirectUri: String? = null): GatewayResult<Unit> = withContext(Dispatchers.IO) {
+        if (!isValidEmail(email)) return@withContext GatewayResult(error = "Введите корректный адрес электронной почты.")
+        val body = JSONObject().put("type", "signup").put("email", email.trim())
+        redirectUri?.takeIf { it.isNotBlank() }?.let { body.put("options", JSONObject().put("email_redirect_to", it)) }
+        val response = request("POST", "auth/v1/resend", body = body)
+        if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second), statusCode = response.first)
+        else GatewayResult(value = Unit)
+    }
+
+    suspend fun verifyEmailToken(tokenHash: String, type: String): AuthOutcome = withContext(Dispatchers.IO) {
+        if (tokenHash.isBlank() || type !in setOf("signup", "recovery", "email", "invite", "magiclink")) {
+            return@withContext AuthOutcome.Failed("Ссылка подтверждения недействительна или устарела.")
+        }
+        val response = request("POST", "auth/v1/verify", body = JSONObject().put("token_hash", tokenHash).put("type", type))
+        if (response.first !in 200..299) return@withContext AuthOutcome.Failed(errorMessage(response.second))
+        val session = parseSession(response.second)
+            ?: return@withContext AuthOutcome.Failed("Подтверждение выполнено, но сервер не вернул сессию. Попробуйте войти.")
+        AuthOutcome.SignedIn(session)
+    }
+
+    suspend fun sessionFromCallbackTokens(accessToken: String, refreshToken: String): AuthOutcome = withContext(Dispatchers.IO) {
+        if (accessToken.isBlank() || refreshToken.isBlank()) return@withContext AuthOutcome.Failed("Callback не содержит полный набор токенов.")
+        val response = request("GET", "auth/v1/user", accessTokenOverride = accessToken)
+        if (response.first !in 200..299) return@withContext AuthOutcome.Failed(errorMessage(response.second))
+        val session = parseUserAndTokens(response.second, accessToken, refreshToken)
+            ?: return@withContext AuthOutcome.Failed("Сервер вернул некорректный профиль для callback.")
+        AuthOutcome.SignedIn(session)
+    }
+
+    suspend fun updatePassword(session: SupabaseSession, newPassword: String): GatewayResult<PasswordUpdateState> = withContext(Dispatchers.IO) {
+        if (!AuthInputPolicy.isValidPassword(newPassword)) return@withContext GatewayResult(error = "Новый пароль должен содержать не менее 8 символов.")
+        val response = request("PUT", "auth/v1/user", session = session, body = JSONObject().put("password", newPassword))
+        if (response.first !in 200..299) {
+            return@withContext GatewayResult(error = errorMessage(response.second), statusCode = response.first)
+        }
+        // Password changes can terminate Auth sessions. Do not race a direct token refresh
+        // against the process-wide refresh coordinator; require a fresh sign-in after recovery.
+        GatewayResult(value = PasswordUpdateState(
+            session = null,
+            reauthenticationRequired = true
+        ))
+    }
+
     suspend fun requestPhoneOtp(phone: String, createUser: Boolean = true): GatewayResult<Unit> = withContext(Dispatchers.IO) {
-        val normalized = phone.trim().replace(" ", "").replace("-", "").replace("(", "").replace(")", "")
-        if (!normalized.matches(Regex("\\+[1-9][0-9]{7,14}"))) {
+        val normalized = AuthInputPolicy.normalizePhone(phone)
+        if (!AuthInputPolicy.isValidPhone(normalized)) {
             return@withContext GatewayResult(error = "Введите номер в международном формате, например +31612345678.")
         }
         val response = request("POST", "auth/v1/otp", body = JSONObject()
@@ -200,8 +276,8 @@ class SupabaseGateway(
     }
 
     suspend fun verifyPhoneOtp(phone: String, token: String, displayName: String = ""): AuthOutcome = withContext(Dispatchers.IO) {
-        val normalized = phone.trim().replace(" ", "").replace("-", "").replace("(", "").replace(")", "")
-        if (!normalized.matches(Regex("\\+[1-9][0-9]{7,14}")) || !token.trim().matches(Regex("[0-9]{6,8}"))) {
+        val normalized = AuthInputPolicy.normalizePhone(phone)
+        if (!AuthInputPolicy.isValidPhone(normalized) || !AuthInputPolicy.isValidOtp(token)) {
             return@withContext AuthOutcome.Failed("Проверьте номер телефона и SMS-код.")
         }
         val response = request("POST", "auth/v1/verify", body = JSONObject()
@@ -221,29 +297,27 @@ class SupabaseGateway(
         if (!isConfigured) return GatewayResult(error = "Сначала настройте Supabase.")
         return runCatching {
             val random = ByteArray(48).also { SecureRandom().nextBytes(it) }
-            val verifier = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(random)
-            val stateBytes = ByteArray(32).also { SecureRandom().nextBytes(it) }
-            val state = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(stateBytes)
-            val challenge = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(
-                MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray(Charsets.US_ASCII))
+            val verifier = Base64.encodeToString(random, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+            val challenge = Base64.encodeToString(
+                MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray(Charsets.US_ASCII)),
+                Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING
             )
-            store.write(OAuthPkceState(verifier, state))
+            check(store.write(OAuthPkceState(verifier = verifier, createdAtEpochMillis = System.currentTimeMillis(), provider = normalizedProvider))) {
+                "Не удалось безопасно сохранить данные OAuth-входа."
+            }
+            // Supabase Auth owns OAuth state/CSRF for the external provider flow. Do not override its `state` parameter.
             val url = projectUrl.trimEnd('/') + "/auth/v1/authorize" +
                 "?provider=${enc(normalizedProvider)}" +
                 "&redirect_to=${enc(redirectUri)}" +
                 "&code_challenge=${enc(challenge)}" +
-                "&code_challenge_method=s256" +
-                "&state=${enc(state)}"
+                "&code_challenge_method=s256"
             GatewayResult(value = url)
         }.getOrElse { GatewayResult(error = it.message ?: "Не удалось подготовить OAuth-вход.") }
     }
 
-    suspend fun completeOAuthCallback(code: String, state: String, store: OAuthPkceStore): AuthOutcome = withContext(Dispatchers.IO) {
-        if (code.isBlank() || state.isBlank()) return@withContext AuthOutcome.Failed("OAuth callback не содержит code/state.")
+    suspend fun completeOAuthCallback(code: String, store: OAuthPkceStore): AuthOutcome = withContext(Dispatchers.IO) {
+        if (code.isBlank()) return@withContext AuthOutcome.Failed("OAuth callback не содержит authorization code.")
         val pending = store.consume() ?: return@withContext AuthOutcome.Failed("Сессия входа истекла. Повторите вход.")
-        if (!MessageDigest.isEqual(pending.state.toByteArray(Charsets.UTF_8), state.toByteArray(Charsets.UTF_8))) {
-            return@withContext AuthOutcome.Failed("Проверка OAuth state не пройдена. Повторите вход.")
-        }
         val response = request("POST", "auth/v1/token?grant_type=pkce", body = JSONObject()
             .put("auth_code", code)
             .put("code_verifier", pending.verifier))
@@ -333,12 +407,123 @@ class SupabaseGateway(
     suspend fun refresh(session: SupabaseSession): GatewayResult<SupabaseSession> = withContext(Dispatchers.IO) {
         val body = JSONObject().put("refresh_token", session.refreshToken)
         val response = request("POST", "auth/v1/token?grant_type=refresh_token", body = body)
-        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
-        GatewayResult(value = parseSession(response.second))
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second), statusCode = response.first)
+        GatewayResult(value = parseSession(response.second), statusCode = response.first)
+    }
+
+    fun isTerminalRefreshFailure(result: GatewayResult<SupabaseSession>): Boolean {
+        val status = result.statusCode ?: return false
+        if (status !in setOf(400, 401)) return false
+        val error = result.error.orEmpty().lowercase(Locale.ROOT)
+        return listOf(
+            "refresh", "invalid_grant", "invalid token", "invalid jwt", "session_not_found",
+            "already used", "expired", "revoked", "session not found"
+        ).any { marker -> marker in error }
     }
 
     suspend fun signOut(session: SupabaseSession) = withContext(Dispatchers.IO) {
-        request("POST", "auth/v1/logout", session = session)
+        request("POST", "auth/v1/logout?scope=local", session = session)
+    }
+
+    suspend fun registerAuthSessionDevice(session: SupabaseSession, deviceName: String, appVersion: String): GatewayResult<Unit> = withContext(Dispatchers.IO) {
+        if (session.sessionId.isNullOrBlank()) return@withContext GatewayResult(error = "JWT не содержит session_id. Повторно войдите в аккаунт после обновления приложения.")
+        val response = request("POST", "rest/v1/rpc/pulse_register_auth_session_device", session = session,
+            body = JSONObject().put("p_device_name", deviceName.take(120)).put("p_platform", "android").put("p_app_version", appVersion.take(40)))
+        if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second), statusCode = response.first)
+        else GatewayResult(value = Unit)
+    }
+
+    suspend fun listAuthSessions(session: SupabaseSession): GatewayResult<List<AuthSessionUi>> = withContext(Dispatchers.IO) {
+        val response = request("POST", "rest/v1/rpc/pulse_list_auth_sessions", session = session, body = JSONObject())
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second), statusCode = response.first)
+        val rows = runCatching { JSONArray(response.second) }.getOrNull()
+            ?: return@withContext GatewayResult(error = "Сервер вернул некорректный список устройств.")
+        GatewayResult(value = (0 until rows.length()).mapNotNull { index ->
+            val row = rows.optJSONObject(index) ?: return@mapNotNull null
+            val id = row.optString("session_id").takeIf { it.isNotBlank() && it != "null" } ?: return@mapNotNull null
+            AuthSessionUi(
+                sessionId = id,
+                deviceName = row.optString("device_name").takeIf { it.isNotBlank() && it != "null" } ?: "Неизвестное устройство",
+                platform = row.optString("platform").takeIf { it.isNotBlank() && it != "null" } ?: "unknown",
+                appVersion = row.optString("app_version").takeIf { it.isNotBlank() && it != "null" },
+                createdAt = row.optString("created_at"),
+                lastSeenAt = row.optString("last_seen_at"),
+                isCurrent = row.optBoolean("is_current", false)
+            )
+        })
+    }
+
+    suspend fun revokeOtherAuthSessions(session: SupabaseSession): GatewayResult<Int> = withContext(Dispatchers.IO) {
+        val response = request("POST", "rest/v1/rpc/pulse_revoke_other_auth_sessions", session = session, body = JSONObject())
+        if (response.first !in 200..299) {
+            GatewayResult(error = errorMessage(response.second), statusCode = response.first)
+        } else {
+            val count = response.second.trim().toIntOrNull()
+                ?: return@withContext GatewayResult(error = "Сервер вернул некорректный результат завершения сеансов.", statusCode = response.first)
+            GatewayResult(value = count, statusCode = response.first)
+        }
+    }
+
+    suspend fun revokeAuthSession(session: SupabaseSession, targetSessionId: String): GatewayResult<Unit> = withContext(Dispatchers.IO) {
+        if (targetSessionId.isBlank() || targetSessionId == session.sessionId) {
+            return@withContext GatewayResult(error = "Нельзя завершить текущую сессию этим действием.")
+        }
+        val response = request("POST", "rest/v1/rpc/pulse_revoke_auth_session", session = session,
+            body = JSONObject().put("p_session_id", targetSessionId))
+        if (response.first !in 200..299) {
+            GatewayResult(error = errorMessage(response.second), statusCode = response.first)
+        } else if (response.second.trim() != "true") {
+            GatewayResult(error = "Сеанс уже завершён или не найден.", statusCode = response.first)
+        } else {
+            GatewayResult(value = Unit, statusCode = response.first)
+        }
+    }
+
+    /** Streams one authenticated private Storage object into a caller-owned sink. */
+    suspend fun copyStorageObjectTo(
+        session: SupabaseSession,
+        bucket: String,
+        storagePath: String,
+        output: java.io.OutputStream,
+        maxBytes: Long
+    ): GatewayResult<Long> = withContext(Dispatchers.IO) {
+        val allowedBuckets = setOf("pulse-media", "pulse-social-media", "pulse-stories", "pulse-avatars", "pulse-stickers")
+        if (bucket !in allowedBuckets || storagePath.isBlank() || storagePath.startsWith("/") ||
+            storagePath.split('/').any { it.isBlank() || it == "." || it == ".." } || maxBytes <= 0L) {
+            return@withContext GatewayResult(error = "Недопустимый путь медиафайла резервной копии.")
+        }
+        val encoded = storagePath.split('/').joinToString("/") { enc(it) }
+        val url = projectUrl.trimEnd('/') + "/storage/v1/object/$bucket/$encoded"
+        try {
+            val request = Request.Builder().url(url)
+                .header("apikey", publishableKey)
+                .header("Authorization", "Bearer ${session.accessToken}")
+                .get().build()
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    return@withContext GatewayResult(error = "Не удалось получить медиафайл из $bucket (HTTP ${response.code}).")
+                }
+                val body = response.body ?: return@withContext GatewayResult(error = "Storage вернул пустой ответ для $storagePath.")
+                if (body.contentLength() > maxBytes) {
+                    return@withContext GatewayResult(error = "Медиафайл $storagePath превышает лимит ${maxBytes / 1024 / 1024} МБ.")
+                }
+                var copied = 0L
+                body.byteStream().use { input ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        if (count == 0) continue
+                        copied += count
+                        if (copied > maxBytes) return@withContext GatewayResult(error = "Медиафайл $storagePath превысил допустимый размер.")
+                        output.write(buffer, 0, count)
+                    }
+                }
+                GatewayResult(value = copied)
+            }
+        } catch (error: Exception) {
+            GatewayResult(error = "Ошибка скачивания медиафайла $storagePath: ${error.message ?: error.javaClass.simpleName}")
+        }
     }
 
     /** Downloads a complete account-data snapshot from the authenticated Edge Function. */
@@ -823,7 +1008,7 @@ class SupabaseGateway(
 
     suspend fun loadGroupTopicMessages(session: SupabaseSession, chatId: String, topicId: String, threadRootId: String? = null): GatewayResult<List<MessageUi>> = withContext(Dispatchers.IO) {
         val threadFilter = if (threadRootId.isNullOrBlank()) "thread_root_id=is.null" else "thread_root_id=eq.${enc(threadRootId)}"
-        val response = request("GET", "rest/v1/messages?select=id,body,sender_id,created_at,message_type,reply_to,edited_at,deleted_at,client_message_id,topic_id,thread_root_id,message_attachments(id,storage_path,file_name,mime_type,size_bytes),message_receipts(user_id,delivered_at,read_at),message_reactions(user_id,reaction),pinned_messages(id)&chat_id=eq.${enc(chatId)}&topic_id=eq.${enc(topicId)}&$threadFilter&order=created_at.asc&limit=100", session = session)
+        val response = request("GET", "rest/v1/messages?select=id,body,sender_id,created_at,message_type,reply_to,edited_at,deleted_at,client_message_id,topic_id,thread_root_id,message_attachments(id,storage_path,file_name,mime_type,size_bytes),message_receipts(user_id,delivered_at,read_at),message_reactions(user_id,reaction),pinned_messages(id),message_locations(latitude,longitude,accuracy_m,label)&chat_id=eq.${enc(chatId)}&topic_id=eq.${enc(topicId)}&$threadFilter&order=created_at.asc&limit=100", session = session)
         if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
         val arr = runCatching { JSONArray(response.second) }.getOrElse { return@withContext GatewayResult(error = "Не удалось прочитать сообщения темы.") }
         GatewayResult(value = (0 until arr.length()).mapNotNull { i -> arr.optJSONObject(i)?.toCloudMessage(session.userId, messageSequence.getAndIncrement()) })
@@ -1141,6 +1326,258 @@ class SupabaseGateway(
             .format(calendar.time)
     }
 
+    suspend fun loadEncryptedChatDraft(session: SupabaseSession, chatId: String): GatewayResult<EncryptedDraftSnapshot?> = withContext(Dispatchers.IO) {
+        val response = request(
+            "GET", "rest/v1/chat_drafts?select=chat_id,device_id,revision,encrypted_payload,payload_hash,updated_at&user_id=eq.${enc(session.userId)}&chat_id=eq.${enc(chatId)}&limit=1",
+            session = session
+        )
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        val row = runCatching { JSONArray(response.second).optJSONObject(0) }.getOrNull()
+            ?: return@withContext GatewayResult(value = null)
+        val updatedAt = runCatching { java.time.Instant.parse(row.optString("updated_at")).toEpochMilli() }.getOrDefault(0L)
+        GatewayResult(value = EncryptedDraftSnapshot(
+            chatId = row.optString("chat_id"), deviceId = row.optString("device_id"),
+            revision = row.optLong("revision"), encryptedPayload = row.optString("encrypted_payload"),
+            payloadHash = row.optString("payload_hash"), updatedAtEpochMs = updatedAt
+        ))
+    }
+
+    /** Revision compare-and-set; callers must encrypt and hash draft payload before calling. */
+    suspend fun saveEncryptedChatDraft(
+        session: SupabaseSession, chatId: String, deviceId: String, revision: Long,
+        encryptedPayload: String, payloadHash: String
+    ): GatewayResult<String> = withContext(Dispatchers.IO) {
+        if (revision <= 0 || deviceId.length !in 8..128 || encryptedPayload.isBlank() || encryptedPayload.length > 65536 || payloadHash.length !in 32..128) {
+            return@withContext GatewayResult(error = "Некорректный зашифрованный черновик.")
+        }
+        val response = request(
+            "POST", "rest/v1/rpc/upsert_chat_draft", session = session,
+            body = JSONObject().put("p_chat_id", chatId).put("p_device_id", deviceId)
+                .put("p_revision", revision).put("p_encrypted_payload", encryptedPayload).put("p_payload_hash", payloadHash)
+        )
+        if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second))
+        else GatewayResult(value = response.second.trim().trim('"').ifBlank { "applied" })
+    }
+
+    /**
+     * Enqueues an already MLS-encrypted application message. This API deliberately has no
+     * plaintext parameter: scheduling is unavailable until the caller has a valid MLS envelope.
+     * The server revalidates the device and epoch again at delivery time.
+     */
+    suspend fun scheduleEncryptedMessage(
+        session: SupabaseSession,
+        chatId: String,
+        senderDeviceId: String,
+        clientMessageId: String,
+        encryptedPayloadBase64Url: String,
+        cryptoEpoch: Long,
+        scheduledForEpochMs: Long
+    ): GatewayResult<String> = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        if (!ScheduledMessagePolicy.validate(scheduledForEpochMs, now) || cryptoEpoch < 0L ||
+            !senderDeviceId.matches(Regex("[0-9a-fA-F-]{36}")) ||
+            !clientMessageId.matches(Regex("[0-9a-fA-F-]{36}")) ||
+            encryptedPayloadBase64Url.length !in 1..262144 ||
+            !encryptedPayloadBase64Url.matches(Regex("[A-Za-z0-9_-]+={0,2}"))) {
+            return@withContext GatewayResult(error = "Некорректные параметры зашифрованного отложенного сообщения.")
+        }
+        val e2eState = isE2EChatActive(session, chatId)
+        if (e2eState.error != null) return@withContext GatewayResult(error = e2eState.error)
+        if (e2eState.value != true) return@withContext GatewayResult(error = "Отложенная отправка доступна только после активации и проверки MLS в чате.")
+
+        val conversationResponse = request(
+            "GET", "rest/v1/pulse_e2e_conversations?select=state,epoch&chat_id=eq.${enc(chatId)}&limit=1",
+            session = session
+        )
+        if (conversationResponse.first !in 200..299) return@withContext GatewayResult(error = errorMessage(conversationResponse.second))
+        val conversation = runCatching { JSONArray(conversationResponse.second).optJSONObject(0) }.getOrNull()
+        if (conversation == null || conversation.optString("state") != "active" || conversation.optLong("epoch", -1L) != cryptoEpoch) {
+            return@withContext GatewayResult(error = "Ключевой эпохе чата уже не соответствует подготовленное сообщение. Зашифруйте его заново.")
+        }
+        val deviceResponse = request(
+            "GET", "rest/v1/pulse_devices?select=id&user_id=eq.${enc(session.userId)}&id=eq.${enc(senderDeviceId)}&status=eq.active&limit=1",
+            session = session
+        )
+        if (deviceResponse.first !in 200..299 || runCatching { JSONArray(deviceResponse.second).length() == 0 }.getOrDefault(true)) {
+            return@withContext GatewayResult(error = "Устройство отправителя не зарегистрировано или отозвано.")
+        }
+        val body = JSONObject()
+            .put("chat_id", chatId)
+            .put("user_id", session.userId)
+            .put("sender_device", senderDeviceId)
+            .put("client_message_id", clientMessageId)
+            .put("encrypted_payload", encryptedPayloadBase64Url)
+            .put("crypto_protocol", "MLS")
+            .put("crypto_epoch", cryptoEpoch)
+            .put("scheduled_for", java.time.Instant.ofEpochMilli(scheduledForEpochMs).toString())
+            .put("status", "pending")
+        val response = request(
+            "POST", "rest/v1/scheduled_messages?on_conflict=user_id,client_message_id&select=id,status,scheduled_for",
+            session = session, body = body, prefer = "resolution=ignore-duplicates,return=representation"
+        )
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        val row = runCatching { JSONArray(response.second).optJSONObject(0) }.getOrNull()
+        if (row != null) return@withContext GatewayResult(value = row.optString("id"))
+        val existing = request(
+            "GET", "rest/v1/scheduled_messages?select=id,chat_id,encrypted_payload,crypto_epoch,status&user_id=eq.${enc(session.userId)}&client_message_id=eq.${enc(clientMessageId)}&limit=1",
+            session = session
+        )
+        val found = if (existing.first in 200..299) runCatching { JSONArray(existing.second).optJSONObject(0) }.getOrNull() else null
+        if (found == null || found.optString("chat_id") != chatId || found.optString("encrypted_payload") != encryptedPayloadBase64Url || found.optLong("crypto_epoch", -1L) != cryptoEpoch) {
+            GatewayResult(error = "Конфликт повторной постановки отложенного сообщения.")
+        } else GatewayResult(value = found.optString("id"))
+    }
+
+    suspend fun cancelScheduledMessage(session: SupabaseSession, scheduledMessageId: String): GatewayResult<Unit> = withContext(Dispatchers.IO) {
+        if (!scheduledMessageId.matches(Regex("[0-9a-fA-F-]{36}"))) return@withContext GatewayResult(error = "Некорректный идентификатор отложенного сообщения.")
+        val response = request(
+            "PATCH", "rest/v1/scheduled_messages?id=eq.${enc(scheduledMessageId)}&user_id=eq.${enc(session.userId)}&status=eq.pending",
+            session = session,
+            body = JSONObject().put("status", "cancelled").put("updated_at", java.time.Instant.now().toString()),
+            prefer = "return=representation"
+        )
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        val changed = runCatching { JSONArray(response.second).length() }.getOrDefault(0)
+        if (changed == 0) GatewayResult(error = "Сообщение уже отправлено, отменено или недоступно.") else GatewayResult(value = Unit)
+    }
+
+    suspend fun loadChatRetentionSettings(
+        session: SupabaseSession,
+        chatId: String
+    ): GatewayResult<ChatRetentionSettings> = withContext(Dispatchers.IO) {
+        val response = request(
+            "GET", "rest/v1/chat_retention_settings?select=ttl_seconds,start_from&chat_id=eq.${enc(chatId)}&limit=1",
+            session = session
+        )
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        val row = runCatching { JSONArray(response.second).optJSONObject(0) }.getOrNull()
+        val ttl = row?.optLong("ttl_seconds", 0L) ?: 0L
+        val mode = row?.optString("start_from", "after_read") ?: "after_read"
+        if (ttl !in setOf(0L, 3_600L, 86_400L, 604_800L, 2_592_000L) || mode !in setOf("after_send", "after_read")) {
+            return@withContext GatewayResult(error = "Сервер вернул неподдерживаемые настройки исчезающих сообщений.")
+        }
+        GatewayResult(value = ChatRetentionSettings(ttl, mode))
+    }
+
+    suspend fun updateChatRetentionSettings(
+        session: SupabaseSession,
+        chatId: String,
+        ttlSeconds: Long,
+        startFrom: String
+    ): GatewayResult<Unit> = withContext(Dispatchers.IO) {
+        if (ttlSeconds !in setOf(0L, 3_600L, 86_400L, 604_800L, 2_592_000L) || startFrom !in setOf("after_send", "after_read")) {
+            return@withContext GatewayResult(error = "Недопустимый срок исчезновения сообщений.")
+        }
+        val body = JSONObject()
+            .put("chat_id", chatId)
+            .put("changed_by", session.userId)
+            .put("ttl_seconds", ttlSeconds)
+            .put("start_from", startFrom)
+            .put("updated_at", java.time.Instant.now().toString())
+        val response = request(
+            "POST", "rest/v1/chat_retention_settings?on_conflict=chat_id",
+            session = session, body = body, prefer = "resolution=merge-duplicates,return=minimal"
+        )
+        if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second)) else GatewayResult(value = Unit)
+    }
+
+    /** Sends a small built-in emoji sticker as a typed message; E2E chats fail closed. */
+    suspend fun sendStickerMessage(
+        session: SupabaseSession,
+        chatId: String,
+        sticker: String,
+        clientMessageId: String = java.util.UUID.randomUUID().toString()
+    ): GatewayResult<MessageUi> = withContext(Dispatchers.IO) {
+        if (sticker.isBlank() || sticker.length > 16 || sticker.any { it.isISOControl() }) {
+            return@withContext GatewayResult(error = "Некорректный стикер.")
+        }
+        val e2eState = isE2EChatActive(session, chatId)
+        if (e2eState.error != null) return@withContext GatewayResult(error = e2eState.error)
+        if (e2eState.value == true) return@withContext GatewayResult(error = "Отправка стикеров в E2E-чате заблокирована до подключения MLS-шифрования.")
+        val safeClientId = clientMessageId.replace(Regex("[^A-Za-z0-9-]"), "")
+        if (safeClientId.length < 20) return@withContext GatewayResult(error = "Некорректный идентификатор сообщения.")
+        val body = JSONObject().put("chat_id", chatId).put("sender_id", session.userId)
+            .put("body", sticker).put("message_type", "sticker").put("client_message_id", safeClientId)
+        val response = request(
+            "POST", "rest/v1/messages?on_conflict=chat_id,sender_id,client_message_id&select=id,body,sender_id,created_at,message_type,client_message_id",
+            session = session, body = body, prefer = "resolution=ignore-duplicates,return=representation"
+        )
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        var row = runCatching { JSONArray(response.second).optJSONObject(0) }.getOrNull()
+        if (row == null) {
+            val existing = request(
+                "GET", "rest/v1/messages?select=id,body,sender_id,created_at,message_type,client_message_id&chat_id=eq.${enc(chatId)}&sender_id=eq.${enc(session.userId)}&client_message_id=eq.${enc(safeClientId)}&limit=1",
+                session = session
+            )
+            if (existing.first in 200..299) row = runCatching { JSONArray(existing.second).optJSONObject(0) }.getOrNull()
+        }
+        val resolved = row ?: return@withContext GatewayResult(error = "Стикер не подтверждён сервером.")
+        GatewayResult(value = resolved.toCloudMessage(session.userId, messageSequence.getAndIncrement()))
+    }
+
+    /** Shares a one-time location point. E2E chats fail closed until the MLS client can encrypt coordinates. */
+    suspend fun sendLocationMessage(
+        session: SupabaseSession,
+        chatId: String,
+        latitude: Double,
+        longitude: Double,
+        accuracyMeters: Double? = null,
+        label: String? = null,
+        clientMessageId: String = java.util.UUID.randomUUID().toString()
+    ): GatewayResult<MessageUi> = withContext(Dispatchers.IO) {
+        if (!latitude.isFinite() || latitude !in -90.0..90.0 || !longitude.isFinite() || longitude !in -180.0..180.0 ||
+            (accuracyMeters != null && (!accuracyMeters.isFinite() || accuracyMeters !in 0.0..100_000.0))) {
+            return@withContext GatewayResult(error = "Координаты или точность геолокации некорректны.")
+        }
+        val e2eState = isE2EChatActive(session, chatId)
+        if (e2eState.error != null) return@withContext GatewayResult(error = e2eState.error)
+        if (e2eState.value == true) return@withContext GatewayResult(error = "Отправка геолокации в E2E-чате заблокирована до подключения MLS-шифрования координат.")
+        val safeClientId = clientMessageId.replace(Regex("[^A-Za-z0-9-]"), "")
+        if (safeClientId.length < 20) return@withContext GatewayResult(error = "Некорректный идентификатор сообщения.")
+        val messageBody = JSONObject()
+            .put("chat_id", chatId).put("sender_id", session.userId)
+            .put("body", JSONObject.NULL).put("message_type", "location")
+            .put("client_message_id", safeClientId)
+        val inserted = request(
+            "POST", "rest/v1/messages?on_conflict=chat_id,sender_id,client_message_id&select=id,created_at",
+            session = session, body = messageBody,
+            prefer = "resolution=ignore-duplicates,return=representation"
+        )
+        if (inserted.first !in 200..299) return@withContext GatewayResult(error = errorMessage(inserted.second))
+        var row = runCatching { JSONArray(inserted.second).optJSONObject(0) }.getOrNull()
+        if (row == null) {
+            val existing = request(
+                "GET", "rest/v1/messages?select=id,created_at&chat_id=eq.${enc(chatId)}&sender_id=eq.${enc(session.userId)}&client_message_id=eq.${enc(safeClientId)}&limit=1",
+                session = session
+            )
+            if (existing.first in 200..299) row = runCatching { JSONArray(existing.second).optJSONObject(0) }.getOrNull()
+        }
+        val messageId = row?.optString("id")?.takeIf { it.isNotBlank() }
+            ?: return@withContext GatewayResult(error = "Сообщение геолокации не подтверждено сервером.")
+        val locationBody = JSONObject()
+            .put("message_id", messageId).put("chat_id", chatId).put("sender_id", session.userId)
+            .put("latitude", latitude).put("longitude", longitude)
+            .put("accuracy_m", accuracyMeters ?: JSONObject.NULL)
+            .put("label", label?.trim()?.take(160)?.takeIf { it.isNotBlank() } ?: JSONObject.NULL)
+        val locationResult = request(
+            "POST", "rest/v1/message_locations?on_conflict=message_id",
+            session = session, body = locationBody,
+            prefer = "resolution=merge-duplicates,return=minimal"
+        )
+        if (locationResult.first !in 200..299) {
+            request("DELETE", "rest/v1/messages?id=eq.${enc(messageId)}&sender_id=eq.${enc(session.userId)}", session = session)
+            return@withContext GatewayResult(error = "Не удалось сохранить координаты: ${errorMessage(locationResult.second)}")
+        }
+        val createdAt = row?.optString("created_at").orEmpty().ifBlank { java.time.Instant.now().toString() }
+        GatewayResult(value = MessageUi(
+            id = messageSequence.getAndIncrement(), text = "Местоположение", time = formatCloudTime(createdAt),
+            isMine = true, read = false, deliveryStatus = DeliveryStatus.SENT, messageType = "location",
+            serverId = messageId, clientMessageId = safeClientId, createdAt = createdAt,
+            locationLatitude = latitude, locationLongitude = longitude, locationAccuracyMeters = accuracyMeters,
+            locationLabel = label
+        ))
+    }
+
     suspend fun updateChatUserSettings(
         session: SupabaseSession,
         chatId: String,
@@ -1212,6 +1649,8 @@ class SupabaseGateway(
                 "audio" -> "Аудио"
                 "voice" -> "Голосовое сообщение"
                 "file" -> "Файл"
+                "location" -> locationRow?.optString("label")?.takeIf { it.isNotBlank() && it != "null" } ?: "Местоположение"
+                "sticker" -> "Стикер"
                 else -> "Нет сообщений"
             }
             val latestTime = latest?.optString("created_at")?.let(::formatCloudTime) ?: formatCloudTime(row.optString("created_at"))
@@ -1315,7 +1754,7 @@ class SupabaseGateway(
         val escaped = normalized.replace("%", "\\%").replace("_", "\\_")
         val response = request(
             "GET",
-            "rest/v1/messages?select=id,body,sender_id,created_at,message_type,reply_to,edited_at,deleted_at,client_message_id,topic_id,thread_root_id,message_attachments(id,storage_path,file_name,mime_type,size_bytes),message_receipts(user_id,delivered_at,read_at),message_reactions(user_id,reaction),pinned_messages(id)&chat_id=eq.${enc(chatId)}&body=ilike.*${enc(escaped)}*&order=created_at.desc&limit=${limit.coerceIn(1, 200)}",
+            "rest/v1/messages?select=id,body,sender_id,created_at,message_type,reply_to,edited_at,deleted_at,client_message_id,topic_id,thread_root_id,message_attachments(id,storage_path,file_name,mime_type,size_bytes),message_receipts(user_id,delivered_at,read_at),message_reactions(user_id,reaction),pinned_messages(id),message_locations(latitude,longitude,accuracy_m,label)&chat_id=eq.${enc(chatId)}&body=ilike.*${enc(escaped)}*&order=created_at.desc&limit=${limit.coerceIn(1, 200)}",
             session = session
         )
         if (response.first !in 200..299) {
@@ -1341,7 +1780,7 @@ class SupabaseGateway(
     ): GatewayResult<MessageUi> = withContext(Dispatchers.IO) {
         val response = request(
             "GET",
-            "rest/v1/messages?select=id,body,sender_id,created_at,message_type,reply_to,edited_at,deleted_at,client_message_id,topic_id,thread_root_id,message_attachments(id,storage_path,file_name,mime_type,size_bytes),message_receipts(user_id,delivered_at,read_at),message_reactions(user_id,reaction),pinned_messages(id)&chat_id=eq.${enc(chatId)}&id=eq.${enc(messageId)}&limit=1",
+            "rest/v1/messages?select=id,body,sender_id,created_at,message_type,reply_to,edited_at,deleted_at,client_message_id,topic_id,thread_root_id,message_attachments(id,storage_path,file_name,mime_type,size_bytes),message_receipts(user_id,delivered_at,read_at),message_reactions(user_id,reaction),pinned_messages(id),message_locations(latitude,longitude,accuracy_m,label)&chat_id=eq.${enc(chatId)}&id=eq.${enc(messageId)}&limit=1",
             session = session
         )
         if (response.first !in 200..299) {
@@ -1388,7 +1827,7 @@ class SupabaseGateway(
         val cursorFilter = beforeCreatedAt?.let { "&created_at=lt.${enc(it)}" } ?: ""
         val response = request(
             "GET",
-            "rest/v1/messages?select=id,body,sender_id,created_at,message_type,reply_to,edited_at,deleted_at,client_message_id,topic_id,thread_root_id,message_attachments(id,storage_path,file_name,mime_type,size_bytes),message_receipts(user_id,delivered_at,read_at),message_reactions(user_id,reaction),pinned_messages(id)&chat_id=eq.${enc(chatId)}$cursorFilter&order=created_at.desc&limit=$pageSize",
+            "rest/v1/messages?select=id,body,sender_id,created_at,message_type,reply_to,edited_at,deleted_at,client_message_id,topic_id,thread_root_id,message_attachments(id,storage_path,file_name,mime_type,size_bytes),message_receipts(user_id,delivered_at,read_at),message_reactions(user_id,reaction),pinned_messages(id),message_locations(latitude,longitude,accuracy_m,label)&chat_id=eq.${enc(chatId)}$cursorFilter&order=created_at.desc&limit=$pageSize",
             session = session
         )
         if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
@@ -1479,26 +1918,30 @@ class SupabaseGateway(
         GatewayResult(value = withReplyPreview)
     }
 
-    suspend fun markChatRead(session: SupabaseSession, chatId: String) = withContext(Dispatchers.IO) {
-        request("POST", "rest/v1/rpc/mark_chat_read", session = session, body = JSONObject().put("p_chat_id", chatId))
+    suspend fun markChatRead(session: SupabaseSession, chatId: String): GatewayResult<Unit> = withContext(Dispatchers.IO) {
+        val receipt = request("POST", "rest/v1/rpc/mark_chat_read", session = session, body = JSONObject().put("p_chat_id", chatId))
+        if (receipt.first !in 200..299) return@withContext GatewayResult(error = errorMessage(receipt.second))
         val readAt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)
             .apply { timeZone = TimeZone.getTimeZone("UTC") }
             .format(Date())
-        request(
+        val member = request(
             "PATCH",
             "rest/v1/chat_members?chat_id=eq.${enc(chatId)}&user_id=eq.${enc(session.userId)}",
             session = session,
             body = JSONObject().put("last_read_at", readAt),
             prefer = "return=minimal"
         )
+        if (member.first !in 200..299) GatewayResult(error = errorMessage(member.second)) else GatewayResult(value = Unit)
     }
 
-    suspend fun markChatDelivered(session: SupabaseSession, chatId: String) = withContext(Dispatchers.IO) {
-        request("POST", "rest/v1/rpc/mark_chat_delivered", session = session, body = JSONObject().put("p_chat_id", chatId))
+    suspend fun markChatDelivered(session: SupabaseSession, chatId: String): GatewayResult<Unit> = withContext(Dispatchers.IO) {
+        val response = request("POST", "rest/v1/rpc/mark_chat_delivered", session = session, body = JSONObject().put("p_chat_id", chatId))
+        if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second)) else GatewayResult(value = Unit)
     }
 
-    suspend fun markAllChatsDelivered(session: SupabaseSession) = withContext(Dispatchers.IO) {
-        request("POST", "rest/v1/rpc/mark_all_chats_delivered", session = session)
+    suspend fun markAllChatsDelivered(session: SupabaseSession): GatewayResult<Unit> = withContext(Dispatchers.IO) {
+        val response = request("POST", "rest/v1/rpc/mark_all_chats_delivered", session = session)
+        if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second)) else GatewayResult(value = Unit)
     }
 
     suspend fun registerPushToken(session: SupabaseSession, token: String): GatewayResult<Unit> = withContext(Dispatchers.IO) {
@@ -1514,6 +1957,24 @@ class SupabaseGateway(
         request("DELETE", "rest/v1/push_tokens?token=eq.${enc(token)}&user_id=eq.${enc(session.userId)}", session = session)
     }
 
+    private suspend fun isE2EChatActive(session: SupabaseSession, chatId: String): GatewayResult<Boolean> {
+        val response = request(
+            "GET", "rest/v1/pulse_e2e_conversations?select=state&chat_id=eq.${enc(chatId)}&limit=1",
+            session = session
+        )
+        if (response.first in 200..299) {
+            val row = runCatching { JSONArray(response.second).optJSONObject(0) }.getOrNull()
+            return GatewayResult(value = row?.optString("state") == "active")
+        }
+        // A missing relation means the additive migration has not been applied;
+        // no server-side E2E conversation can exist in that database yet.
+        val detail = response.second.lowercase()
+        if (response.first == 404 && ("pulse_e2e_conversations" in detail || "schema cache" in detail)) {
+            return GatewayResult(value = false)
+        }
+        return GatewayResult(error = "Не удалось безопасно проверить режим E2E чата: ${errorMessage(response.second)}")
+    }
+
     suspend fun sendMessage(
         session: SupabaseSession,
         chatId: String,
@@ -1523,6 +1984,9 @@ class SupabaseGateway(
         topicId: String? = null,
         threadRootId: String? = null
     ): GatewayResult<MessageUi> = withContext(Dispatchers.IO) {
+        val e2eState = isE2EChatActive(session, chatId)
+        if (e2eState.error != null) return@withContext GatewayResult(error = e2eState.error)
+        if (e2eState.value == true) return@withContext GatewayResult(error = "В этом чате включено E2E. Отправка обычного текста заблокирована до подключения криптографического клиента.")
         val stableClientId = clientMessageId ?: java.util.UUID.randomUUID().toString()
         val body = JSONObject()
             .put("chat_id", chatId)
@@ -1602,6 +2066,21 @@ class SupabaseGateway(
         if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second)) else GatewayResult(value = Unit)
     }
 
+    /** Sets a reaction to an explicit state; safe to retry after an ambiguous network timeout. */
+    suspend fun setReactionState(session: SupabaseSession, messageServerId: String, emoji: String, reacted: Boolean): GatewayResult<Unit> = withContext(Dispatchers.IO) {
+        if (emoji.length !in 1..16) return@withContext GatewayResult(error = "Некорректная реакция.")
+        val filter = "message_id=eq.${enc(messageServerId)}&user_id=eq.${enc(session.userId)}&reaction=eq.${enc(emoji)}"
+        val response = if (reacted) {
+            request(
+                "POST", "rest/v1/message_reactions?on_conflict=message_id,user_id,reaction",
+                session = session,
+                body = JSONObject().put("message_id", messageServerId).put("user_id", session.userId).put("reaction", emoji),
+                prefer = "resolution=ignore-duplicates,return=minimal"
+            )
+        } else request("DELETE", "rest/v1/message_reactions?$filter", session = session)
+        if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second)) else GatewayResult(value = Unit)
+    }
+
     suspend fun setPinned(session: SupabaseSession, chatId: String, messageServerId: String, pinned: Boolean): GatewayResult<Unit> = withContext(Dispatchers.IO) {
         val chatResponse = request("GET", "rest/v1/chats?id=eq.${enc(chatId)}&select=type", session = session)
         if (chatResponse.first !in 200..299) return@withContext GatewayResult(error = errorMessage(chatResponse.second))
@@ -1617,9 +2096,9 @@ class SupabaseGateway(
             val filter = "chat_id=eq.${enc(chatId)}&message_id=eq.${enc(messageServerId)}"
             val response = if (pinned) {
                 request(
-                    "POST", "rest/v1/pinned_messages", session = session,
+                    "POST", "rest/v1/pinned_messages?on_conflict=message_id", session = session,
                     body = JSONObject().put("chat_id", chatId).put("message_id", messageServerId).put("pinned_by", session.userId),
-                    prefer = "return=minimal"
+                    prefer = "resolution=ignore-duplicates,return=minimal"
                 )
             } else request("DELETE", "rest/v1/pinned_messages?$filter", session = session)
             if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second)) else GatewayResult(value = Unit)
@@ -1640,6 +2119,9 @@ class SupabaseGateway(
         resumableUploadUrl: String? = null,
         onUploadProgress: (suspend (String?, Long) -> Unit)? = null
     ): GatewayResult<MessageUi> = withContext(Dispatchers.IO) {
+        val e2eState = isE2EChatActive(session, chatId)
+        if (e2eState.error != null) return@withContext GatewayResult(error = e2eState.error)
+        if (e2eState.value == true) return@withContext GatewayResult(error = "Загрузка открытого файла заблокирована: в чате включено E2E, но клиентское шифрование медиа ещё не подключено.")
         if (bytes.isEmpty()) return@withContext GatewayResult(error = "Файл пустой.")
         if (bytes.size > 30 * 1024 * 1024) return@withContext GatewayResult(error = "Максимальный размер файла — 30 МБ.")
         if (messageType !in setOf("image", "video", "audio", "file", "voice")) {
@@ -1746,6 +2228,9 @@ class SupabaseGateway(
         initialUploadStates: Map<String, PendingAlbumUploadState> = emptyMap(),
         onUploadProgress: (suspend (String, String?, Long) -> Unit)? = null
     ): GatewayResult<MessageUi> = withContext(Dispatchers.IO) {
+        val e2eState = isE2EChatActive(session, chatId)
+        if (e2eState.error != null) return@withContext GatewayResult(error = e2eState.error)
+        if (e2eState.value == true) return@withContext GatewayResult(error = "Загрузка альбома заблокирована: клиентское E2E-шифрование медиа ещё не подключено.")
         if (zipBytes.isEmpty() || zipBytes.size > 30 * 1024 * 1024) return@withContext GatewayResult(error = "Альбом должен занимать не более 30 МБ.")
         val safeClientId = clientMessageId.replace(Regex("[^A-Za-z0-9-]"), "")
         if (safeClientId.length < 20) return@withContext GatewayResult(error = "Некорректный идентификатор альбома.")
@@ -2667,6 +3152,64 @@ class SupabaseGateway(
         GatewayResult(value = true)
     }
 
+    /** Sends aggregate WebRTC quality metrics only; no media payload, address, SDP or codec data. */
+    suspend fun recordCallQualitySample(
+        session: SupabaseSession,
+        callId: String,
+        sample: WebRtcQualitySnapshot
+    ): GatewayResult<Unit> = withContext(Dispatchers.IO) {
+        if (sample.transport !in setOf("p2p", "turn") || sample.connectionState !in setOf("new", "connecting", "connected", "disconnected", "failed", "closed")) {
+            return@withContext GatewayResult(error = "Некорректные данные качества звонка.")
+        }
+        val body = JSONObject()
+            .put("call_id", callId)
+            .put("user_id", session.userId)
+            .put("transport", sample.transport)
+            .put("connection_state", sample.connectionState)
+            .put("rtt_ms", sample.rttMs ?: JSONObject.NULL)
+            .put("jitter_ms", sample.jitterMs ?: JSONObject.NULL)
+            .put("packet_loss_pct", sample.packetLossPercent ?: JSONObject.NULL)
+            .put("bitrate_kbps", sample.bitrateKbps ?: JSONObject.NULL)
+            .put("video_fps", sample.videoFps ?: JSONObject.NULL)
+            .put("network_type", "unknown")
+        val response = request("POST", "rest/v1/call_quality_samples", session = session, body = body, prefer = "return=minimal")
+        if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second)) else GatewayResult(value = Unit)
+    }
+
+    /** Persists aggregate LiveKit SFU quality metrics for an authenticated room participant. */
+    suspend fun recordGroupCallQualitySample(
+        session: SupabaseSession,
+        roomId: String,
+        rttMs: Int?,
+        jitterMs: Int?,
+        packetLossPercent: Double?,
+        connectionState: String,
+        bitrateKbps: Int? = null,
+        videoFps: Double? = null
+    ): GatewayResult<Unit> = withContext(Dispatchers.IO) {
+        if (!roomId.matches(Regex("[0-9a-fA-F-]{36}")) ||
+            connectionState !in setOf("new", "connecting", "connected", "disconnected", "failed", "closed") ||
+            rttMs?.let { it !in 0..60_000 } == true ||
+            jitterMs?.let { it !in 0..10_000 } == true ||
+            packetLossPercent?.let { !it.isFinite() || it !in 0.0..100.0 } == true ||
+            bitrateKbps?.let { it !in 0..100_000 } == true ||
+            videoFps?.let { !it.isFinite() || it !in 0.0..240.0 } == true) {
+            return@withContext GatewayResult(error = "Некорректные данные качества группового звонка.")
+        }
+        val body = JSONObject()
+            .put("room_id", roomId)
+            .put("user_id", session.userId)
+            .put("transport", "livekit")
+            .put("connection_state", connectionState)
+            .put("rtt_ms", rttMs ?: JSONObject.NULL)
+            .put("jitter_ms", jitterMs ?: JSONObject.NULL)
+            .put("packet_loss_pct", packetLossPercent ?: JSONObject.NULL)
+            .put("bitrate_kbps", bitrateKbps ?: JSONObject.NULL)
+            .put("video_fps", videoFps ?: JSONObject.NULL)
+        val response = request("POST", "rest/v1/group_call_quality_samples", session = session, body = body, prefer = "return=minimal")
+        if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second)) else GatewayResult(value = Unit)
+    }
+
     suspend fun fetchTurnCredentials(session: SupabaseSession): GatewayResult<TurnCredentials> = withContext(Dispatchers.IO) {
         val response = request("POST", "functions/v1/turn-credentials", session = session, body = JSONObject())
         if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
@@ -3024,7 +3567,8 @@ class SupabaseGateway(
         path: String,
         session: SupabaseSession? = null,
         body: JSONObject? = null,
-        prefer: String? = null
+        prefer: String? = null,
+        accessTokenOverride: String? = null
     ): Pair<Int, String> {
         if (!isConfigured) return 0 to "Supabase не настроен. Заполните SUPABASE_URL и SUPABASE_PUBLISHABLE_KEY в secrets.properties."
         val url = projectUrl.trimEnd('/') + "/" + path.trimStart('/')
@@ -3032,12 +3576,14 @@ class SupabaseGateway(
             .url(url)
             .header("apikey", publishableKey)
             .header("Accept", "application/json")
-        if (session != null) builder.header("Authorization", "Bearer ${session.accessToken}")
+        val bearer = accessTokenOverride ?: session?.accessToken
+        if (!bearer.isNullOrBlank()) builder.header("Authorization", "Bearer $bearer")
         if (prefer != null) builder.header("Prefer", prefer)
         val requestBody = body?.toString()?.toRequestBody(jsonMediaType)
         when (method.uppercase(Locale.ROOT)) {
             "POST" -> builder.post(requestBody ?: "{}".toRequestBody(jsonMediaType))
             "PATCH" -> builder.patch(requestBody ?: "{}".toRequestBody(jsonMediaType))
+            "PUT" -> builder.put(requestBody ?: "{}".toRequestBody(jsonMediaType))
             "DELETE" -> builder.delete(requestBody)
             else -> builder.get()
         }
@@ -3055,9 +3601,42 @@ class SupabaseGateway(
         val user = json.getJSONObject("user")
         val access = json.getString("access_token")
         val refresh = json.getString("refresh_token")
-        val expiresAt = json.optLong("expires_at", System.currentTimeMillis() / 1000L + json.optLong("expires_in", 3600L))
-        SupabaseSession(access, refresh, user.getString("id"), user.optString("email"), expiresAt)
+        val claims = jwtClaims(access)
+        val expiresAt = json.optLong("expires_at", claims?.optLong("exp") ?: (System.currentTimeMillis() / 1000L + json.optLong("expires_in", 3600L)))
+        SupabaseSession(
+            accessToken = access,
+            refreshToken = refresh,
+            userId = user.getString("id"),
+            email = user.optString("email"),
+            expiresAtEpochSeconds = expiresAt,
+            sessionId = claims?.optString("session_id")?.takeIf { !it.isNullOrBlank() && it != "null" },
+            phone = user.optString("phone").takeIf { it.isNotBlank() && it != "null" }
+        )
     }.getOrNull()
+
+    private fun parseUserAndTokens(rawUser: String, access: String, refresh: String): SupabaseSession? = runCatching {
+        val user = JSONObject(rawUser)
+        val claims = jwtClaims(access)
+        SupabaseSession(
+            accessToken = access,
+            refreshToken = refresh,
+            userId = user.getString("id"),
+            email = user.optString("email"),
+            expiresAtEpochSeconds = claims?.optLong("exp") ?: (System.currentTimeMillis() / 1000L + 3600L),
+            sessionId = claims?.optString("session_id")?.takeIf { !it.isNullOrBlank() && it != "null" },
+            phone = user.optString("phone").takeIf { it.isNotBlank() && it != "null" }
+        )
+    }.getOrNull()
+
+    private fun jwtClaims(token: String): JSONObject? = runCatching {
+        val payload = token.split('.').getOrNull(1) ?: return null
+        val decoded = Base64.decode(payload, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+        JSONObject(String(decoded, Charsets.UTF_8))
+    }.getOrNull()
+
+    private fun isValidEmail(email: String): Boolean {
+        return AuthInputPolicy.isValidEmail(email)
+    }
 
     private fun errorMessage(raw: String): String = runCatching {
         val json = JSONObject(raw)
@@ -3129,6 +3708,7 @@ private fun JSONObject.toCloudMessage(currentUserId: String, fallbackId: Long): 
     }
     val attachment = attachments.firstOrNull()
     val type = optString("message_type").ifBlank { "text" }
+    val locationRow = optJSONArray("message_locations")?.optJSONObject(0)
     val isDeleted = !isNull("deleted_at") && optString("deleted_at").isNotBlank()
     val displayText = if (isDeleted) "Сообщение удалено" else body?.takeIf { it.isNotBlank() } ?: when (type) {
         "image" -> "Фотография"
@@ -3137,6 +3717,8 @@ private fun JSONObject.toCloudMessage(currentUserId: String, fallbackId: Long): 
         "audio" -> "Аудио"
         "file" -> "Файл"
         "album" -> "Альбом"
+        "location" -> locationRow?.optString("label")?.takeIf { it.isNotBlank() && it != "null" } ?: "Местоположение"
+        "sticker" -> body?.takeIf { it.isNotBlank() } ?: "Стикер"
         else -> ""
     }
     val receipts = optJSONArray("message_receipts")
@@ -3182,6 +3764,10 @@ private fun JSONObject.toCloudMessage(currentUserId: String, fallbackId: Long): 
         deleted = isDeleted,
         pinned = pinned,
         reactions = reactions,
-        createdAt = created
+        createdAt = created,
+        locationLatitude = locationRow?.takeUnless { it.isNull("latitude") }?.optDouble("latitude"),
+        locationLongitude = locationRow?.takeUnless { it.isNull("longitude") }?.optDouble("longitude"),
+        locationAccuracyMeters = locationRow?.takeUnless { it.isNull("accuracy_m") }?.optDouble("accuracy_m"),
+        locationLabel = locationRow?.optString("label")?.takeUnless { it == "null" }
     )
 }

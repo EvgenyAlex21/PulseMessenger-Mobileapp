@@ -1,4 +1,4 @@
-# Account lifecycle acceptance — Pulse Messenger 1.0.0
+# Account lifecycle acceptance — Pulse Messenger 4.30.0
 
 Run this checklist only against a disposable Supabase staging project. Create at least two test users (A and B), one group chat, one personal chat, one channel, one social post, one story and representative attachments. Do not test irreversible deletion against a production account.
 
