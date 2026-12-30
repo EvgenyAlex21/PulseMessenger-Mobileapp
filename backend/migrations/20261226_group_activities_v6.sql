@@ -1,4 +1,4 @@
--- Pulse Messenger 1.0.0: edit a group poll before the first vote.
+-- Pulse Messenger 4.5.0: edit a group poll before the first vote.
 -- Poll options are replaced atomically; editing is blocked after voting or closing.
 create or replace function public.update_group_poll(
     p_poll_id uuid,

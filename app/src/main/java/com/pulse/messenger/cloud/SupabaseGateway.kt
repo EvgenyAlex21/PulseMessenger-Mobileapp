@@ -775,6 +775,29 @@ class SupabaseGateway(
         GatewayResult(value = messageRow.toCloudMessage(session.userId, messageSequence.getAndIncrement()).copy(attachment = attachment))
     }
 
+    /** Copies an attachment the current user can access into another chat, preserving the original file type. */
+    suspend fun forwardAttachment(
+        session: SupabaseSession,
+        sourceStoragePath: String,
+        targetChatId: String,
+        fileName: String,
+        mimeType: String,
+        messageType: String
+    ): GatewayResult<MessageUi> = withContext(Dispatchers.IO) {
+        val signed = createSignedAttachmentUrl(session, sourceStoragePath)
+        val url = signed.value ?: return@withContext GatewayResult(error = signed.error ?: "Не удалось получить доступ к исходному файлу.")
+        val download = try {
+            client.newCall(Request.Builder().url(url).get().build()).execute().use { response ->
+                if (!response.isSuccessful) return@use null
+                response.body?.bytes()
+            }
+        } catch (_: Exception) { null }
+        if (download == null || download.isEmpty()) {
+            return@withContext GatewayResult(error = "Не удалось скачать исходное вложение для пересылки.")
+        }
+        sendAttachment(session, targetChatId, fileName, mimeType, download, messageType)
+    }
+
     /** Creates a short-lived URL for a private object. Default expiry is 30 minutes. */
     suspend fun createSignedAttachmentUrl(session: SupabaseSession, storagePath: String): GatewayResult<String> = withContext(Dispatchers.IO) {
         val encodedPath = storagePath.split('/').joinToString("/") { enc(it) }

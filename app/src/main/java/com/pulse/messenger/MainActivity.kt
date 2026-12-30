@@ -1282,17 +1282,30 @@ private fun MessengerApp(
             title = { Text("Переслать сообщение") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Text("Выберите чат для пересылки текста. Вложения пока не пересылаются.", color = PulseMuted, fontSize = 12.sp)
+                    Text(
+                        if (message.attachment != null) "Вложение будет скопировано в выбранный чат. Исходный файл останется на месте."
+                        else "Выберите чат, в который переслать сообщение.",
+                        color = PulseMuted, fontSize = 12.sp
+                    )
                     chats.filter { it.id != selectedChatId && it.id in cloudChatIds }.forEach { target ->
                         TextButton(onClick = {
+                            val attachment = message.attachment
                             forwardMessage = null
                             if (gateway != null && session != null) scope.launch {
-                                val body = if (message.deleted) "Пересланное сообщение" else "Переслано: ${message.text}"
-                                val result = gateway.sendMessage(session, target.id, body)
+                                val result = if (attachment != null && !message.deleted) {
+                                    gateway.forwardAttachment(
+                                        session, attachment.storagePath, target.id,
+                                        attachment.fileName, attachment.mimeType, message.messageType
+                                    )
+                                } else {
+                                    val body = if (message.deleted) "Пересланное сообщение" else "Переслано: ${message.text}"
+                                    gateway.sendMessage(session, target.id, body)
+                                }
                                 if (result.error != null) Toast.makeText(context, "Не удалось переслать: ${result.error}", Toast.LENGTH_LONG).show()
                                 else {
                                     val updatedChats = gateway.loadChats(session).value
                                     if (updatedChats != null) chats = updatedChats
+                                    Toast.makeText(context, "Сообщение переслано в «${target.title}»", Toast.LENGTH_SHORT).show()
                                 }
                             }
                         }) { Text(target.title) }
