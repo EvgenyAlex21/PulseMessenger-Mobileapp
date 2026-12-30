@@ -553,6 +553,17 @@ class SupabaseGateway(
         if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second)) else GatewayResult(value = Unit)
     }
 
+    suspend fun moderateDeleteGroupMessage(
+        session: SupabaseSession, chatId: String, messageServerId: String
+    ): GatewayResult<Unit> = withContext(Dispatchers.IO) {
+        val response = request(
+            "POST", "rest/v1/rpc/moderate_delete_group_message", session = session,
+            body = JSONObject().put("p_chat_id", chatId).put("p_message_id", messageServerId)
+        )
+        if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second))
+        else GatewayResult(value = Unit)
+    }
+
     suspend fun deleteMessage(session: SupabaseSession, messageServerId: String): GatewayResult<Unit> = withContext(Dispatchers.IO) {
         val deletedAt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)
             .apply { timeZone = TimeZone.getTimeZone("UTC") }.format(Date())
@@ -583,15 +594,27 @@ class SupabaseGateway(
     }
 
     suspend fun setPinned(session: SupabaseSession, chatId: String, messageServerId: String, pinned: Boolean): GatewayResult<Unit> = withContext(Dispatchers.IO) {
-        val filter = "chat_id=eq.${enc(chatId)}&message_id=eq.${enc(messageServerId)}"
-        val response = if (pinned) {
-            request(
-                "POST", "rest/v1/pinned_messages", session = session,
-                body = JSONObject().put("chat_id", chatId).put("message_id", messageServerId).put("pinned_by", session.userId),
-                prefer = "return=minimal"
+        val chatResponse = request("GET", "rest/v1/chats?id=eq.${enc(chatId)}&select=type", session = session)
+        if (chatResponse.first !in 200..299) return@withContext GatewayResult(error = errorMessage(chatResponse.second))
+        val isGroup = runCatching { JSONArray(chatResponse.second).optJSONObject(0)?.optString("type") == "group" }.getOrDefault(false)
+        if (isGroup) {
+            val response = request(
+                "POST", "rest/v1/rpc/set_group_message_pin", session = session,
+                body = JSONObject().put("p_chat_id", chatId).put("p_message_id", messageServerId).put("p_pinned", pinned)
             )
-        } else request("DELETE", "rest/v1/pinned_messages?$filter", session = session)
-        if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second)) else GatewayResult(value = Unit)
+            if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second))
+            else GatewayResult(value = Unit)
+        } else {
+            val filter = "chat_id=eq.${enc(chatId)}&message_id=eq.${enc(messageServerId)}"
+            val response = if (pinned) {
+                request(
+                    "POST", "rest/v1/pinned_messages", session = session,
+                    body = JSONObject().put("chat_id", chatId).put("message_id", messageServerId).put("pinned_by", session.userId),
+                    prefer = "return=minimal"
+                )
+            } else request("DELETE", "rest/v1/pinned_messages?$filter", session = session)
+            if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second)) else GatewayResult(value = Unit)
+        }
     }
 
     /** Uploads a file to the private Storage bucket, then creates the message and attachment row. */

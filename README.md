@@ -344,9 +344,16 @@ Apply `backend/migrations/20261226_channel_moderation.sql` after `20261226_priva
 В настройках группы владелец может управлять отправкой сообщений обычными участниками, а также разрешать или запрещать администраторам менять название и закреплять сообщения. Для включения серверных ограничений примените `backend/migrations/20261226_group_permissions.sql` после миграции управления группами.
 
 
-### Pulse Messenger 1.0.0 — group moderation
+### Pulse Messenger 3.7.0 — group moderation
 - Owners and admins can temporarily restrict a regular member from sending messages for one hour.
 - The owner or an admin can remove an active restriction; admins can moderate regular members only.
 - Owners and admins can inspect the latest moderation actions in the group management screen.
 - Apply `backend/migrations/20261226_group_moderation.sql` after the group management and group permissions migrations.
 - Restrictions are enforced server-side through `group_member_can_send`; changing the Android UI cannot bypass them.
+
+
+### Pulse Messenger 1.0.0 — message moderation
+- Group owners and admins can remove another member's message for everyone from the message actions menu.
+- Group pinning is checked server-side: owner always has access, admin pinning follows the group setting, and members can pin their own messages.
+- The moderation journal now records membership changes, role changes, group renames, moderator deletions, and moderator pin/unpin actions.
+- Apply `backend/migrations/20261226_group_message_moderation.sql` after the previous group-management and moderation migrations.

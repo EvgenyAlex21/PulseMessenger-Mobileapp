@@ -1,4 +1,4 @@
--- Pulse Messenger 1.0.0: temporary member restrictions and moderation audit.
+-- Pulse Messenger 3.7.0: temporary member restrictions and moderation audit.
 -- Apply after 20261226_group_management.sql and 20261226_group_permissions.sql.
 
 create table if not exists public.group_member_restrictions (

@@ -1012,6 +1012,18 @@ private fun MessengerApp(
                             }
                         }
                     },
+                    onModerateDeleteMessage = { message ->
+                        if (gateway != null && session != null && !message.serverId.isNullOrBlank()) {
+                            scope.launch {
+                                val result = gateway.moderateDeleteGroupMessage(session, selectedChat.id, message.serverId!!)
+                                if (result.error == null) {
+                                    gateway.loadMessages(session, selectedChat.id).value?.let { updated ->
+                                        chats = chats.map { if (it.id == selectedChat.id) it.copy(messages = updated) else it }
+                                    }
+                                } else Toast.makeText(context, "Удаление отклонено: ${result.error}", Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    },
                     onReactMessage = { message, emoji ->
                         if (gateway != null && session != null && !message.serverId.isNullOrBlank()) {
                             scope.launch {
@@ -2085,6 +2097,7 @@ private fun ChatScreen(
     onTypingChange: (Boolean) -> Unit = {},
     onEditMessage: (MessageUi, String) -> Unit = { _, _ -> },
     onDeleteMessage: (MessageUi) -> Unit = {},
+    onModerateDeleteMessage: (MessageUi) -> Unit = {},
     onReactMessage: (MessageUi, String) -> Unit = { _, _ -> },
     onPinMessage: (MessageUi, Boolean) -> Unit = { _, _ -> },
     onForwardMessage: (MessageUi) -> Unit = {},
@@ -2265,6 +2278,11 @@ private fun ChatScreen(
                         if (target.isMine && target.serverId != null && target.messageType == "text") {
                             TextButton(onClick = { editDraft = target.text; editTarget = target; actionTarget = null }) { Text("Изменить") }
                             TextButton(onClick = { onDeleteMessage(target); actionTarget = null }) { Text("Удалить") }
+                        }
+                        if (chat.kind == ChatKind.GROUP && !target.isMine && target.serverId != null) {
+                            TextButton(onClick = { onModerateDeleteMessage(target); actionTarget = null }) {
+                                Text("Удалить у всех (модератор)", color = Color(0xFFB3261E))
+                            }
                         }
                     }
                 }
