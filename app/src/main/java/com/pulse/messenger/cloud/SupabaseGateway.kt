@@ -4,6 +4,7 @@ import com.pulse.messenger.data.AttachmentUi
 import com.pulse.messenger.data.ChatKind
 import com.pulse.messenger.data.ChatUi
 import com.pulse.messenger.data.MessageUi
+import com.pulse.messenger.data.DeliveryStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -103,7 +104,7 @@ class SupabaseGateway(
     }
 
     suspend fun loadChats(session: SupabaseSession): GatewayResult<List<ChatUi>> = withContext(Dispatchers.IO) {
-        val path = "rest/v1/chats?select=id,type,title,created_at,chat_members(user_id,role),messages(id,body,sender_id,created_at,message_type)" +
+        val path = "rest/v1/chats?select=id,type,title,created_at,chat_members(user_id,role),messages(id,body,sender_id,created_at,message_type,message_receipts(user_id,delivered_at,read_at))" +
             "&order=created_at.desc&messages.order=created_at.desc&messages.limit=1"
         val chatsResponse = request("GET", path, session = session)
         if (chatsResponse.first !in 200..299) {
@@ -149,6 +150,7 @@ class SupabaseGateway(
                 else -> "Нет сообщений"
             }
             val latestTime = latest?.optString("created_at")?.let(::formatCloudTime) ?: formatCloudTime(row.optString("created_at"))
+            val latestMessage = latest?.toCloudMessage(session.userId, messageSequence.getAndIncrement())
             result += ChatUi(
                 id = row.optString("id"),
                 title = title,
@@ -157,7 +159,7 @@ class SupabaseGateway(
                 lastMessage = latestText,
                 time = latestTime,
                 kind = kind,
-                messages = emptyList()
+                messages = latestMessage?.let(::listOf) ?: emptyList()
             )
         }
         GatewayResult(value = result)
@@ -166,7 +168,7 @@ class SupabaseGateway(
     suspend fun loadMessages(session: SupabaseSession, chatId: String): GatewayResult<List<MessageUi>> = withContext(Dispatchers.IO) {
         val response = request(
             "GET",
-            "rest/v1/messages?select=id,body,sender_id,created_at,message_type,message_attachments(id,storage_path,file_name,mime_type,size_bytes)&chat_id=eq.${enc(chatId)}&order=created_at.asc&limit=500",
+            "rest/v1/messages?select=id,body,sender_id,created_at,message_type,message_attachments(id,storage_path,file_name,mime_type,size_bytes),message_receipts(user_id,delivered_at,read_at)&chat_id=eq.${enc(chatId)}&order=created_at.asc&limit=500",
             session = session
         )
         if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
@@ -180,17 +182,38 @@ class SupabaseGateway(
     }
 
     suspend fun markChatRead(session: SupabaseSession, chatId: String) = withContext(Dispatchers.IO) {
+        request("POST", "rest/v1/rpc/mark_chat_read", session = session, body = JSONObject().put("p_chat_id", chatId))
         val readAt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)
             .apply { timeZone = TimeZone.getTimeZone("UTC") }
             .format(Date())
-        val body = JSONObject().put("last_read_at", readAt)
         request(
             "PATCH",
             "rest/v1/chat_members?chat_id=eq.${enc(chatId)}&user_id=eq.${enc(session.userId)}",
             session = session,
-            body = body,
+            body = JSONObject().put("last_read_at", readAt),
             prefer = "return=minimal"
         )
+    }
+
+    suspend fun markChatDelivered(session: SupabaseSession, chatId: String) = withContext(Dispatchers.IO) {
+        request("POST", "rest/v1/rpc/mark_chat_delivered", session = session, body = JSONObject().put("p_chat_id", chatId))
+    }
+
+    suspend fun markAllChatsDelivered(session: SupabaseSession) = withContext(Dispatchers.IO) {
+        request("POST", "rest/v1/rpc/mark_all_chats_delivered", session = session)
+    }
+
+    suspend fun registerPushToken(session: SupabaseSession, token: String): GatewayResult<Unit> = withContext(Dispatchers.IO) {
+        val response = request(
+            "POST", "rest/v1/push_tokens?on_conflict=token", session = session,
+            body = JSONObject().put("token", token).put("user_id", session.userId).put("platform", "android"),
+            prefer = "resolution=merge-duplicates,return=minimal"
+        )
+        if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second)) else GatewayResult(value = Unit)
+    }
+
+    suspend fun removePushToken(session: SupabaseSession, token: String) = withContext(Dispatchers.IO) {
+        request("DELETE", "rest/v1/push_tokens?token=eq.${enc(token)}&user_id=eq.${enc(session.userId)}", session = session)
     }
 
     suspend fun sendMessage(session: SupabaseSession, chatId: String, text: String): GatewayResult<MessageUi> = withContext(Dispatchers.IO) {
@@ -343,7 +366,8 @@ class SupabaseGateway(
         session: SupabaseSession,
         chatId: String,
         onIncoming: (MessageUi) -> Unit,
-        onStatus: (String) -> Unit = {}
+        onStatus: (String) -> Unit = {},
+        onReceiptsChanged: () -> Unit = {}
     ): WebSocket? {
         if (!isConfigured) return null
         val base = runCatching { projectUrl.trimEnd('/').toHttpUrl() }.getOrNull() ?: return null
@@ -359,15 +383,20 @@ class SupabaseGateway(
         val heartbeatRef = AtomicLong(2)
         val listener = object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: okhttp3.Response) {
-                val filter = JSONObject()
+                val messageFilter = JSONObject()
                     .put("event", "INSERT")
                     .put("schema", "public")
                     .put("table", "messages")
                     .put("filter", "chat_id=eq.$chatId")
+                val receiptFilter = JSONObject()
+                    .put("event", "*")
+                    .put("schema", "public")
+                    .put("table", "message_receipts")
+                    .put("filter", "chat_id=eq.$chatId")
                 val config = JSONObject()
                     .put("broadcast", JSONObject().put("ack", false).put("self", false))
                     .put("presence", JSONObject().put("enabled", false).put("key", ""))
-                    .put("postgres_changes", JSONArray().put(filter))
+                    .put("postgres_changes", JSONArray().put(messageFilter).put(receiptFilter))
                     .put("private", false)
                 val payload = JSONObject().put("config", config).put("access_token", session.accessToken)
                 val join = JSONArray().put("1").put("1").put(topic).put("phx_join").put(payload)
@@ -391,6 +420,11 @@ class SupabaseGateway(
                     if (event != "postgres_changes") return
                     val payload = frame.optJSONObject(4) ?: return
                     val data = payload.optJSONObject("data") ?: payload
+                    val table = data.optString("table", payload.optString("table"))
+                    if (table == "message_receipts") {
+                        onReceiptsChanged()
+                        return
+                    }
                     val record = data.optJSONObject("record") ?: payload.optJSONObject("record") ?: return
                     val message = record.toCloudMessage(session.userId, messageSequence.getAndIncrement())
                     if (!message.isMine) onIncoming(message)
@@ -489,13 +523,23 @@ private fun JSONObject.toCloudMessage(currentUserId: String, fallbackId: Long): 
         "file" -> "Файл"
         else -> ""
     }
+    val receipts = optJSONArray("message_receipts")
+    val recipientReceipts = if (receipts == null) emptyList() else (0 until receipts.length()).mapNotNull { index ->
+        receipts.optJSONObject(index)?.takeIf { it.optString("user_id") != senderId }
+    }
+    val deliveryStatus = when {
+        recipientReceipts.isNotEmpty() && recipientReceipts.all { !it.isNull("read_at") } -> DeliveryStatus.READ
+        recipientReceipts.isNotEmpty() && recipientReceipts.all { !it.isNull("delivered_at") } -> DeliveryStatus.DELIVERED
+        else -> DeliveryStatus.SENT
+    }
     return MessageUi(
         id = runCatching { java.util.UUID.fromString(optString("id")).mostSignificantBits }
             .getOrElse { fallbackId },
         text = displayText,
         time = formatCloudTime(created),
         isMine = senderId == currentUserId,
-        read = false,
+        read = deliveryStatus == DeliveryStatus.READ,
+        deliveryStatus = deliveryStatus,
         messageType = type,
         attachment = attachment
     )

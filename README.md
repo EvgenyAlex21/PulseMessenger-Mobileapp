@@ -1,81 +1,75 @@
 # Pulse Messenger — Android 1.0.0
 
-Android-мессенджер на Kotlin + Jetpack Compose. В этой версии сохранён локальный демо-режим и добавлен реальный сетевой слой на Supabase: регистрация/вход, создание личных чатов, поиск пользователей, загрузка истории, отправка сообщений и получение новых сообщений через Realtime.
+Android-мессенджер на Kotlin и Jetpack Compose. Проект содержит локальный демо-режим и многопользовательский backend на Supabase: авторизацию, личные/групповые чаты, сообщения, приватные вложения и realtime-обновления.
 
-## Реализовано
+## Что добавлено в 1.0.0
 
-### Клиент Android
+- Серверные квитанции по каждому сообщению: отправлено, доставлено, прочитано.
+- Отметки доставки и прочтения хранятся в `message_receipts`; статусы синхронизируются через Supabase Realtime.
+- Push-интеграция Firebase Cloud Messaging: регистрация/удаление FCM-токенов устройства.
+- Supabase Edge Function `send-push` для безопасной отправки push через Firebase Cloud Messaging HTTP v1 API.
+- Уведомления открывают нужный чат по `chat_id`.
+- Встроенный просмотр фотографий.
+- Встроенное воспроизведение видео, аудио и голосовых сообщений через Media3.
+- Документы по-прежнему открываются подходящим внешним приложением Android.
+- Обновлены SQL-политики, RPC-функции, публикация Realtime и инструкции.
+
+## Состав проекта
+
+### Android-клиент
 - Нижняя навигация: чаты, контакты, звонки, профиль.
-- Личные чаты, группы и каналы в списке.
-- Экран переписки, исходящие/входящие сообщения, отметки времени.
-- Поиск по списку чатов и фильтры по типу.
 - Демо-режим с локальным сохранением переписки.
-- Экран регистрации и входа по email/паролю через Supabase Auth.
-- Поиск пользователей по имени/username.
-- Создание личного чата с найденным пользователем.
-- Загрузка доступных чатов и истории сообщений из Supabase PostgREST.
-- Отправка сообщений в Supabase и получение новых сообщений через Supabase Realtime WebSocket.
-- Выбор фотографий, видео и любых документов через системный Android picker.
-- Запись голосовых сообщений из поля ввода с запросом разрешения `RECORD_AUDIO`.
-- Загрузка медиа в приватный Supabase Storage bucket `pulse-media` (лимит 30 МБ на файл).
-- Сохранение метаданных вложения в `message_attachments` и связь с сообщением.
-- Создание временной подписанной ссылки на приватный файл и открытие через совместимое приложение Android.
-- Отображение карточек фото, видео, аудио, голосовых сообщений и файлов в истории чата.
-- Access/refresh token хранится в зашифрованном виде с использованием Android Keystore (AES/GCM).
-- Автоматическое обновление сессии по refresh token.
+- Email/password Auth через Supabase.
+- Загрузка доступных чатов и истории через PostgREST.
+- Отправка сообщений и входящие события через Supabase Realtime WebSocket.
+- Личные чаты, группы и каналы через RPC `create_chat`.
+- Прикрепление фотографий, видео, документов и запись голосовых сообщений.
+- Приватный Supabase Storage bucket `pulse-media`, лимит 30 MiB на файл.
+- Подписанные ссылки на приватные вложения сроком на 30 минут.
+- Встроенные фото-/видеопросмотр и аудиоплеер.
+- Зашифрованное хранение access/refresh token через Android Keystore (AES/GCM).
+- Автоматическое обновление сессии.
+- Условная интеграция FCM: включается только после добавления `app/google-services.json`.
 
 ### Backend
-- Профили пользователей и автоматическое создание профиля после регистрации.
-- Чаты, участники, сообщения, вложения и реакции.
-- RLS-политики на основные таблицы.
-- RPC `create_chat` для создания личных чатов/групп/каналов и безопасной выдачи участникам доступа.
-- Приватный Storage bucket `pulse-media` с проверкой членства в чате.
-- Подключение таблицы `messages` к публикации Supabase Realtime.
+- Профили, чаты, участники, сообщения, вложения и реакции.
+- RLS-политики на таблицах и приватном Storage.
+- `create_chat`, `mark_chat_delivered`, `mark_chat_read` RPC.
+- `message_receipts` для статусов сообщений.
+- `push_tokens` с доступом только владельца токена.
+- Supabase Edge Function `send-push`, которая использует Firebase Cloud Messaging HTTP v1 API и service-role ключ только на сервере.
+- Realtime publication для `messages` и `message_receipts`.
 
-## Что ещё не реализовано
+## Быстрый запуск без backend
 
-Это уже подключаемая многопользовательская основа, но пока не полный функциональный аналог Telegram/VK/WhatsApp. В частности, ещё нужны:
-
-- группы/каналы в интерфейсе создания и инструменты администрирования;
-- редактирование/удаление сообщений, ответы, реакции, статусы доставки и прочтения;
-- push-уведомления через Firebase Cloud Messaging и серверные Edge Functions;
-- встроенные предпросмотры изображений и видеоплеер (текущая версия открывает вложения через установленное приложение Android);
-- аудио- и видеозвонки через WebRTC/VoIP;
-- список контактов устройства, блокировки пользователей, жалобы, антиспам и лимиты;
-- end-to-end шифрование и безопасный обмен ключами.
-
-Звонки, истории, часть настроек и демо-контакты пока остаются демонстрационными. Не воспринимайте их как работающие сетевые сервисы.
-
-## Технологии
-
-- Kotlin 2.0.21, JDK 17
-- Android Gradle Plugin 8.7.3, Gradle 8.9
-- Jetpack Compose + Material 3
-- OkHttp 4.12.0, Kotlin Coroutines 1.9.0
-- Supabase Auth, PostgREST, Realtime, Storage
-- minSdk 24, targetSdk 35, compileSdk 35
-
-## Быстрый запуск в демо-режиме
-
-1. Откройте папку проекта `pulse_messenger_android` в Android Studio.
+1. Откройте корневую папку проекта `pulse_messenger_android` в Android Studio.
 2. Дождитесь Gradle Sync и установки Android SDK Platform 35.
 3. Запустите приложение на эмуляторе или телефоне.
-4. На стартовом экране нажмите **Продолжить в демо-режиме**.
-
-Для первой сборки понадобится интернет, чтобы Gradle загрузил плагины и библиотеки.
+4. Выберите **Продолжить в демо-режиме**.
 
 ## Подключение Supabase
 
-Подробные шаги находятся в `backend/SETUP.md`. Кратко:
+Подробные шаги — в `backend/SETUP.md`.
 
 1. Создайте Supabase project.
-2. Выполните SQL-скрипт `backend/supabase_schema.sql` в SQL Editor.
+2. Сделайте резервную копию существующей базы, затем выполните актуальный `backend/supabase_schema.sql` в SQL Editor.
 3. Скопируйте `secrets.properties.example` в `secrets.properties` в корне проекта.
-4. Заполните `SUPABASE_URL` и `SUPABASE_PUBLISHABLE_KEY` значениями из Supabase Dashboard → Connect.
-5. Сделайте Gradle Sync, затем запустите приложение и зарегистрируйте пользователя.
-6. Для проверки переписки зарегистрируйте два аккаунта на двух устройствах/эмуляторах и создайте личный чат через кнопку `+`.
+4. Укажите `SUPABASE_URL` и `SUPABASE_PUBLISHABLE_KEY`.
+5. Выполните Gradle Sync и запустите приложение.
+6. Для проверки создайте два аккаунта и откройте один чат на двух устройствах.
 
-Используйте только publishable key (или legacy anon key). **Никогда не добавляйте `service_role` / secret key в Android-приложение.** Файл `secrets.properties` исключён из Git.
+В Android-клиент помещается только publishable/anon key. Никогда не помещайте `service_role` / secret key в `secrets.properties`, исходники или APK.
+
+## Подключение Firebase Push
+
+Push отключён по умолчанию, пока в проект не добавлены Firebase credentials.
+
+1. Создайте Firebase project и добавьте Android app с package name `com.pulse.messenger`.
+2. Положите скачанный `google-services.json` в `app/google-services.json`.
+3. Создайте Firebase Admin service-account JSON.
+4. Разверните Edge Function и настройте Database Webhook по инструкции `backend/SETUP.md`.
+
+Google Services Gradle plugin применяется условно, только если файл `app/google-services.json` существует. Firebase Admin JSON и Supabase service-role key должны храниться только в Supabase secrets.
 
 ## Сборка APK
 
@@ -91,9 +85,25 @@ Android-мессенджер на Kotlin + Jetpack Compose. В этой верс
 gradlew.bat assembleDebug
 ```
 
-APK будет создан в `app/build/outputs/apk/debug/app-debug.apk`.
+APK ожидается в `app/build/outputs/apk/debug/app-debug.apk`.
 
-В рабочей среде создания архива Gradle не смог скачать дистрибутив из-за отсутствия сетевого доступа (`UnknownHostException: services.gradle.org`), Android SDK также не был доступен. Поэтому данная версия не была собрана и проверена на эмуляторе в этой среде. Сборку необходимо выполнить в Android Studio после загрузки зависимостей.
+**Ограничение проверки:** в среде подготовки архива не удалось загрузить Gradle 8.9 с `services.gradle.org` (`UnknownHostException`), и Android SDK здесь не настроен. Поэтому полный Android build и запуск на устройстве не подтверждены. Отдельно компилируется Kotlin-модуль моделей `MessengerModels.kt`; это не заменяет полную сборку приложения.
+
+## Технологии
+
+- Kotlin 2.0.21, JDK 17
+- Android Gradle Plugin 8.7.3, Gradle 8.9
+- Jetpack Compose + Material 3
+- OkHttp 4.12.0, Kotlin Coroutines 1.9.0
+- Supabase Auth, PostgREST, Realtime, Storage
+- Firebase Cloud Messaging (Firebase BoM 35.3.0) (опциональная конфигурация)
+- Coil 2.7.0
+- AndroidX Media3 1.11.1
+- minSdk 24, targetSdk 35, compileSdk 35
+
+## Что ещё не реализовано
+
+Pulse 1.0.0 — развиваемая основа, а не готовая замена Telegram/VK/WhatsApp. Пока нет WebRTC-аудио/видеозвонков, E2E-шифрования с безопасным обменом ключами, полноценного списка контактов устройства, историй, редактирования/ответов/реакций в UI, полноценной админ-панели групп и антиспам-механизмов. Статусы и push требуют применения новой SQL-схемы и настройки Firebase/Supabase на вашем backend.
 
 ## Структура
 
@@ -102,23 +112,13 @@ pulse_messenger_android/
 ├── app/src/main/java/com/pulse/messenger/
 │   ├── MainActivity.kt
 │   ├── cloud/
-│   │   ├── AuthScreen.kt
-│   │   ├── SupabaseGateway.kt
-│   │   └── SupabaseSession.kt
-│   └── data/
-│       ├── LocalMessengerStore.kt
-│       └── MessengerModels.kt
+│   ├── data/
+│   └── push/PulseMessagingService.kt
 ├── backend/
+│   ├── supabase_schema.sql
 │   ├── SETUP.md
-│   └── supabase_schema.sql
+│   └── supabase/functions/send-push/index.ts
+├── firebase/SETUP.md
 ├── secrets.properties.example
-├── gradle/
-└── README.md
+└── gradle/
 ```
-
-## Безопасность и ограничения
-
-- Android-клиент содержит только публичный publishable/anon key; защита данных обеспечивается RLS и проверкой пользователя по JWT.
-- Токены сессии шифруются ключом Android Keystore; service-role ключ в приложении не используется.
-- В текущей realtime-реализации используется Postgres Changes для таблицы `messages`. Для высокой нагрузки Supabase рекомендует Broadcast с приватными каналами и отдельными RLS-политиками — это целевой вариант для production.
-- Перед публикацией проверьте SQL-политики и лимиты в отдельном Supabase-проекте, включите CAPTCHA/лимиты Auth и настройте SMTP для писем подтверждения.

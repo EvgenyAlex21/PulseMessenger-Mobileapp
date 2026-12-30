@@ -1,64 +1,97 @@
-# Подключение Pulse Messenger к Supabase
+# Backend setup: Supabase + Firebase Push
 
-## 1. Создание проекта
+## 1. Supabase project
 
-1. Создайте проект в Supabase.
-2. Дождитесь завершения развёртывания базы.
-3. Откройте **SQL Editor**.
-4. Выполните полный скрипт `supabase_schema.sql` из этой папки.
+1. Создайте Supabase project.
+2. Перед изменением рабочей базы сделайте резервную копию.
+3. Откройте SQL Editor и выполните актуальный `backend/supabase_schema.sql` целиком. Скрипт идемпотентен для повторного применения основной схемы и добавляет таблицы квитанций и push-токенов.
+4. Убедитесь, что включён Email provider в Authentication → Providers. Для production настройте SMTP, CAPTCHA и лимиты регистрации.
 
-Скрипт создаёт таблицы, индексы, триггеры, RLS-политики, RPC `create_chat`, приватный Storage bucket `pulse-media` (30 MiB на файл) и пытается добавить `public.messages` в publication `supabase_realtime`. Скрипт также обновляет ограничения таблицы `messages`, разрешая сообщения-вложения без текстового тела.
+SQL добавляет `message_receipts` (с `chat_id` для фильтрации Realtime по конкретному чату), `push_tokens`, триггер первичной инициализации квитанций, RPC `mark_chat_delivered`, `mark_chat_read` и `mark_all_chats_delivered`, а также включает таблицы `messages` и `message_receipts` в `supabase_realtime`.
 
-## 2. Проверка Auth
+## 2. Ключи Android-клиента
 
-В Supabase Dashboard откройте **Authentication → Providers → Email** и включите Email provider. Для первого теста можно оставить подтверждение адреса включённым — после регистрации приложение покажет сообщение о необходимости подтвердить email. Для отключения подтверждения (не рекомендуется для production) настройка находится в разделе Email provider.
-
-Для production настройте собственный SMTP, лимиты регистрации и защиту от автоматических регистраций.
-
-## 3. Ключи проекта
-
-В Dashboard откройте **Connect** и скопируйте:
-
-- Project URL;
-- Publishable key (или legacy anon key).
-
-В корне Android-проекта скопируйте `secrets.properties.example` в `secrets.properties` и заполните:
+В Supabase Dashboard откройте Connect и скопируйте Project URL и Publishable key (или legacy anon key). В корне Android-проекта скопируйте `secrets.properties.example` в `secrets.properties`:
 
 ```properties
 SUPABASE_URL=https://YOUR_PROJECT_REF.supabase.co
 SUPABASE_PUBLISHABLE_KEY=sb_publishable_...
 ```
 
-Не вставляйте `service_role` / secret key. Такой ключ даёт обход RLS и не должен попадать в Android APK.
+Не используйте здесь service-role/secret key. Он обходит RLS и не должен попадать в APK.
 
-После изменения файла выполните **Sync Project with Gradle Files**.
+## 3. Проверка чатов и статусов
 
-## 4. Проверка Realtime
+1. Запустите приложение на двух Android-устройствах/эмуляторах и зарегистрируйте два аккаунта.
+2. На первом устройстве создайте личный чат с пользователем второго устройства.
+3. Отправьте сообщение. Пока второй пользователь не открыл Pulse, отображается одинарная отметка «Отправлено».
+4. Когда второе устройство получает список чатов/загружает сообщение, сервер отмечает его доставленным.
+5. Когда пользователь открывает чат, квитанция становится прочитанной. Первый клиент получает обновление `message_receipts` через Realtime.
 
-В Dashboard откройте **Database → Publications** и убедитесь, что таблица `public.messages` включена в `supabase_realtime`. SQL-скрипт пытается сделать это автоматически; проверьте публикацию вручную, если в SQL Editor появилась notice.
+Статусы в группах означают: доставлено/прочитано всеми остальными участниками. UI сейчас показывает суммарное состояние, а не список участников, которые прочитали сообщение.
 
-Текущая версия клиента использует Postgres Changes для входящих `INSERT`-сообщений. Эта схема рассчитана на начальный прототип. Для production-нагрузки следует перейти на Broadcast, настроить приватные topic-каналы и правила авторизации Realtime.
+## 4. Firebase Cloud Messaging
 
-## 5. Проверка в приложении
+Подробности Firebase Android app — в `firebase/SETUP.md`.
 
-1. Запустите приложение на первом устройстве и зарегистрируйте аккаунт A.
-2. Запустите приложение на втором устройстве/эмуляторе и зарегистрируйте аккаунт B.
-3. На устройстве A откройте `Контакты` или нажмите `+`, задайте тип чата, введите часть отображаемого имени или username B и нажмите `Найти`.
-4. Выберите B. Для группы/канала можно выбрать нескольких пользователей и указать название. Чат создаётся через RPC `create_chat`.
-5. Отправьте сообщение. На втором устройстве откройте чат и проверьте обновление истории/Realtime.
+1. В Firebase Console создайте Firebase project.
+2. Добавьте Android app с package name `com.pulse.messenger`.
+3. Скачайте `google-services.json` в `app/google-services.json`.
+4. Создайте Firebase Admin service-account JSON через Project settings → Service accounts.
+5. Не копируйте Firebase Admin JSON в Android-проект и не добавляйте его в Git.
 
-## 6. Важные детали
+После добавления `google-services.json` Gradle автоматически применит Google Services plugin, а `FCM_CONFIGURED` включит регистрацию FCM-токена. При первом запуске авторизованного пользователя Android запросит разрешение на уведомления (Android 13+).
 
-- RLS ограничивает доступ к чатам и сообщениям участниками этих чатов.
-- Членство создаётся через `create_chat`, а не прямой INSERT в `chat_members`.
-- Для медиа используется приватный bucket `pulse-media` с ограничением 30 MiB. Путь объекта начинается с UUID чата: `<chat-uuid>/<generated-file-name>`. Приложение создаёт ссылку на скачивание со сроком действия 30 минут.
-- Не добавляйте таблицы или функции с отключённой RLS в публичный API без отдельной проверки.
-- Для групповых приглашений перед production желательно добавить подтверждение приглашения/вступления, лимиты и аудит действий.
+## 5. Развёртывание Edge Function
 
-## 7. Отправка медиа (версия 1.0.0)
+Установите Supabase CLI и войдите в аккаунт. Команды выполнять из папки `backend`:
 
-- В чате нажмите на скрепку и выберите фотографию, видео или документ.
-- Для голосового сообщения нажмите на микрофон, разрешите запись звука, затем нажмите кнопку остановки. Запись отправится автоматически.
-- Файлы до 30 MiB загружаются в приватный bucket `pulse-media`. Большие файлы отклоняются приложением/Storage.
-- Нажатие на карточку вложения запрашивает подписанную временную ссылку и передаёт её системному приложению Android для открытия. Отображение превью внутри чата и встроенное воспроизведение будут следующим этапом.
-- SQL-скрипт можно повторно запустить в SQL Editor: новые ограничения и параметры bucket обновляются идемпотентно. Перед повторным запуском на рабочей базе сделайте резервную копию.
+```bash
+supabase login
+supabase link --project-ref YOUR_PROJECT_REF
+```
+
+Сгенерируйте отдельный случайный секрет webhook, например:
+
+```bash
+openssl rand -hex 32
+```
+
+Установите secrets функции. `FIREBASE_SERVICE_ACCOUNT` — это полный JSON service account одной строкой. Можно преобразовать локальный JSON командой `jq -c . firebase-admin-service-account.json`:
+
+```bash
+supabase secrets set PULSE_WEBHOOK_SECRET="YOUR_RANDOM_SECRET"
+supabase secrets set FIREBASE_SERVICE_ACCOUNT="$(jq -c . ./firebase-admin-service-account.json)"
+```
+
+Вторая команда предполагает, что `firebase-admin-service-account.json` лежит рядом с текущей папкой `backend`. `SUPABASE_URL` и `SUPABASE_SERVICE_ROLE_KEY` предоставляются Supabase Edge Runtime автоматически. Не вставляйте service-role key в Android app.
+
+Разверните функцию с отключённой стандартной JWT-проверкой: вместо неё функция проверяет собственный заголовок `x-pulse-webhook-secret`.
+
+```bash
+supabase functions deploy send-push --no-verify-jwt
+```
+
+## 6. Database Webhook
+
+В Supabase Dashboard откройте Database → Webhooks и создайте webhook:
+
+- Table: `public.messages`
+- Event: `INSERT`
+- Type: Supabase Edge Function / HTTP POST
+- Function URL: `https://YOUR_PROJECT_REF.supabase.co/functions/v1/send-push`
+- Custom header: `x-pulse-webhook-secret: YOUR_RANDOM_SECRET` (тот же secret, что установлен в Edge Function)
+
+Edge Function получает событие вставки сообщения, определяет участников чата кроме отправителя, получает их FCM-токены и отправляет data-only push через Firebase Cloud Messaging HTTP v1 API. Невалидные/отозванные токены удаляются. Секрет webhook и сервисный JSON хранятся только в Supabase secrets.
+
+## 7. Realtime
+
+В Dashboard → Database → Publications убедитесь, что таблицы `public.messages` и `public.message_receipts` находятся в `supabase_realtime`. SQL пытается добавить их автоматически. Если в SQL Editor появилась notice, добавьте таблицы вручную.
+
+## 8. Ограничения и безопасность
+
+- Приватные файлы хранятся в `pulse-media`, до 30 MiB каждый; ссылки действуют 30 минут.
+- RLS ограничивает чтение сообщений и квитанций участниками чата.
+- Пользователь может управлять только собственными FCM-токенами.
+- Firebase Admin credentials и Supabase service-role key существуют только на сервере.
+- Перед публичным релизом нужны проверка политик в тестовом проекте, аудит SQL, rate limiting, защита от спама, мониторинг Edge Function и политика хранения токенов.

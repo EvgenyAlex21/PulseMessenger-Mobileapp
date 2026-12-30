@@ -8,12 +8,15 @@ data class AttachmentUi(
     val sizeBytes: Long
 )
 
+enum class DeliveryStatus { SENDING, SENT, DELIVERED, READ }
+
 data class MessageUi(
     val id: Long,
     val text: String,
     val time: String,
     val isMine: Boolean,
     val read: Boolean = true,
+    val deliveryStatus: DeliveryStatus = if (read) DeliveryStatus.READ else DeliveryStatus.SENT,
     val messageType: String = "text",
     val attachment: AttachmentUi? = null
 )

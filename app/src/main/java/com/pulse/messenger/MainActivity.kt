@@ -2,6 +2,7 @@ package com.pulse.messenger
 
 import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
@@ -47,6 +48,8 @@ import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.Contacts
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.PlayArrow
@@ -65,6 +68,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.VideoCall
 import androidx.compose.material3.AlertDialog
+import androidx.compose.ui.window.Dialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledIconButton
@@ -94,12 +98,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.pulse.messenger.data.AttachmentUi
+import com.pulse.messenger.data.DeliveryStatus
 import com.pulse.messenger.data.ChatKind
 import com.pulse.messenger.data.ChatUi
 import com.pulse.messenger.data.ContactUi
@@ -117,6 +124,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
+import androidx.core.content.ContextCompat
+import coil.compose.AsyncImage
+import androidx.media3.common.MediaItem
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.PlayerView
+import com.google.firebase.messaging.FirebaseMessaging
+import com.pulse.messenger.push.PulseMessagingService
 
 private val PulsePrimary = Color(0xFF5865E8)
 private val PulseBackground = Color(0xFFF6F7FB)
@@ -126,8 +140,11 @@ private val PulseLine = Color(0xFFE9EAF1)
 private val PulseGreen = Color(0xFF2DBE88)
 
 class MainActivity : ComponentActivity() {
+    private var notificationChatId by mutableStateOf<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        notificationChatId = intent.getStringExtra(EXTRA_OPEN_CHAT_ID)
         val store = LocalMessengerStore(this)
         val sessionStore = SecureSessionStore(this)
         val gateway = SupabaseGateway(BuildConfig.SUPABASE_URL, BuildConfig.SUPABASE_PUBLISHABLE_KEY)
@@ -160,8 +177,22 @@ class MainActivity : ComponentActivity() {
                         store = store,
                         gateway = gateway,
                         session = activeSession,
+                        initialChatId = notificationChatId,
                         onSignOut = {
-                            scope.launch { gateway.signOut(activeSession) }
+                            if (BuildConfig.FCM_CONFIGURED) {
+                                runCatching {
+                                    FirebaseMessaging.getInstance().token
+                                        .addOnSuccessListener { token ->
+                                            scope.launch {
+                                                gateway.removePushToken(activeSession, token)
+                                                gateway.signOut(activeSession)
+                                            }
+                                        }
+                                        .addOnFailureListener { scope.launch { gateway.signOut(activeSession) } }
+                                }.onFailure { scope.launch { gateway.signOut(activeSession) } }
+                            } else {
+                                scope.launch { gateway.signOut(activeSession) }
+                            }
                             sessionStore.clear()
                             session = null
                         }
@@ -178,6 +209,16 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        notificationChatId = intent.getStringExtra(EXTRA_OPEN_CHAT_ID)
+    }
+
+    companion object {
+        const val EXTRA_OPEN_CHAT_ID = "com.pulse.messenger.OPEN_CHAT_ID"
     }
 }
 
@@ -202,11 +243,12 @@ private fun MessengerApp(
     store: LocalMessengerStore,
     gateway: SupabaseGateway? = null,
     session: SupabaseSession? = null,
+    initialChatId: String? = null,
     onSignOut: (() -> Unit)? = null,
     onSignIn: (() -> Unit)? = null
 ) {
     var chats by remember(session?.userId) { mutableStateOf(if (session == null) store.loadChats() else emptyList()) }
-    var selectedChatId by remember { mutableStateOf<String?>(null) }
+    var selectedChatId by remember { mutableStateOf(initialChatId) }
     var currentTab by remember { mutableStateOf(MainTab.CHATS) }
     var showNewChat by remember { mutableStateOf(false) }
     var cloudChatIds by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -218,6 +260,38 @@ private fun MessengerApp(
     var isRecordingVoice by remember { mutableStateOf(false) }
     var voiceRecorder by remember { mutableStateOf<MediaRecorder?>(null) }
     var voiceOutputFile by remember { mutableStateOf<File?>(null) }
+    var mediaViewer by remember { mutableStateOf<MediaViewerContent?>(null) }
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { }
+
+    LaunchedEffect(initialChatId) {
+        if (!initialChatId.isNullOrBlank()) selectedChatId = initialChatId
+    }
+
+    LaunchedEffect(session?.userId, BuildConfig.FCM_CONFIGURED) {
+        val active = session
+        if (active != null && gateway != null && BuildConfig.FCM_CONFIGURED) {
+            if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(
+                    context, Manifest.permission.POST_NOTIFICATIONS
+                ) != PackageManager.PERMISSION_GRANTED
+            ) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+            runCatching {
+                FirebaseMessaging.getInstance().token.addOnSuccessListener { token ->
+                    scope.launch {
+                        val registered = gateway.registerPushToken(active, token)
+                        registered.error?.let { error ->
+                            Toast.makeText(context, "Не удалось зарегистрировать push-токен: $error", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }
+            }.onFailure {
+                Toast.makeText(context, "Firebase не инициализирован. Проверьте google-services.json.", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
 
     fun uploadSelectedUri(uri: Uri, chatId: String) {
         if (gateway == null || session == null || chatId !in cloudChatIds) {
@@ -377,6 +451,7 @@ private fun MessengerApp(
 
     LaunchedEffect(session?.userId) {
         if (gateway != null && session != null) {
+            gateway.markAllChatsDelivered(session)
             val result = gateway.loadChats(session)
             result.value?.let { remoteChats ->
                 chats = remoteChats
@@ -420,18 +495,26 @@ private fun MessengerApp(
                         if (chat.id == chatId && chat.messages.none { it.id == message.id }) {
                             chat.copy(
                                 messages = chat.messages + message,
-                                lastMessage = message.text,
+                                lastMessage = message.text.ifBlank { "Новое вложение" },
                                 time = message.time
                             )
                         } else chat
                     }
-                    if (message.messageType != "text") {
-                        scope.launch {
-                            delay(650) // The attachment metadata row is inserted immediately after the message row.
-                            val refreshedMessages = gateway.loadMessages(session, chatId).value
-                            if (refreshedMessages != null) {
-                                chats = chats.map { chat -> if (chat.id == chatId) chat.copy(messages = refreshedMessages) else chat }
-                            }
+                    scope.launch {
+                        gateway.markChatRead(session, chatId)
+                        if (message.messageType != "text") delay(650)
+                        val refreshedMessages = gateway.loadMessages(session, chatId).value
+                        if (refreshedMessages != null) {
+                            chats = chats.map { chat -> if (chat.id == chatId) chat.copy(messages = refreshedMessages) else chat }
+                        }
+                    }
+                }
+            }, onReceiptsChanged = {
+                mainHandler.post {
+                    scope.launch {
+                        val refreshedMessages = gateway.loadMessages(session, chatId).value
+                        if (refreshedMessages != null) {
+                            chats = chats.map { chat -> if (chat.id == chatId) chat.copy(messages = refreshedMessages) else chat }
                         }
                     }
                 }
@@ -537,7 +620,8 @@ private fun MessengerApp(
                             text = text,
                             time = now,
                             isMine = true,
-                            read = false
+                            read = false,
+                            deliveryStatus = DeliveryStatus.SENDING
                         )
                         chats = chats.map { chat ->
                             if (chat.id == selectedChat.id) {
@@ -584,12 +668,16 @@ private fun MessengerApp(
                             val link = gateway.createSignedAttachmentUrl(session, attachment.storagePath)
                             val url = link.value
                             if (url != null) {
-                                val intent = Intent(Intent.ACTION_VIEW).apply {
-                                    setDataAndType(Uri.parse(url), attachment.mimeType)
-                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                if (attachment.mimeType.startsWith("image/") || attachment.mimeType.startsWith("video/") || attachment.mimeType.startsWith("audio/")) {
+                                    mediaViewer = MediaViewerContent(url, attachment.fileName, attachment.mimeType)
+                                } else {
+                                    val intent = Intent(Intent.ACTION_VIEW).apply {
+                                        setDataAndType(Uri.parse(url), attachment.mimeType)
+                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    }
+                                    runCatching { context.startActivity(Intent.createChooser(intent, "Открыть вложение")) }
+                                        .onFailure { Toast.makeText(context, "Нет приложения для открытия этого файла", Toast.LENGTH_LONG).show() }
                                 }
-                                runCatching { context.startActivity(Intent.createChooser(intent, "Открыть вложение")) }
-                                    .onFailure { Toast.makeText(context, "Нет приложения для открытия этого файла", Toast.LENGTH_LONG).show() }
                             } else Toast.makeText(context, "Не удалось получить файл: ${link.error}", Toast.LENGTH_LONG).show()
                         }
                     }
@@ -623,6 +711,10 @@ private fun MessengerApp(
                 }
             }
         }
+    }
+
+    mediaViewer?.let { content ->
+        AttachmentViewerDialog(content = content, onDismiss = { mediaViewer = null })
     }
 
     if (showNewChat) {
@@ -661,6 +753,71 @@ private fun MessengerApp(
                     openContact(contact)
                 }
             )
+        }
+    }
+}
+
+
+private data class MediaViewerContent(
+    val url: String,
+    val title: String,
+    val mimeType: String
+)
+
+@Composable
+private fun AttachmentViewerDialog(content: MediaViewerContent, onDismiss: () -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val isImage = content.mimeType.startsWith("image/")
+    val player = remember(content.url, content.mimeType) {
+        if (isImage) null else ExoPlayer.Builder(context).build().apply {
+            setMediaItem(MediaItem.fromUri(content.url))
+            prepare()
+        }
+    }
+    DisposableEffect(player) {
+        onDispose { player?.release() }
+    }
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            color = Color(0xFF171927),
+            shape = RoundedCornerShape(22.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        content.title,
+                        modifier = Modifier.weight(1f),
+                        color = Color.White,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Default.Close, contentDescription = "Закрыть", tint = Color.White)
+                    }
+                }
+                if (isImage) {
+                    AsyncImage(
+                        model = content.url,
+                        contentDescription = content.title,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxWidth().height(480.dp)
+                    )
+                } else {
+                    val activePlayer = requireNotNull(player)
+                    AndroidView(
+                        factory = { viewContext ->
+                            PlayerView(viewContext).apply {
+                                useController = true
+                                this.player = activePlayer
+                            }
+                        },
+                        update = { it.player = activePlayer },
+                        modifier = Modifier.fillMaxWidth().height(if (content.mimeType.startsWith("video/")) 320.dp else 150.dp)
+                    )
+                }
+            }
         }
     }
 }
@@ -858,7 +1015,18 @@ private fun ChatListItem(chat: ChatUi, onClick: () -> Unit) {
                     Text(chat.unread.toString(), color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                 }
             } else if (chat.messages.lastOrNull()?.isMine == true) {
-                Icon(Icons.Default.DoneAll, contentDescription = "Прочитано", tint = PulsePrimary, modifier = Modifier.size(15.dp))
+                val status = chat.messages.last().deliveryStatus
+                Icon(
+                    imageVector = if (status == DeliveryStatus.SENDING || status == DeliveryStatus.SENT) Icons.Default.Done else Icons.Default.DoneAll,
+                    contentDescription = when (status) {
+                        DeliveryStatus.SENDING -> "Отправляется"
+                        DeliveryStatus.SENT -> "Отправлено"
+                        DeliveryStatus.DELIVERED -> "Доставлено"
+                        DeliveryStatus.READ -> "Прочитано"
+                    },
+                    tint = if (status == DeliveryStatus.READ) PulsePrimary else PulseMuted,
+                    modifier = Modifier.size(15.dp)
+                )
             }
         }
     }
@@ -1056,7 +1224,18 @@ private fun MessageBubble(message: MessageUi, onOpenAttachment: (AttachmentUi) -
                     Text(message.time, color = PulseMuted, fontSize = 9.sp)
                     if (message.isMine) {
                         Spacer(Modifier.width(4.dp))
-                        Icon(Icons.Default.DoneAll, contentDescription = null, tint = PulsePrimary, modifier = Modifier.size(13.dp))
+                        val status = message.deliveryStatus
+                        Icon(
+                            imageVector = if (status == DeliveryStatus.SENDING || status == DeliveryStatus.SENT) Icons.Default.Done else Icons.Default.DoneAll,
+                            contentDescription = when (status) {
+                                DeliveryStatus.SENDING -> "Отправляется"
+                                DeliveryStatus.SENT -> "Отправлено"
+                                DeliveryStatus.DELIVERED -> "Доставлено"
+                                DeliveryStatus.READ -> "Прочитано"
+                            },
+                            tint = if (status == DeliveryStatus.READ) PulsePrimary else PulseMuted,
+                            modifier = Modifier.size(13.dp)
+                        )
                     }
                 }
             }

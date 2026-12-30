@@ -71,10 +71,53 @@ create table if not exists public.message_reactions (
     primary key (message_id, user_id, reaction)
 );
 
+-- Per-user delivery/read receipts for each message. The sender receives an
+-- immediate sender receipt; recipients are updated by the mark_* RPCs.
+create table if not exists public.message_receipts (
+    message_id uuid not null references public.messages(id) on delete cascade,
+    chat_id uuid not null references public.chats(id) on delete cascade,
+    user_id uuid not null references auth.users(id) on delete cascade,
+    delivered_at timestamptz,
+    read_at timestamptz,
+    primary key (message_id, user_id)
+);
+
+-- Keep existing installs compatible and make Realtime receipt events filterable per chat.
+alter table public.message_receipts
+    add column if not exists chat_id uuid references public.chats(id) on delete cascade;
+update public.message_receipts r
+   set chat_id = m.chat_id
+  from public.messages m
+ where r.message_id = m.id
+   and r.chat_id is null;
+alter table public.message_receipts alter column chat_id set not null;
+
+-- FCM device tokens are private to the owning account and never exposed to
+-- other chat members. The Edge Function uses the service role to fan out.
+create table if not exists public.push_tokens (
+    token text primary key,
+    user_id uuid not null references auth.users(id) on delete cascade,
+    platform text not null default 'android' check (platform in ('android', 'ios', 'web')),
+    created_at timestamptz not null default now(),
+    updated_at timestamptz not null default now()
+);
+
 create index if not exists idx_chat_members_user on public.chat_members(user_id, chat_id);
 create index if not exists idx_messages_chat_created on public.messages(chat_id, created_at desc);
 create index if not exists idx_messages_sender on public.messages(sender_id);
 create index if not exists idx_attachments_message on public.message_attachments(message_id);
+create index if not exists idx_message_receipts_user on public.message_receipts(user_id, message_id);
+create index if not exists idx_message_receipts_chat on public.message_receipts(chat_id, message_id);
+create index if not exists idx_push_tokens_user on public.push_tokens(user_id);
+
+-- Backfill receipt rows for messages created before this migration was applied.
+insert into public.message_receipts(message_id, chat_id, user_id, delivered_at, read_at)
+select m.id, m.chat_id, cm.user_id,
+       case when cm.user_id = m.sender_id then m.created_at else null end,
+       case when cm.user_id = m.sender_id then m.created_at else null end
+from public.messages m
+join public.chat_members cm on cm.chat_id = m.chat_id
+on conflict (message_id, user_id) do nothing;
 create index if not exists idx_profiles_display_name on public.profiles using gin (to_tsvector('simple', display_name));
 
 -- Automatically create a public profile when an Auth user is registered.
@@ -137,6 +180,105 @@ $$;
 
 revoke all on function public.is_chat_member(uuid) from public;
 grant execute on function public.is_chat_member(uuid) to authenticated;
+
+-- Seed receipt rows immediately after a message is created.
+create or replace function public.seed_message_receipts()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, pg_temp
+set row_security = off
+as $$
+begin
+    insert into public.message_receipts(message_id, chat_id, user_id, delivered_at, read_at)
+    select new.id, new.chat_id, cm.user_id,
+           case when cm.user_id = new.sender_id then now() else null end,
+           case when cm.user_id = new.sender_id then now() else null end
+    from public.chat_members cm
+    where cm.chat_id = new.chat_id
+    on conflict (message_id, user_id) do nothing;
+    return new;
+end;
+$$;
+
+drop trigger if exists messages_seed_receipts on public.messages;
+create trigger messages_seed_receipts
+after insert on public.messages
+for each row execute procedure public.seed_message_receipts();
+
+create or replace function public.mark_chat_delivered(p_chat_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = public, pg_temp
+set row_security = off
+as $$
+begin
+    if auth.uid() is null or not public.is_chat_member(p_chat_id) then
+        raise exception 'Chat membership required' using errcode = '42501';
+    end if;
+    update public.message_receipts r
+       set delivered_at = coalesce(r.delivered_at, now())
+      from public.messages m
+     where r.message_id = m.id
+       and r.chat_id = p_chat_id
+       and m.chat_id = p_chat_id
+       and m.sender_id <> auth.uid()
+       and r.user_id = auth.uid();
+end;
+$$;
+
+create or replace function public.mark_chat_read(p_chat_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = public, pg_temp
+set row_security = off
+as $$
+begin
+    if auth.uid() is null or not public.is_chat_member(p_chat_id) then
+        raise exception 'Chat membership required' using errcode = '42501';
+    end if;
+    update public.message_receipts r
+       set delivered_at = coalesce(r.delivered_at, now()),
+           read_at = coalesce(r.read_at, now())
+      from public.messages m
+     where r.message_id = m.id
+       and r.chat_id = p_chat_id
+       and m.chat_id = p_chat_id
+       and m.sender_id <> auth.uid()
+       and r.user_id = auth.uid();
+end;
+$$;
+
+revoke all on function public.mark_chat_delivered(uuid) from public;
+revoke all on function public.mark_chat_read(uuid) from public;
+grant execute on function public.mark_chat_delivered(uuid) to authenticated;
+grant execute on function public.mark_chat_read(uuid) to authenticated;
+
+create or replace function public.mark_all_chats_delivered()
+returns void
+language plpgsql
+security definer
+set search_path = public, pg_temp
+set row_security = off
+as $$
+begin
+    if auth.uid() is null then
+        raise exception 'Authentication required' using errcode = '28000';
+    end if;
+    update public.message_receipts r
+       set delivered_at = coalesce(r.delivered_at, now())
+      from public.messages m
+     where r.message_id = m.id
+       and r.chat_id = m.chat_id
+       and r.user_id = auth.uid()
+       and m.sender_id <> auth.uid()
+       and public.is_chat_member(m.chat_id);
+end;
+$$;
+revoke all on function public.mark_all_chats_delivered() from public;
+grant execute on function public.mark_all_chats_delivered() to authenticated;
 
 -- All membership creation goes through this function, so a client cannot
 -- add arbitrary users to chats by inserting rows directly.
@@ -223,6 +365,8 @@ alter table public.chat_members enable row level security;
 alter table public.messages enable row level security;
 alter table public.message_attachments enable row level security;
 alter table public.message_reactions enable row level security;
+alter table public.message_receipts enable row level security;
+alter table public.push_tokens enable row level security;
 
 -- Profiles: searchable within the signed-in user base; users update only themselves.
 drop policy if exists profiles_read_authenticated on public.profiles;
@@ -314,6 +458,31 @@ drop policy if exists reactions_remove_self on public.message_reactions;
 create policy reactions_remove_self on public.message_reactions
     for delete to authenticated using (user_id = auth.uid());
 
+-- Receipts can be read by chat members; only the recipient can mutate their
+-- own delivery/read timestamps through explicit column grants.
+drop policy if exists receipts_read_chat_members on public.message_receipts;
+create policy receipts_read_chat_members on public.message_receipts
+    for select to authenticated using (
+        exists (select 1 from public.messages m where m.id = message_id and public.is_chat_member(m.chat_id))
+    );
+drop policy if exists receipts_update_self on public.message_receipts;
+create policy receipts_update_self on public.message_receipts
+    for update to authenticated using (user_id = auth.uid()) with check (user_id = auth.uid());
+
+-- Device tokens are visible and writable only by their owner.
+drop policy if exists push_tokens_read_self on public.push_tokens;
+create policy push_tokens_read_self on public.push_tokens
+    for select to authenticated using (user_id = auth.uid());
+drop policy if exists push_tokens_insert_self on public.push_tokens;
+create policy push_tokens_insert_self on public.push_tokens
+    for insert to authenticated with check (user_id = auth.uid());
+drop policy if exists push_tokens_update_self on public.push_tokens;
+create policy push_tokens_update_self on public.push_tokens
+    for update to authenticated using (user_id = auth.uid()) with check (user_id = auth.uid());
+drop policy if exists push_tokens_delete_self on public.push_tokens;
+create policy push_tokens_delete_self on public.push_tokens
+    for delete to authenticated using (user_id = auth.uid());
+
 -- Private Storage bucket for chat uploads. Object names must start with the chat UUID:
 -- <chat-uuid>/<generated-file-name>. Do not make this bucket public.
 insert into storage.buckets(id, name, public, file_size_limit)
@@ -352,15 +521,26 @@ grant select, insert on public.messages to authenticated;
 grant update (body, edited_at, deleted_at) on public.messages to authenticated;
 grant select, insert on public.message_attachments to authenticated;
 grant select, insert, delete on public.message_reactions to authenticated;
+grant select, update on public.message_receipts to authenticated;
+revoke update on public.message_receipts from authenticated;
+grant update (delivered_at, read_at) on public.message_receipts to authenticated;
+grant select, insert, update, delete on public.push_tokens to authenticated;
 
 -- Enable Postgres Changes for the messages table. This is required for the
 -- first Realtime implementation in the Android client.
 do $$
 begin
-    alter publication supabase_realtime add table public.messages;
-exception
-    when duplicate_object then null;
-    when undefined_object then
-        raise notice 'supabase_realtime publication not found; enable it from the Supabase Dashboard';
+    begin
+        alter publication supabase_realtime add table public.messages;
+    exception
+        when duplicate_object then null;
+        when undefined_object then raise notice 'supabase_realtime publication not found; enable it from the Supabase Dashboard';
+    end;
+    begin
+        alter publication supabase_realtime add table public.message_receipts;
+    exception
+        when duplicate_object then null;
+        when undefined_object then raise notice 'supabase_realtime publication not found; enable it from the Supabase Dashboard';
+    end;
 end;
 $$;
