@@ -1,6 +1,8 @@
 package com.pulse.messenger
 
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -69,7 +71,9 @@ import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -89,7 +93,14 @@ import com.pulse.messenger.data.ContactUi
 import com.pulse.messenger.data.LocalMessengerStore
 import com.pulse.messenger.data.MainTab
 import com.pulse.messenger.data.MessageUi
+import com.pulse.messenger.cloud.PulseAuthScreen
+import com.pulse.messenger.cloud.CloudNewChatDialog
+import com.pulse.messenger.cloud.SecureSessionStore
+import com.pulse.messenger.cloud.SupabaseGateway
+import com.pulse.messenger.cloud.SupabaseSession
 import java.util.UUID
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 
 private val PulsePrimary = Color(0xFF5865E8)
 private val PulseBackground = Color(0xFFF6F7FB)
@@ -102,9 +113,53 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val store = LocalMessengerStore(this)
+        val sessionStore = SecureSessionStore(this)
+        val gateway = SupabaseGateway(BuildConfig.SUPABASE_URL, BuildConfig.SUPABASE_PUBLISHABLE_KEY)
         setContent {
             PulseTheme {
-                MessengerApp(store = store)
+                var session by remember { mutableStateOf(sessionStore.read()) }
+                var demoMode by remember { mutableStateOf(false) }
+                val scope = rememberCoroutineScope()
+                val activeSession = session
+
+                LaunchedEffect(activeSession?.refreshToken) {
+                    if (activeSession != null) {
+                        val millisUntilRefresh = activeSession.expiresAtEpochSeconds * 1000L -
+                            System.currentTimeMillis() - 90_000L
+                        if (millisUntilRefresh > 0L) delay(millisUntilRefresh)
+                        val refreshed = gateway.refresh(activeSession)
+                        val updated = refreshed.value
+                        if (updated != null) {
+                            sessionStore.write(updated)
+                            session = updated
+                        } else {
+                            sessionStore.clear()
+                            session = null
+                        }
+                    }
+                }
+
+                when {
+                    activeSession != null -> MessengerApp(
+                        store = store,
+                        gateway = gateway,
+                        session = activeSession,
+                        onSignOut = {
+                            scope.launch { gateway.signOut(activeSession) }
+                            sessionStore.clear()
+                            session = null
+                        }
+                    )
+                    demoMode -> MessengerApp(store = store, onSignIn = { demoMode = false })
+                    else -> PulseAuthScreen(
+                        gateway = gateway,
+                        onAuthenticated = {
+                            sessionStore.write(it)
+                            session = it
+                        },
+                        onDemoMode = { demoMode = true }
+                    )
+                }
             }
         }
     }
@@ -127,12 +182,21 @@ private fun PulseTheme(content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun MessengerApp(store: LocalMessengerStore) {
-    var chats by remember { mutableStateOf(store.loadChats()) }
+private fun MessengerApp(
+    store: LocalMessengerStore,
+    gateway: SupabaseGateway? = null,
+    session: SupabaseSession? = null,
+    onSignOut: (() -> Unit)? = null,
+    onSignIn: (() -> Unit)? = null
+) {
+    var chats by remember(session?.userId) { mutableStateOf(if (session == null) store.loadChats() else emptyList()) }
     var selectedChatId by remember { mutableStateOf<String?>(null) }
     var currentTab by remember { mutableStateOf(MainTab.CHATS) }
     var showNewChat by remember { mutableStateOf(false) }
+    var cloudChatIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = rememberCoroutineScope()
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
     val contacts = remember {
         listOf(
             ContactUi("Александр", "АС", "был(а) недавно", true),
@@ -145,7 +209,65 @@ private fun MessengerApp(store: LocalMessengerStore) {
         )
     }
 
-    LaunchedEffect(chats) { store.saveChats(chats) }
+    LaunchedEffect(chats, session?.userId) {
+        if (session == null) store.saveChats(chats)
+    }
+
+    LaunchedEffect(session?.userId) {
+        if (gateway != null && session != null) {
+            val result = gateway.loadChats(session)
+            result.value?.let { remoteChats ->
+                chats = remoteChats
+                cloudChatIds = remoteChats.map { it.id }.toSet()
+            }
+            result.error?.let { error ->
+                Toast.makeText(context, "Не удалось загрузить облачные чаты: $error", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    LaunchedEffect(selectedChatId, session?.userId, cloudChatIds) {
+        val chatId = selectedChatId
+        if (gateway != null && session != null && chatId != null && chatId in cloudChatIds) {
+            gateway.markChatRead(session, chatId)
+            val result = gateway.loadMessages(session, chatId)
+            result.value?.let { remoteMessages ->
+                chats = chats.map { chat ->
+                    if (chat.id == chatId) {
+                        val last = remoteMessages.lastOrNull()
+                        chat.copy(
+                            messages = remoteMessages,
+                            lastMessage = last?.text ?: "Нет сообщений",
+                            time = last?.time ?: chat.time
+                        )
+                    } else chat
+                }
+            }
+            result.error?.let { error ->
+                Toast.makeText(context, "Не удалось загрузить историю: $error", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    DisposableEffect(selectedChatId, session?.accessToken, cloudChatIds) {
+        val chatId = selectedChatId
+        val socket = if (gateway != null && session != null && chatId != null && chatId in cloudChatIds) {
+            gateway.observeChatMessages(session, chatId, onIncoming = { message ->
+                mainHandler.post {
+                    chats = chats.map { chat ->
+                        if (chat.id == chatId && chat.messages.none { it.id == message.id }) {
+                            chat.copy(
+                                messages = chat.messages + message,
+                                lastMessage = message.text,
+                                time = message.time
+                            )
+                        } else chat
+                    }
+                }
+            })
+        } else null
+        onDispose { socket?.close(1000, "chat closed") }
+    }
 
     fun openContact(contact: ContactUi) {
         val existing = chats.firstOrNull {
@@ -225,17 +347,37 @@ private fun MessengerApp(store: LocalMessengerStore) {
                     },
                     onSend = { text ->
                         val now = LocalMessengerStore.currentTime()
+                        val optimistic = MessageUi(
+                            id = System.currentTimeMillis(),
+                            text = text,
+                            time = now,
+                            isMine = true,
+                            read = false
+                        )
                         chats = chats.map { chat ->
                             if (chat.id == selectedChat.id) {
-                                val message = MessageUi(
-                                    id = System.currentTimeMillis(),
-                                    text = text,
-                                    time = now,
-                                    isMine = true,
-                                    read = false
-                                )
-                                chat.copy(lastMessage = text, time = now, unread = 0, messages = chat.messages + message)
+                                chat.copy(lastMessage = text, time = now, unread = 0, messages = chat.messages + optimistic)
                             } else chat
+                        }
+                        if (gateway != null && session != null && selectedChat.id in cloudChatIds) {
+                            scope.launch {
+                                val result = gateway.sendMessage(session, selectedChat.id, text)
+                                val savedMessage = result.value
+                                if (savedMessage != null) {
+                                    chats = chats.map { chat ->
+                                        if (chat.id == selectedChat.id) {
+                                            chat.copy(messages = chat.messages.map { if (it.id == optimistic.id) savedMessage else it })
+                                        } else chat
+                                    }
+                                } else {
+                                    chats = chats.map { chat ->
+                                        if (chat.id == selectedChat.id) {
+                                            chat.copy(messages = chat.messages.filterNot { it.id == optimistic.id })
+                                        } else chat
+                                    }
+                                    Toast.makeText(context, "Сообщение не отправлено: ${result.error}", Toast.LENGTH_LONG).show()
+                                }
+                            }
                         }
                     },
                     onAttachment = {
@@ -249,31 +391,90 @@ private fun MessengerApp(store: LocalMessengerStore) {
                         onOpen = { selectedChatId = it.id },
                         onNewChat = { showNewChat = true }
                     )
-                    MainTab.CONTACTS -> ContactsScreen(
-                        contacts = contacts,
-                        onOpen = { openContact(it) },
-                        onCall = { contact ->
-                            Toast.makeText(context, "Звонок: ${contact.name} — функция требует серверной телефонии", Toast.LENGTH_SHORT).show()
-                        }
-                    )
+                    MainTab.CONTACTS -> if (session != null) {
+                        CloudContactsScreen(onFindUsers = { showNewChat = true })
+                    } else {
+                        ContactsScreen(
+                            contacts = contacts,
+                            onOpen = { openContact(it) },
+                            onCall = { contact ->
+                                Toast.makeText(context, "Звонок: ${contact.name} — функция требует серверной телефонии", Toast.LENGTH_SHORT).show()
+                            }
+                        )
+                    }
                     MainTab.CALLS -> CallsScreen(
                         onCall = { name -> Toast.makeText(context, "Вызов $name требует серверной телефонии", Toast.LENGTH_SHORT).show() }
                     )
-                    MainTab.PROFILE -> ProfileScreen()
+                    MainTab.PROFILE -> ProfileScreen(
+                        email = session?.email,
+                        onSignOut = onSignOut,
+                        onSignIn = onSignIn
+                    )
                 }
             }
         }
     }
 
     if (showNewChat) {
-        NewChatDialog(
-            contacts = contacts,
-            onDismiss = { showNewChat = false },
-            onSelect = { contact ->
-                showNewChat = false
-                openContact(contact)
-            }
+        if (gateway != null && session != null) {
+            CloudNewChatDialog(
+                gateway = gateway,
+                session = session,
+                onDismiss = { showNewChat = false },
+                onCreate = { type, title, members ->
+                    showNewChat = false
+                    scope.launch {
+                        val created = gateway.createChat(session, type, title, members.map { it.id })
+                        val newId = created.value
+                        if (newId == null) {
+                            Toast.makeText(context, "Не удалось создать чат: ${created.error}", Toast.LENGTH_LONG).show()
+                        } else {
+                            val refreshed = gateway.loadChats(session)
+                            refreshed.value?.let { remoteChats ->
+                                chats = remoteChats
+                                cloudChatIds = remoteChats.map { it.id }.toSet()
+                                selectedChatId = newId
+                            }
+                            refreshed.error?.let { error ->
+                                Toast.makeText(context, "Чат создан, но список не обновился: $error", Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    }
+                }
+            )
+        } else {
+            NewChatDialog(
+                contacts = contacts,
+                onDismiss = { showNewChat = false },
+                onSelect = { contact ->
+                    showNewChat = false
+                    openContact(contact)
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun CloudContactsScreen(onFindUsers: () -> Unit) {
+    Column(
+        modifier = Modifier.fillMaxSize().padding(22.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text("Контакты", color = PulseInk, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "Найдите пользователя по имени или username и начните личный чат, группу или канал.",
+            color = PulseMuted,
+            fontSize = 13.sp
         )
+        Spacer(Modifier.height(18.dp))
+        androidx.compose.material3.Button(onClick = onFindUsers) {
+            Icon(Icons.Default.Search, contentDescription = null)
+            Spacer(Modifier.width(8.dp))
+            Text("Найти пользователей")
+        }
     }
 }
 
@@ -654,7 +855,7 @@ private fun CallsScreen(onCall: (String) -> Unit) {
 }
 
 @Composable
-private fun ProfileScreen() {
+private fun ProfileScreen(email: String? = null, onSignOut: (() -> Unit)? = null, onSignIn: (() -> Unit)? = null) {
     var notifications by remember { mutableStateOf(true) }
     var showOnline by remember { mutableStateOf(true) }
     var saveMedia by remember { mutableStateOf(false) }
@@ -671,8 +872,8 @@ private fun ProfileScreen() {
                 }
                 Spacer(Modifier.width(14.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Ваш профиль", color = PulseInk, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                    Text("Настройте имя и фотографию", color = PulseMuted, fontSize = 11.sp)
+                    Text(email ?: "Ваш профиль", color = PulseInk, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    Text(if (email != null) "Облачный аккаунт Pulse" else "Настройте имя и фотографию", color = PulseMuted, fontSize = 11.sp)
                 }
                 Icon(Icons.Default.Edit, contentDescription = "Редактировать", tint = PulsePrimary)
             }
@@ -686,11 +887,26 @@ private fun ProfileScreen() {
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text("О приложении", color = PulseInk, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                Text("Pulse Messenger · версия 1.0.0 (демо)", color = PulseMuted, fontSize = 11.sp)
+                Text("Pulse Messenger · версия 1.1.0", color = PulseMuted, fontSize = 11.sp)
             }
         }
         Spacer(Modifier.weight(1f))
-        Text("Ваши сообщения хранятся локально на этом устройстве.", modifier = Modifier.fillMaxWidth().padding(18.dp), color = PulseMuted, fontSize = 11.sp)
+        if (onSignOut != null) {
+            TextButton(onClick = onSignOut, modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                Text("Выйти из аккаунта")
+            }
+        }
+        if (onSignIn != null) {
+            TextButton(onClick = onSignIn, modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                Text("Войти в облачный аккаунт")
+            }
+        }
+        Text(
+            if (email != null) "Чаты и сообщения загружаются из Supabase." else "Демо-переписка хранится локально на этом устройстве.",
+            modifier = Modifier.fillMaxWidth().padding(18.dp),
+            color = PulseMuted,
+            fontSize = 11.sp
+        )
     }
 }
 
