@@ -785,6 +785,34 @@ class SupabaseGateway(
         GatewayResult(value = response.second.trim().trim('"').takeIf { it.isNotBlank() })
     }
 
+
+    suspend fun updateChannelDetails(session: SupabaseSession, channelId: String, title: String, description: String, isPrivate: Boolean): GatewayResult<Boolean> = withContext(Dispatchers.IO) {
+        val cleanTitle = title.trim()
+        val cleanDescription = description.trim()
+        if (cleanTitle.length !in 3..60) return@withContext GatewayResult(error = "Название должно содержать от 3 до 60 символов.")
+        if (cleanDescription.length > 280) return@withContext GatewayResult(error = "Описание не должно превышать 280 символов.")
+        val response = request("POST", "rest/v1/rpc/update_channel_details", session = session, body = JSONObject()
+            .put("p_channel_id", channelId).put("p_title", cleanTitle).put("p_description", cleanDescription)
+            .put("p_visibility", if (isPrivate) "private" else "public"))
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        GatewayResult(value = true)
+    }
+
+    suspend fun transferChannelOwnership(session: SupabaseSession, channelId: String, username: String): GatewayResult<Boolean> = withContext(Dispatchers.IO) {
+        val cleanUsername = username.trim().removePrefix("@")
+        if (cleanUsername.length !in 2..32) return@withContext GatewayResult(error = "Укажите корректный username участника.")
+        val response = request("POST", "rest/v1/rpc/transfer_channel_ownership", session = session, body = JSONObject()
+            .put("p_channel_id", channelId).put("p_new_owner_username", cleanUsername))
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        GatewayResult(value = true)
+    }
+
+    suspend fun deleteChannel(session: SupabaseSession, channelId: String): GatewayResult<Boolean> = withContext(Dispatchers.IO) {
+        val response = request("POST", "rest/v1/rpc/delete_channel", session = session, body = JSONObject().put("p_channel_id", channelId))
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        GatewayResult(value = true)
+    }
+
     suspend fun createChannel(session: SupabaseSession, title: String, description: String): GatewayResult<String> = withContext(Dispatchers.IO) {
         val cleanTitle = title.trim(); val cleanDescription = description.trim()
         if (cleanTitle.length !in 3..60) return@withContext GatewayResult(error = "Название должно содержать от 3 до 60 символов.")

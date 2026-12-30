@@ -79,6 +79,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.ui.window.Dialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Divider
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -1306,6 +1307,11 @@ private fun ChannelsScreen(gateway: SupabaseGateway, session: SupabaseSession) {
     var generatedInviteCode by remember { mutableStateOf<String?>(null) }
     var messages by remember { mutableStateOf<List<ChannelMessageUi>>(emptyList()) }
     var channelMembers by remember { mutableStateOf<List<ChannelMemberUi>>(emptyList()) }
+    var editChannelTitle by remember { mutableStateOf("") }
+    var editChannelDescription by remember { mutableStateOf("") }
+    var transferUsername by remember { mutableStateOf("") }
+    var showDeleteChannelDialog by remember { mutableStateOf(false) }
+    var showTransferDialog by remember { mutableStateOf(false) }
     var title by remember { mutableStateOf("") }
     var description by remember { mutableStateOf("") }
     var draft by remember { mutableStateOf("") }
@@ -1354,7 +1360,7 @@ private fun ChannelsScreen(gateway: SupabaseGateway, session: SupabaseSession) {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(channels, key = { it.id }) { channel ->
                     Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth().clickable {
-                        if (channel.isMember) scope.launch { selected = channel; val loaded = gateway.loadChannelMessages(session, channel.id); messages = loaded.value ?: emptyList(); error = loaded.error; channelMembers = if (channel.canPost) gateway.loadChannelMembers(session, channel.id).value.orEmpty() else emptyList() }
+                        if (channel.isMember) scope.launch { selected = channel; editChannelTitle = channel.title; editChannelDescription = channel.description; val loaded = gateway.loadChannelMessages(session, channel.id); messages = loaded.value ?: emptyList(); error = loaded.error; channelMembers = if (channel.canPost) gateway.loadChannelMembers(session, channel.id).value.orEmpty() else emptyList() }
                         else scope.launch { val joined = gateway.joinChannel(session, channel.id); if (joined.value == true) refreshChannels() else error = joined.error }
                     }) {
                         Column(Modifier.padding(14.dp)) {
@@ -1386,6 +1392,24 @@ private fun ChannelsScreen(gateway: SupabaseGateway, session: SupabaseSession) {
                 }
             }
 
+            val currentChannelRole = channelMembers.firstOrNull { it.userId == session.userId }?.role
+            if (currentChannelRole == "owner") {
+                Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                        Text("Управление каналом", color = PulseInk, fontWeight = FontWeight.SemiBold)
+                        OutlinedTextField(editChannelTitle, { editChannelTitle = it.take(60) }, modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text("Название") })
+                        OutlinedTextField(editChannelDescription, { editChannelDescription = it.take(280) }, modifier = Modifier.fillMaxWidth(), minLines = 2, label = { Text("Описание") })
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TextButton(onClick = { val active = selected ?: return@TextButton; scope.launch { val result = gateway.updateChannelDetails(session, active.id, editChannelTitle, editChannelDescription, active.isPrivate); if (result.value == true) { refreshChannels(); selected = active.copy(title = editChannelTitle.trim(), description = editChannelDescription.trim()) } else error = result.error } }) { Text("Сохранить") }
+                            TextButton(onClick = { val active = selected ?: return@TextButton; scope.launch { val result = gateway.updateChannelDetails(session, active.id, editChannelTitle, editChannelDescription, !active.isPrivate); if (result.value == true) { val changed = active.copy(title = editChannelTitle.trim(), description = editChannelDescription.trim(), isPrivate = !active.isPrivate); selected = changed; refreshChannels() } else error = result.error } }) { Text(if (selected?.isPrivate == true) "Сделать публичным" else "Сделать приватным") }
+                        }
+                        Divider(color = PulseLine)
+                        OutlinedTextField(transferUsername, { transferUsername = it.take(33) }, modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text("Username нового владельца") }, placeholder = { Text("@username") })
+                        TextButton(onClick = { showTransferDialog = true }, enabled = transferUsername.trim().removePrefix("@").length >= 2) { Text("Передать владение") }
+                        TextButton(onClick = { showDeleteChannelDialog = true }) { Text("Удалить канал", color = MaterialTheme.colorScheme.error) }
+                    }
+                }
+            }
             if (selected?.canPost == true) {
                 Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
                     Column(Modifier.padding(12.dp)) {
@@ -1462,6 +1486,20 @@ private fun ChannelsScreen(gateway: SupabaseGateway, session: SupabaseSession) {
                 Text("Публиковать в этом канале могут только администраторы.", color = PulseMuted, fontSize = 12.sp, modifier = Modifier.padding(vertical = 10.dp))
             }
         }
+    }
+    if (showTransferDialog) {
+        AlertDialog(onDismissRequest = { showTransferDialog = false },
+            title = { Text("Передать владение каналом?") },
+            text = { Text("Пользователь @${transferUsername.trim().removePrefix("@")} станет владельцем. Вы потеряете права владельца и останетесь обычным участником.") },
+            confirmButton = { TextButton(onClick = { val active = selected; showTransferDialog = false; if (active != null) scope.launch { val result = gateway.transferChannelOwnership(session, active.id, transferUsername); if (result.value == true) { transferUsername = ""; selected = null; messages = emptyList(); channelMembers = emptyList(); refreshChannels() } else error = result.error } }) { Text("Передать") } },
+            dismissButton = { TextButton(onClick = { showTransferDialog = false }) { Text("Отмена") } })
+    }
+    if (showDeleteChannelDialog) {
+        AlertDialog(onDismissRequest = { showDeleteChannelDialog = false },
+            title = { Text("Удалить канал?") },
+            text = { Text("Канал, публикации и список участников будут удалены без возможности восстановления.") },
+            confirmButton = { TextButton(onClick = { val active = selected; showDeleteChannelDialog = false; if (active != null) scope.launch { val result = gateway.deleteChannel(session, active.id); if (result.value == true) { selected = null; messages = emptyList(); channelMembers = emptyList(); refreshChannels() } else error = result.error } }) { Text("Удалить", color = MaterialTheme.colorScheme.error) } },
+            dismissButton = { TextButton(onClick = { showDeleteChannelDialog = false }) { Text("Отмена") } })
     }
 }
 

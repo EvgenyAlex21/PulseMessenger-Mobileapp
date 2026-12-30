@@ -1,4 +1,4 @@
--- Pulse Messenger 1.0.0: channel member directory, admin roles and member removal.
+-- Pulse Messenger 2.9.0: channel member directory, admin roles and member removal.
 -- Apply after 20261226_channel_moderation.sql.
 
 create or replace function public.list_channel_members(p_channel_id uuid)
