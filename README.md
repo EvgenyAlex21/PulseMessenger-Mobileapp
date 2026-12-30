@@ -4,6 +4,14 @@ Android-мессенджер на Kotlin и Jetpack Compose. Проект сод
 
 ## Что добавлено в 1.0.0
 
+- Загрузка собственного профиля из Supabase: имя, username, описание и аватар.
+- Редактирование имени (1–50 символов), публичного username (3–24 символа; латиница, цифры и `_`) и био (до 160 символов).
+- Загрузка аватара в отдельный публичный Storage bucket `pulse-avatars` с ограничением 5 MiB.
+- RLS-политики аватаров: чтение публичное, запись и удаление только в папке UUID владельца.
+- Миграция `backend/migrations/20261225_profile_customization.sql` для обновления базы 1.4.0.
+
+## Что добавлено в 1.4.0
+
 - Ответы на сообщения с сохранением `reply_to` в PostgreSQL и цитатой в переписке.
 - Реакции 👍 ❤️ 😂 😮 😢 🔥 с подсчётом и состоянием «моя реакция».
 - Редактирование и мягкое удаление собственных текстовых сообщений.
@@ -18,6 +26,7 @@ Android-мессенджер на Kotlin и Jetpack Compose. Проект сод
 ## Состав проекта
 
 ### Android-клиент
+- Редактирование собственного профиля: имя, публичный username, био и аватар.
 - Нижняя навигация: чаты, контакты, звонки, профиль.
 - Демо-режим с локальным сохранением переписки.
 - Email/password Auth через Supabase; зашифрованное хранение токенов через Android Keystore.
@@ -30,7 +39,7 @@ Android-мессенджер на Kotlin и Jetpack Compose. Проект сод
 - Условная интеграция Firebase Cloud Messaging; включается после добавления `app/google-services.json`.
 
 ### Backend
-- Профили, чаты, участники, сообщения, вложения, реакции, квитанции и push-токены.
+- Профили пользователей с username, био и аватаром, чаты, участники, сообщения, вложения, реакции, квитанции и push-токены.
 - `pinned_messages` для закреплений.
 - `user_presence` для online/last-seen и privacy flags.
 - RLS-политики на таблицах и приватном Storage.
@@ -50,11 +59,12 @@ Android-мессенджер на Kotlin и Jetpack Compose. Проект сод
 
 1. Создайте Supabase project и сделайте резервную копию существующей базы.
 2. Для новой базы выполните `backend/supabase_schema.sql`.
-3. Для существующей базы, где уже работает версия 1.3.0, выполните `backend/migrations/20261225_messaging_features.sql`.
-4. Скопируйте `secrets.properties.example` в `secrets.properties` в корне проекта.
-5. Укажите `SUPABASE_URL` и `SUPABASE_PUBLISHABLE_KEY`.
-6. Выполните Gradle Sync и запустите приложение.
-7. Для проверки создайте два аккаунта и откройте один чат на двух устройствах.
+3. Если база ещё на версии 1.3.0, сначала выполните `backend/migrations/20261225_messaging_features.sql`.
+4. Затем для любой существующей базы до 1.0.0 выполните `backend/migrations/20261225_profile_customization.sql`.
+5. Скопируйте `secrets.properties.example` в `secrets.properties` в корне проекта.
+6. Укажите `SUPABASE_URL` и `SUPABASE_PUBLISHABLE_KEY`.
+7. Выполните Gradle Sync и запустите приложение.
+8. Для проверки создайте два аккаунта и откройте один чат на двух устройствах.
 
 В Android-клиент помещается только publishable/anon key. Никогда не помещайте `service_role` / secret key в `secrets.properties`, исходники или APK.
 
@@ -78,9 +88,15 @@ gradlew.bat assembleDebug
 
 APK ожидается в `app/build/outputs/apk/debug/app-debug.apk`.
 
-**Ограничение проверки:** сборка в среде подготовки архива не завершилась: Gradle Wrapper не смог разрешить `services.gradle.org` (`UnknownHostException`), Android SDK здесь не настроен. Поэтому полный Android build и запуск на устройстве не подтверждены. `MessengerModels.kt` отдельно компилируется Kotlin-компилятором; XML AndroidManifest и strings.xml проходят XML-разбор.
+**Ограничение проверки:** сборка в среде подготовки архива не завершилась: Gradle Wrapper не смог разрешить `services.gradle.org` (`UnknownHostException`), Android SDK здесь не настроен. Поэтому полный Android build и запуск на устройстве не подтверждены. `ProfileRules.kt` отдельно компилируется Kotlin-компилятором и проходит smoke-тесты; XML AndroidManifest и strings.xml проходят XML-разбор. Полная компиляция Android-клиента требует зависимостей Android/Compose и не подтверждена.
 
 ## Ограничения 1.0.0
+
+- Профиль редактируется только после входа в облачный аккаунт; локальный демо-профиль остаётся демонстрационным.
+- Аватары находятся в публичном bucket, поэтому не загружайте туда конфиденциальные изображения.
+- Реальные аудио-/видеозвонки через WebRTC пока не реализованы: экран звонков предыдущих версий — журнал/демо UI. Для следующего этапа нужны WebRTC peer connection, сигналинг, STUN/TURN и тестирование на реальных сетях.
+
+## Ограничения 1.4.0
 
 - Пересылка сейчас работает для текста; медиа-вложения не дублируются в целевом чате.
 - Typing работает только в активной открытой беседе и является временным Realtime Broadcast событием.
@@ -107,13 +123,15 @@ pulse_messenger_android/
 ├── app/src/main/java/com/pulse/messenger/
 │   ├── MainActivity.kt
 │   ├── cloud/
-│   ├── data/
+│   ├── data/ (models, local store, profile rules)
 │   └── push/PulseMessagingService.kt
 ├── backend/
 │   ├── supabase_schema.sql
+│   ├── migrations/20261225_profile_customization.sql
 │   ├── migrations/20261225_messaging_features.sql
 │   ├── SETUP.md
 │   └── supabase/functions/send-push/index.ts
+├── app/src/test/java/com/pulse/messenger/data/ProfileRulesTest.kt
 ├── firebase/SETUP.md
 ├── secrets.properties.example
 └── gradle/

@@ -1,4 +1,4 @@
--- Pulse Messenger 1.0.0 migration for existing Supabase projects.
+-- Pulse Messenger 1.4.0 migration for existing Supabase projects.
 -- Run as project owner after the original Pulse Messenger schema.
 
 create table if not exists public.pinned_messages (

@@ -6,6 +6,7 @@ import com.pulse.messenger.data.ChatUi
 import com.pulse.messenger.data.MessageUi
 import com.pulse.messenger.data.MessageReaction
 import com.pulse.messenger.data.DeliveryStatus
+import com.pulse.messenger.data.ProfileRules
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -33,6 +34,13 @@ sealed class AuthOutcome {
 }
 
 data class CloudProfile(val id: String, val displayName: String, val username: String?)
+data class CloudUserProfile(
+    val id: String,
+    val displayName: String,
+    val username: String?,
+    val bio: String?,
+    val avatarUrl: String?
+)
 data class PresencePrivacy(val showOnlineStatus: Boolean = true, val showLastSeen: Boolean = true)
 
 data class GatewayResult<T>(val value: T? = null, val error: String? = null) {
@@ -104,6 +112,88 @@ class SupabaseGateway(
             body = body,
             prefer = "resolution=merge-duplicates,return=minimal"
         )
+    }
+
+    suspend fun loadOwnProfile(session: SupabaseSession): GatewayResult<CloudUserProfile> = withContext(Dispatchers.IO) {
+        val response = request(
+            "GET",
+            "rest/v1/profiles?select=id,display_name,username,bio,avatar_url&id=eq.${enc(session.userId)}&limit=1",
+            session = session
+        )
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        val row = runCatching { JSONArray(response.second).optJSONObject(0) }.getOrNull()
+            ?: return@withContext GatewayResult(error = "Профиль ещё не создан. Повторите вход или выполните SQL-миграцию.")
+        GatewayResult(value = row.toCloudUserProfile())
+    }
+
+    suspend fun updateOwnProfile(
+        session: SupabaseSession,
+        displayName: String,
+        username: String,
+        bio: String
+    ): GatewayResult<CloudUserProfile> = withContext(Dispatchers.IO) {
+        val cleanName = displayName.trim()
+        val cleanUsername = ProfileRules.normalizeUsername(username)
+        val cleanBio = bio.trim()
+        ProfileRules.validateDisplayName(cleanName)?.let { return@withContext GatewayResult(error = it) }
+        ProfileRules.validateUsername(cleanUsername)?.let { return@withContext GatewayResult(error = it) }
+        ProfileRules.validateBio(cleanBio)?.let { return@withContext GatewayResult(error = it) }
+        val body = JSONObject()
+            .put("display_name", cleanName)
+            .put("username", cleanUsername)
+            .put("bio", cleanBio.takeIf { it.isNotBlank() } ?: JSONObject.NULL)
+        val response = request(
+            "PATCH", "rest/v1/profiles?id=eq.${enc(session.userId)}",
+            session = session, body = body, prefer = "return=representation"
+        )
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        val row = runCatching { JSONArray(response.second).optJSONObject(0) }.getOrNull()
+            ?: return@withContext GatewayResult(error = "Сервер не вернул обновлённый профиль.")
+        GatewayResult(value = row.toCloudUserProfile())
+    }
+
+    suspend fun uploadProfileAvatar(
+        session: SupabaseSession,
+        fileName: String,
+        mimeType: String,
+        bytes: ByteArray
+    ): GatewayResult<CloudUserProfile> = withContext(Dispatchers.IO) {
+        if (bytes.isEmpty()) return@withContext GatewayResult(error = "Файл изображения пустой.")
+        if (bytes.size > 5 * 1024 * 1024) return@withContext GatewayResult(error = "Аватар должен быть не больше 5 МБ.")
+        if (!mimeType.startsWith("image/")) return@withContext GatewayResult(error = "Для аватара выберите изображение.")
+        val ext = when (mimeType.lowercase(Locale.ROOT)) {
+            "image/png" -> "png"
+            "image/webp" -> "webp"
+            "image/gif" -> "gif"
+            else -> "jpg"
+        }
+        val objectName = "${session.userId}/${java.util.UUID.randomUUID()}.$ext"
+        val encoded = objectName.split('/').joinToString("/") { enc(it) }
+        val uploadRequest = Request.Builder()
+            .url(projectUrl.trimEnd('/') + "/storage/v1/object/pulse-avatars/$encoded")
+            .header("apikey", publishableKey)
+            .header("Authorization", "Bearer ${session.accessToken}")
+            .header("x-upsert", "false")
+            .header("Content-Type", mimeType)
+            .post(bytes.toRequestBody(mimeType.toMediaType()))
+            .build()
+        val uploadResult = try {
+            client.newCall(uploadRequest).execute().use { it.code to (it.body?.string().orEmpty()) }
+        } catch (error: Exception) {
+            0 to (error.message ?: "Ошибка загрузки аватара")
+        }
+        if (uploadResult.first !in 200..299) return@withContext GatewayResult(error = errorMessage(uploadResult.second))
+        val publicUrl = projectUrl.trimEnd('/') + "/storage/v1/object/public/pulse-avatars/$encoded"
+        val update = request(
+            "PATCH", "rest/v1/profiles?id=eq.${enc(session.userId)}",
+            session = session,
+            body = JSONObject().put("avatar_url", publicUrl),
+            prefer = "return=representation"
+        )
+        if (update.first !in 200..299) return@withContext GatewayResult(error = "Аватар загружен, но профиль не обновлён: ${errorMessage(update.second)}")
+        val row = runCatching { JSONArray(update.second).optJSONObject(0) }.getOrNull()
+            ?: return@withContext GatewayResult(error = "Не удалось прочитать обновлённый профиль.")
+        GatewayResult(value = row.toCloudUserProfile())
     }
 
     suspend fun loadChats(session: SupabaseSession): GatewayResult<List<ChatUi>> = withContext(Dispatchers.IO) {
@@ -673,6 +763,14 @@ class SupabaseGateway(
     private fun enc(value: String): String = URLEncoder.encode(value, "UTF-8")
 
 }
+
+private fun JSONObject.toCloudUserProfile() = CloudUserProfile(
+    id = optString("id"),
+    displayName = optString("display_name").ifBlank { "Пользователь" },
+    username = optString("username").takeIf { it.isNotBlank() && it != "null" },
+    bio = optString("bio").takeIf { it.isNotBlank() && it != "null" },
+    avatarUrl = optString("avatar_url").takeIf { it.isNotBlank() && it != "null" }
+)
 
 private fun parseCloudEpoch(value: String): Long {
     val patterns = listOf(

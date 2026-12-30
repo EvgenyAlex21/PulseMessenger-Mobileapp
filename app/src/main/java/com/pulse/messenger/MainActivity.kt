@@ -117,10 +117,12 @@ import com.pulse.messenger.data.LocalMessengerStore
 import com.pulse.messenger.data.MainTab
 import com.pulse.messenger.data.MessageUi
 import com.pulse.messenger.data.MessageReaction
+import com.pulse.messenger.data.ProfileRules
 import com.pulse.messenger.cloud.PulseAuthScreen
 import com.pulse.messenger.cloud.CloudNewChatDialog
 import com.pulse.messenger.cloud.SecureSessionStore
 import com.pulse.messenger.cloud.SupabaseGateway
+import com.pulse.messenger.cloud.CloudUserProfile
 import com.pulse.messenger.cloud.SupabaseSession
 import java.util.UUID
 import java.io.File
@@ -277,6 +279,10 @@ private fun MessengerApp(
     var showOnlineStatus by remember(session?.userId) { mutableStateOf(true) }
     var showLastSeen by remember(session?.userId) { mutableStateOf(true) }
     var privacyLoaded by remember(session?.userId) { mutableStateOf(session == null) }
+    var ownProfile by remember(session?.userId) { mutableStateOf<CloudUserProfile?>(null) }
+    var profileSaving by remember { mutableStateOf(false) }
+    var profileSaveRevision by remember { mutableStateOf(0) }
+    var avatarUploading by remember { mutableStateOf(false) }
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { }
@@ -319,6 +325,16 @@ private fun MessengerApp(
                 showLastSeen = settings.showLastSeen
             }
             privacyLoaded = true
+        }
+    }
+
+    LaunchedEffect(session?.userId) {
+        ownProfile = null
+        val active = session ?: return@LaunchedEffect
+        val profileResult = gateway?.loadOwnProfile(active)
+        ownProfile = profileResult?.value
+        profileResult?.error?.let { error ->
+            Toast.makeText(context, "Не удалось загрузить профиль: $error", Toast.LENGTH_LONG).show()
         }
     }
 
@@ -391,6 +407,42 @@ private fun MessengerApp(
     val documentPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         val chatId = selectedChatId
         if (uri != null && chatId != null) uploadSelectedUri(uri, chatId)
+    }
+
+    val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val active = session
+        val api = gateway
+        if (uri != null && active != null && api != null) {
+            scope.launch {
+                avatarUploading = true
+                try {
+                    val mime = context.contentResolver.getType(uri) ?: "image/jpeg"
+                    val fileName = runCatching {
+                        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                            if (cursor.moveToFirst()) cursor.getString(0) else null
+                        }
+                    }.getOrNull() ?: "avatar"
+                    val declaredSize = withContext(Dispatchers.IO) {
+                        context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length }
+                    } ?: -1L
+                    if (declaredSize > 5L * 1024L * 1024L) throw IllegalArgumentException("Аватар должен быть не больше 5 МБ.")
+                    val bytes = withContext(Dispatchers.IO) {
+                        context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    } ?: throw IllegalStateException("Не удалось прочитать изображение.")
+                    val result = api.uploadProfileAvatar(active, fileName, mime, bytes)
+                    if (result.value != null) {
+                        ownProfile = result.value
+                        Toast.makeText(context, "Фотография профиля обновлена", Toast.LENGTH_SHORT).show()
+                    } else {
+                        Toast.makeText(context, "Не удалось обновить фотографию: ${result.error}", Toast.LENGTH_LONG).show()
+                    }
+                } catch (error: Exception) {
+                    Toast.makeText(context, error.message ?: "Ошибка загрузки аватара", Toast.LENGTH_LONG).show()
+                } finally {
+                    avatarUploading = false
+                }
+            }
+        }
     }
 
     fun startVoiceRecording() {
@@ -833,6 +885,31 @@ private fun MessengerApp(
                     )
                     MainTab.PROFILE -> ProfileScreen(
                         email = session?.email,
+                        profile = ownProfile,
+                        profileSaving = profileSaving,
+                        profileSaveRevision = profileSaveRevision,
+                        avatarUploading = avatarUploading,
+                        onPickAvatar = { avatarPicker.launch(arrayOf("image/*")) },
+                        onProfileSave = { name, username, bio ->
+                            val active = session
+                            val api = gateway
+                            if (active == null || api == null) {
+                                Toast.makeText(context, "Редактирование профиля доступно после входа в облачный аккаунт.", Toast.LENGTH_LONG).show()
+                            } else {
+                                scope.launch {
+                                    profileSaving = true
+                                    val result = api.updateOwnProfile(active, name, username, bio)
+                                    if (result.value != null) {
+                                        ownProfile = result.value
+                                        profileSaveRevision += 1
+                                        Toast.makeText(context, "Профиль сохранён", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        Toast.makeText(context, "Не удалось сохранить профиль: ${result.error}", Toast.LENGTH_LONG).show()
+                                    }
+                                    profileSaving = false
+                                }
+                            }
+                        },
                         showOnlineStatus = showOnlineStatus,
                         showLastSeen = showLastSeen,
                         onPrivacyChanged = { online, lastSeen ->
@@ -1611,6 +1688,12 @@ private fun CallsScreen(onCall: (String) -> Unit) {
 @Composable
 private fun ProfileScreen(
     email: String? = null,
+    profile: CloudUserProfile? = null,
+    profileSaving: Boolean = false,
+    profileSaveRevision: Int = 0,
+    avatarUploading: Boolean = false,
+    onPickAvatar: () -> Unit = {},
+    onProfileSave: (String, String, String) -> Unit = { _, _, _ -> },
     showOnlineStatus: Boolean = true,
     showLastSeen: Boolean = true,
     onPrivacyChanged: (Boolean, Boolean) -> Unit = { _, _ -> },
@@ -1619,6 +1702,15 @@ private fun ProfileScreen(
 ) {
     var notifications by remember { mutableStateOf(true) }
     var saveMedia by remember { mutableStateOf(false) }
+    var showEditProfile by remember { mutableStateOf(false) }
+    var editName by remember(profile?.id, profile?.displayName) { mutableStateOf(profile?.displayName.orEmpty()) }
+    var editUsername by remember(profile?.id, profile?.username) { mutableStateOf(profile?.username.orEmpty()) }
+    var editBio by remember(profile?.id, profile?.bio) { mutableStateOf(profile?.bio.orEmpty()) }
+
+    LaunchedEffect(profileSaveRevision) {
+        if (profileSaveRevision > 0) showEditProfile = false
+    }
+
     Column(modifier = Modifier.fillMaxSize()) {
         Text("Профиль", modifier = Modifier.padding(start = 20.dp, top = 20.dp, bottom = 18.dp), color = PulseInk, fontSize = 26.sp, fontWeight = FontWeight.Bold)
         Card(
@@ -1626,16 +1718,59 @@ private fun ProfileScreen(
             colors = CardDefaults.cardColors(containerColor = Color.White),
             shape = RoundedCornerShape(22.dp)
         ) {
-            Row(Modifier.fillMaxWidth().padding(17.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(modifier = Modifier.size(64.dp).clip(CircleShape).background(PulsePrimary), contentAlignment = Alignment.Center) {
-                    Text("Р", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 27.sp)
+            Column(Modifier.fillMaxWidth().padding(17.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier.size(72.dp).clip(CircleShape).background(PulsePrimary).clickable { onPickAvatar() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        val avatarUrl = profile?.avatarUrl
+                        if (!avatarUrl.isNullOrBlank()) {
+                            AsyncImage(
+                                model = avatarUrl,
+                                contentDescription = "Фото профиля",
+                                modifier = Modifier.fillMaxSize(),
+                                contentScale = ContentScale.Crop
+                            )
+                        } else {
+                            Text(
+                                profile?.displayName?.firstOrNull()?.uppercase() ?: email?.firstOrNull()?.uppercase() ?: "П",
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 27.sp
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(14.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(profile?.displayName ?: email ?: "Ваш профиль", color = PulseInk, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            profile?.username?.let { "@$it" } ?: if (email != null) "Облачный аккаунт Pulse" else "Локальный демо-профиль",
+                            color = PulseMuted,
+                            fontSize = 12.sp
+                        )
+                    }
+                    IconButton(onClick = {
+                        editName = profile?.displayName.orEmpty()
+                        editUsername = profile?.username.orEmpty()
+                        editBio = profile?.bio.orEmpty()
+                        showEditProfile = true
+                    }, enabled = profile != null) {
+                        Icon(Icons.Default.Edit, contentDescription = "Редактировать профиль", tint = PulsePrimary)
+                    }
                 }
-                Spacer(Modifier.width(14.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(email ?: "Ваш профиль", color = PulseInk, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                    Text(if (email != null) "Облачный аккаунт Pulse" else "Настройте имя и фотографию", color = PulseMuted, fontSize = 11.sp)
+                if (!profile?.bio.isNullOrBlank()) {
+                    Text(profile?.bio.orEmpty(), modifier = Modifier.padding(top = 12.dp), color = PulseInk, fontSize = 13.sp)
                 }
-                Icon(Icons.Default.Edit, contentDescription = "Редактировать", tint = PulsePrimary)
+                Row(modifier = Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = onPickAvatar, enabled = profile != null && !avatarUploading) {
+                        Text(if (avatarUploading) "Загружаем фото…" else "Изменить фотографию")
+                    }
+                    Spacer(Modifier.weight(1f))
+                    if (profile == null && email != null) {
+                        Text("Загрузка профиля…", color = PulseMuted, fontSize = 10.sp)
+                    }
+                }
             }
         }
         Text("НАСТРОЙКИ", modifier = Modifier.padding(start = 21.dp, top = 22.dp, bottom = 8.dp), color = PulseMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
@@ -1663,10 +1798,55 @@ private fun ProfileScreen(
             }
         }
         Text(
-            if (email != null) "Чаты и сообщения загружаются из Supabase." else "Демо-переписка хранится локально на этом устройстве.",
+            if (email != null) "Профиль, чаты и сообщения синхронизируются через Supabase." else "Демо-переписка хранится локально на этом устройстве.",
             modifier = Modifier.fillMaxWidth().padding(18.dp),
             color = PulseMuted,
             fontSize = 11.sp
+        )
+    }
+
+    if (showEditProfile) {
+        AlertDialog(
+            onDismissRequest = { if (!profileSaving) showEditProfile = false },
+            title = { Text("Редактировать профиль") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                    OutlinedTextField(
+                        value = editName,
+                        onValueChange = { editName = it.take(50) },
+                        label = { Text("Имя") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = editUsername,
+                        onValueChange = { editUsername = ProfileRules.normalizeUsername(it).filter { ch -> ch in 'a'..'z' || ch in '0'..'9' || ch == '_' }.take(24) },
+                        label = { Text("Username") },
+                        leadingIcon = { Text("@") },
+                        supportingText = { Text("3–24 символа: латиница, цифры и _") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = editBio,
+                        onValueChange = { editBio = it.take(160) },
+                        label = { Text("О себе") },
+                        supportingText = { Text("${editBio.length}/160") },
+                        minLines = 2,
+                        maxLines = 3,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { onProfileSave(editName, editUsername, editBio) },
+                    enabled = !profileSaving && editName.isNotBlank() && editUsername.length in 3..24
+                ) { Text(if (profileSaving) "Сохраняем…" else "Сохранить") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showEditProfile = false }, enabled = !profileSaving) { Text("Отмена") }
+            }
         )
     }
 }
