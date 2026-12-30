@@ -1,0 +1,26 @@
+name: Supabase MFA guard tests
+
+on:
+  push:
+    paths:
+      - "backend/supabase/functions/_shared/mfa.ts"
+      - "backend/supabase/functions/**/index.ts"
+      - "backend/tests/mfa_edge_guard.test.ts"
+      - ".github/workflows/supabase-mfa-guard.yml"
+  pull_request:
+    paths:
+      - "backend/supabase/functions/_shared/mfa.ts"
+      - "backend/supabase/functions/**/index.ts"
+      - "backend/tests/mfa_edge_guard.test.ts"
+      - ".github/workflows/supabase-mfa-guard.yml"
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - name: Run MFA assurance guard tests
+        run: deno test backend/tests/mfa_edge_guard.test.ts

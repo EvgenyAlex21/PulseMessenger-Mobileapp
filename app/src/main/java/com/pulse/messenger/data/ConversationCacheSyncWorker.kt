@@ -1,9 +1,12 @@
 package com.pulse.messenger.data
 
+import com.pulse.messenger.cloud.*
+
 import android.content.Context
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingWorkPolicy
+import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
@@ -16,6 +19,7 @@ import com.pulse.messenger.cloud.SessionRefreshOutcome
 import com.pulse.messenger.cloud.SupabaseGateway
 import com.pulse.messenger.media.MediaCacheManager
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.withContext
 
 /** Hydrates a bounded encrypted offline history on connectivity; it never stores cloud tokens. */
 class ConversationCacheSyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
@@ -40,7 +44,7 @@ class ConversationCacheSyncWorker(context: Context, params: WorkerParameters) : 
         val protectedChats = chats.filter { it.isE2EProtected }
         if (protectedChats.isNotEmpty()) {
             val protectedPaths = protectedChats.flatMap { protected ->
-                cache.loadMessages(session.userId, protected.id).flatMap { message ->
+                cache.loadMessages(session.userId, protected.id).orEmpty().flatMap { message ->
                     (message.attachments + listOfNotNull(message.attachment)).map { it.storagePath }
                 }
             }.toSet()
@@ -56,8 +60,8 @@ class ConversationCacheSyncWorker(context: Context, params: WorkerParameters) : 
         val end = minOf(chats.size, offset + MAX_CHATS_PER_RUN)
         for (chat in chats.subList(offset, end)) {
             val firstPageResult = api.loadMessages(session, chat.id, PAGE_SIZE)
-            var page = firstPageResult.value
-            if (page == null) {
+            val initialPage = firstPageResult.value
+            if (initialPage == null) {
                 if (firstPageResult.statusCode == 409) {
                     // Server marked the chat E2E protected: discard cached plaintext instead of
                     // continuing to expose a stale offline copy on this client.
@@ -70,6 +74,7 @@ class ConversationCacheSyncWorker(context: Context, params: WorkerParameters) : 
                     OutboxRetryPolicy.isRetryable(firstPageResult.error, firstPageResult.statusCode)) return Result.retry()
                 continue
             }
+            var page: List<MessageUi> = initialPage
             cachePageMedia(api, session, mediaCache, page)
             var merged = cache.mergeMessages(session.userId, chat.id, page)
             if (cache.hasCorruptStorage(session.userId)) return Result.failure()
@@ -85,8 +90,8 @@ class ConversationCacheSyncWorker(context: Context, params: WorkerParameters) : 
                     messageId = oldest.serverId.orEmpty()
                 )
                 val olderResult = api.loadOlderMessages(session, chat.id, cursor, PAGE_SIZE)
-                page = olderResult.value
-                if (page == null) {
+                val olderPage = olderResult.value
+                if (olderPage == null) {
                     if (olderResult.statusCode == 409) {
                         cache.clearChat(session.userId, chat.id)
                         break
@@ -95,7 +100,8 @@ class ConversationCacheSyncWorker(context: Context, params: WorkerParameters) : 
                         OutboxRetryPolicy.isRetryable(olderResult.error, olderResult.statusCode)) return Result.retry()
                     break
                 }
-                if (page.isEmpty()) break
+                if (olderPage.isEmpty()) break
+                page = olderPage
                 cachePageMedia(api, session, mediaCache, page)
                 val before = merged.size
                 merged = cache.mergeMessages(session.userId, chat.id, page)
@@ -163,7 +169,7 @@ class ConversationCacheSyncWorker(context: Context, params: WorkerParameters) : 
                 .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
                 .addTag(UNIQUE).build()
             WorkManager.getInstance(context.applicationContext)
-                .enqueueUniquePeriodicWork(UNIQUE, ExistingWorkPolicy.KEEP, request)
+                .enqueueUniquePeriodicWork(UNIQUE, ExistingPeriodicWorkPolicy.KEEP, request)
         }
     }
 }

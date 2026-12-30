@@ -19,7 +19,7 @@ import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.Effects
 import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
-import androidx.media3.transformer.Presentation
+import androidx.media3.effect.Presentation
 import androidx.media3.transformer.Transformer
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
@@ -240,7 +240,7 @@ object MediaPreparation {
                 .onFailure { if (continuation.isActive) continuation.resumeWithException(it) }
         }
         check(output.isFile && output.length() > 0) { "Видеофайл не был подготовлен" }
-        PreparedFile(output, "video/mp4", output.name, originalSize)
+        return PreparedFile(output, "video/mp4", output.name, originalSize)
     }
 
     suspend fun readVideoDurationMs(context: Context, uri: Uri): Long = withContext(Dispatchers.IO) {

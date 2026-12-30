@@ -1,5 +1,7 @@
 package com.pulse.messenger.push
 
+import com.pulse.messenger.cloud.*
+
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -31,7 +33,7 @@ class PulseMessagingService : FirebaseMessagingService() {
         if (BuildConfig.FCM_CONFIGURED && BuildConfig.SUPABASE_URL.startsWith("https://")) {
             val storedSession = SecureSessionStore(this).read()
             if (storedSession != null) {
-                kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO).launch {
+                kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
                     val gateway = SupabaseGateway(BuildConfig.SUPABASE_URL, BuildConfig.SUPABASE_PUBLISHABLE_KEY)
                     val session = resolveSession(storedSession, gateway)
                     if (session != null) gateway.registerPushToken(session, token)
@@ -83,7 +85,6 @@ class PulseMessagingService : FirebaseMessagingService() {
             if (!NotificationSettingsCache.isMasterEnabled(this, userId)) return
             if (NotificationQuietHours.shouldSuppress(this, userId, eventType, deliverySettings.importance)) return
             val storedSession = SecureSessionStore(this).read()
-            val pendingResult = goAsync()
             kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO).launch {
                 try {
                 val gateway = if (BuildConfig.FCM_CONFIGURED && BuildConfig.SUPABASE_URL.startsWith("https://"))
@@ -101,15 +102,24 @@ class PulseMessagingService : FirebaseMessagingService() {
                         com.pulse.messenger.data.OutboxSyncWorker.enqueue(this@PulseMessagingService)
                     }
                 }
-                if (!NotificationSettingsCache.isMasterEnabled(this@PulseMessagingService, userId)) return@launch
-                if (NotificationQuietHours.shouldSuppress(this@PulseMessagingService, userId, eventType, deliverySettings.importance)) return@launch
-                val safeData = if (maskContent) data + mapOf(
-                    "title" to "Pulse Messenger",
-                    "body" to "Новое сообщение",
-                    "preview_masked" to "true"
-                ) else data
-                if (eventType == "incoming_call") showIncomingCall(safeData, deliverySettings)
-                else showCategoryNotification(safeData, eventType, deliverySettings)
+                val shouldDeliver = NotificationSettingsCache.isMasterEnabled(
+                    this@PulseMessagingService,
+                    userId
+                ) && !NotificationQuietHours.shouldSuppress(
+                    this@PulseMessagingService,
+                    userId,
+                    eventType,
+                    deliverySettings.importance
+                )
+                if (shouldDeliver) {
+                    val safeData = if (maskContent) data + mapOf(
+                        "title" to "Pulse Messenger",
+                        "body" to "Новое сообщение",
+                        "preview_masked" to "true"
+                    ) else data
+                    if (eventType == "incoming_call") showIncomingCall(safeData, deliverySettings)
+                    else showCategoryNotification(safeData, eventType, deliverySettings)
+                }
                 } catch (_: Exception) {
                     val safeData = data + mapOf("title" to "Pulse Messenger", "body" to "Новое сообщение", "preview_masked" to "true")
                     if (NotificationSettingsCache.isMasterEnabled(this@PulseMessagingService, userId) &&
@@ -117,7 +127,7 @@ class PulseMessagingService : FirebaseMessagingService() {
                         if (eventType == "incoming_call") showIncomingCall(safeData, deliverySettings)
                         else showCategoryNotification(safeData, eventType, deliverySettings)
                     }
-                } finally { pendingResult.finish() }
+                }
             }
             return
         }
@@ -208,8 +218,7 @@ class PulseMessagingService : FirebaseMessagingService() {
         val caller = Person.Builder().setName(callerName).setImportant(true).build()
         val callStyle = NotificationCompat.CallStyle.forIncomingCall(caller, declinePending, acceptPending)
             .setIsVideo(callType == "video")
-            .setAnswerButtonColor(0xFF2DBE88.toInt())
-            .setDeclineButtonColor(0xFFB3261E.toInt())
+
         val fullScreenAllowed = if (Build.VERSION.SDK_INT >= 34) {
             getSystemService(NotificationManager::class.java)?.canUseFullScreenIntent() == true
         } else true

@@ -179,6 +179,11 @@ object HiddenChatVaultStore {
 
     private fun key(userId: String, chatId: String): SecretKey = keyByAlias(keyAlias(userId, chatId))
 
+    private fun deleteKey(alias: String) {
+        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        if (store.containsAlias(alias)) store.deleteEntry(alias)
+    }
+
     private fun keyByAlias(alias: String): SecretKey {
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         (store.getKey(alias, null) as? SecretKey)?.let { return it }

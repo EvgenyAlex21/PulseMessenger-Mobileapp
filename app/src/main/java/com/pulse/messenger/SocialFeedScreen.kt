@@ -1014,7 +1014,7 @@ private fun SocialPostCard(
                     Text("${post.shares}",color=FeedMuted,modifier=Modifier.padding(start=4.dp))
                 }
                 Spacer(Modifier.weight(1f))
-                Icon(Icons.Default.Visibility,color=FeedMuted,contentDescription=null,modifier=Modifier.size(14.dp))
+                Icon(Icons.Default.Visibility,tint=FeedMuted,contentDescription=null,modifier=Modifier.size(14.dp))
                 Text("${post.views}",color=FeedMuted,fontSize=10.sp,modifier=Modifier.padding(start=3.dp))
             }
             if (commentsExpanded) {

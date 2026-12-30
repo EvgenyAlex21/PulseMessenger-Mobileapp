@@ -1,5 +1,7 @@
 package com.pulse.messenger.calls
 
+import com.pulse.messenger.cloud.*
+
 import android.Manifest
 import android.content.pm.PackageManager
 import android.app.Activity
@@ -24,7 +26,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CallEnd
 import androidx.compose.material.icons.filled.CameraAlt
-import androidx.compose.material.icons.filled.CameraOff
+import androidx.compose.material.icons.filled.VideocamOff
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material3.AlertDialog
@@ -55,8 +57,8 @@ import io.livekit.android.compose.ui.VideoTrackView
 import io.livekit.android.room.Room
 import io.livekit.android.RoomOptions
 import io.livekit.android.compose.state.rememberConnectionState
-import org.webrtc.RTCStatsCollectorCallback
-import org.webrtc.RTCStatsReport
+import livekit.org.webrtc.RTCStatsCollectorCallback
+import livekit.org.webrtc.RTCStatsReport
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.delay
@@ -72,7 +74,7 @@ import java.util.concurrent.atomic.AtomicReference
 /** Group conference UI backed by a real LiveKit Room and subscribed camera tracks. */
 @Composable
 fun GroupCallDialog(
-    credentials: SupabaseGateway.GroupRoomToken,
+    credentials: GroupRoomToken,
     roomTitle: String,
     gateway: SupabaseGateway,
     session: SupabaseSession,
@@ -83,7 +85,7 @@ fun GroupCallDialog(
     var showParticipants by remember { mutableStateOf(false) }
     var participantsLoading by remember { mutableStateOf(false) }
     var managementError by remember { mutableStateOf<String?>(null) }
-    var management by remember { mutableStateOf<SupabaseGateway.GroupCallManagementData?>(null) }
+    var management by remember { mutableStateOf<GroupCallManagementData?>(null) }
     var leaving by remember { mutableStateOf(false) }
     fun loadParticipants(action: String = "list", targetUserId: String? = null) {
         participantsLoading = true
@@ -400,7 +402,7 @@ private fun GroupCallRoomContent(room: Room, roomId: String, gateway: SupabaseGa
                     scope.launch { room.localParticipant.setCameraEnabled(cameraEnabled) }
                 }
             }) {
-                Icon(if (cameraEnabled) Icons.Default.CameraAlt else Icons.Default.CameraOff, contentDescription = null)
+                Icon(if (cameraEnabled) Icons.Default.CameraAlt else Icons.Default.VideocamOff, contentDescription = null)
                 Text(if (cameraEnabled) "Камера" else "Включить видео")
             }
             OutlinedButton(onClick = {

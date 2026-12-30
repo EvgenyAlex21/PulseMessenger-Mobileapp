@@ -184,7 +184,7 @@ object HistoryImportParser {
                 replyToSourceId = replyTo,
                 reactions = parseGenericReactions(row.optJSONArray("reactions")),
                 mediaPath = media,
-                mediaName = row.optString("file_name").ifBlank { media?.substringAfterLast('/') }.take(160),
+                mediaName = (row.optString("file_name").takeIf { it.isNotBlank() } ?: media?.substringAfterLast('/').orEmpty()).take(160),
                 mediaMime = mime
             )
         }

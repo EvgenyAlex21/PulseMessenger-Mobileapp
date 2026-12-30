@@ -1,5 +1,7 @@
 package com.pulse.messenger.music
 
+import com.pulse.messenger.cloud.*
+
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.content.ComponentName

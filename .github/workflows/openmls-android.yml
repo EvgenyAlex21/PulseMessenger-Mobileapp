@@ -1,0 +1,74 @@
+name: OpenMLS native core
+
+on:
+  push:
+    paths:
+      - "native/mls-core/**"
+      - "rust-toolchain.toml"
+      - ".github/workflows/openmls-android.yml"
+  pull_request:
+    paths:
+      - "native/mls-core/**"
+      - "rust-toolchain.toml"
+      - ".github/workflows/openmls-android.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  host-tests:
+    name: Host MLS tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned Rust toolchain
+        run: rustup show active-toolchain
+      - name: Check formatting
+        run: cargo fmt --manifest-path native/mls-core/Cargo.toml -- --check
+      - name: Resolve and freeze dependency graph for this run
+        run: cargo generate-lockfile --manifest-path native/mls-core/Cargo.toml
+      - name: Run OpenMLS integration tests
+        run: cargo test --manifest-path native/mls-core/Cargo.toml --locked
+      - name: Upload generated Cargo lockfile
+        uses: actions/upload-artifact@v4
+        with:
+          name: pulse-mls-cargo-lock
+          path: native/mls-core/Cargo.lock
+          if-no-files-found: error
+
+  android-abi-build:
+    name: Android ABI cross-compile (build-only)
+    runs-on: ubuntu-24.04
+    needs: host-tests
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download lockfile from host test job
+        uses: actions/download-artifact@v4
+        with:
+          name: pulse-mls-cargo-lock
+          path: native/mls-core
+      - name: Install Android SDK and NDK
+        uses: android-actions/setup-android@v3
+      - name: Install pinned NDK
+        run: |
+          yes | sdkmanager --licenses >/dev/null
+          sdkmanager "ndk;27.2.12479018"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+      - name: Install Android Rust targets
+        run: rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android i686-linux-android
+      - name: Install pinned cargo-ndk
+        run: cargo install cargo-ndk --version 4.1.2 --locked
+      - name: Cross-compile all Android ABIs
+        env:
+          CARGO_NDK_PLATFORM: "24"
+        run: |
+          cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -t x86 \
+            -o "$RUNNER_TEMP/pulse-mls-jniLibs" build --release \
+            --manifest-path native/mls-core/Cargo.toml --locked
+      - name: Upload Android native libraries
+        uses: actions/upload-artifact@v4
+        with:
+          name: pulse-mls-android-native-build
+          path: ${{ runner.temp }}/pulse-mls-jniLibs/**
+          if-no-files-found: error

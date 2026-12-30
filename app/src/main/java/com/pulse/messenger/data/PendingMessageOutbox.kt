@@ -616,7 +616,7 @@ class PendingMessageOutbox(context: Context) {
         val encryptedPart = if (isV2) parts[2] else parts[1]
         val iv = Base64.decode(ivPart, Base64.NO_WRAP)
         val encrypted = Base64.decode(encryptedPart, Base64.NO_WRAP)
-        try {
+        return try {
             require(iv.size == 12 && encrypted.size >= 16) { "Неверная длина зашифрованного конверта." }
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, iv))

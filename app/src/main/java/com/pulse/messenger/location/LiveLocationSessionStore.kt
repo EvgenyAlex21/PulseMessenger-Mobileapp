@@ -21,7 +21,7 @@ class LiveLocationSessionStore(context: Context) {
         return runCatching {
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.ENCRYPT_MODE, key())
-            cipher.updateAAD(AAD)
+            cipher.updateAAD(AAD.toByteArray(Charsets.UTF_8))
             val clear = JSONObject().put("session_id", sessionId)
                 .put("expires_at", expiresAtEpochMs).put("record_route", recordRoute)
                 .toString().toByteArray(Charsets.UTF_8)
@@ -39,7 +39,7 @@ class LiveLocationSessionStore(context: Context) {
             require(packed.size in 29..4096)
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, packed.copyOfRange(0, 12)))
-            cipher.updateAAD(AAD)
+            cipher.updateAAD(AAD.toByteArray(Charsets.UTF_8))
             val root = JSONObject(String(cipher.doFinal(packed.copyOfRange(12, packed.size)), Charsets.UTF_8))
             val id = root.getString("session_id")
             val expiry = root.getLong("expires_at")

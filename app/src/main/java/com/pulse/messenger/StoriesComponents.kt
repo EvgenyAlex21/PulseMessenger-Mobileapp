@@ -351,10 +351,10 @@ fun StoryViewerDialog(
                         Text(if(story.isMine) "Ваша история · ${story.viewsCount} просмотров" else "История · 24 часа",color=Color.LightGray,fontSize=10.sp)
                     }
                     if(story.isMine) {
-                        IconButton(onClick=onLoadViewers){Icon(Icons.Default.Visibility,color=Color.White,contentDescription="Зрители")}
-                        IconButton(onClick=onArchive){Icon(Icons.Default.Archive,color=Color.White,contentDescription="В архив")}
+                        IconButton(onClick=onLoadViewers){Icon(Icons.Default.Visibility,tint=Color.White,contentDescription="Зрители")}
+                        IconButton(onClick=onArchive){Icon(Icons.Default.Archive,tint=Color.White,contentDescription="В архив")}
                     }
-                    IconButton(onClick=onDismiss){Icon(Icons.Default.Close,color=Color.White,contentDescription="Закрыть")}
+                    IconButton(onClick=onDismiss){Icon(Icons.Default.Close,tint=Color.White,contentDescription="Закрыть")}
                 }
                 Box(Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color.Black),contentAlignment=Alignment.Center) {
                     when {
