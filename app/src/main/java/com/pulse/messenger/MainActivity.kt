@@ -2127,9 +2127,39 @@ private fun ChatScreen(
     var actionTarget by remember(chat.id) { mutableStateOf<MessageUi?>(null) }
     var editTarget by remember(chat.id) { mutableStateOf<MessageUi?>(null) }
     var editDraft by remember(chat.id) { mutableStateOf("") }
+    var isChatSearchOpen by remember(chat.id) { mutableStateOf(false) }
+    var chatSearchQuery by remember(chat.id) { mutableStateOf("") }
+    var selectedSearchMatch by remember(chat.id) { mutableStateOf(0) }
+    var highlightedMessageId by remember(chat.id) { mutableStateOf<Long?>(null) }
     val listState = rememberLazyListState()
+    val searchScope = rememberCoroutineScope()
+    val chatSearchMatches = remember(chat.messages, chatSearchQuery) {
+        val query = chatSearchQuery.trim()
+        if (query.length < 2) emptyList()
+        else chat.messages.mapIndexedNotNull { index, message ->
+            if (message.text.contains(query, ignoreCase = true) ||
+                (message.attachment?.fileName?.contains(query, ignoreCase = true) == true)) index else null
+        }
+    }
     LaunchedEffect(chat.messages.size) {
-        if (chat.messages.isNotEmpty()) listState.animateScrollToItem(chat.messages.lastIndex)
+        if (chat.messages.isNotEmpty() && highlightedMessageId == null) {
+            listState.animateScrollToItem(chat.messages.lastIndex + 1)
+        }
+    }
+    LaunchedEffect(chatSearchMatches) {
+        selectedSearchMatch = 0
+    }
+
+    fun navigateToSearchMatch(matchPosition: Int) {
+        if (chatSearchMatches.isNotEmpty()) {
+            val safePosition = ((matchPosition % chatSearchMatches.size) + chatSearchMatches.size) % chatSearchMatches.size
+            selectedSearchMatch = safePosition
+            val messageIndex = chatSearchMatches[safePosition]
+            highlightedMessageId = chat.messages[messageIndex].id
+            searchScope.launch {
+                listState.animateScrollToItem(messageIndex + 1)
+            }
+        }
     }
 
     Column(modifier = Modifier.fillMaxSize().background(PulseBackground)) {
@@ -2156,7 +2186,56 @@ private fun ChatScreen(
                 IconButton(onClick = onGroupCall) { Icon(Icons.Default.Groups, contentDescription = "Групповой звонок", tint = PulsePrimary) }
                 IconButton(onClick = onGroupInfo) { Icon(Icons.Default.Info, contentDescription = "Участники и настройки группы", tint = PulsePrimary) }
             }
+            IconButton(onClick = { isChatSearchOpen = !isChatSearchOpen; if (!isChatSearchOpen) { chatSearchQuery = ""; highlightedMessageId = null } }) {
+                Icon(Icons.Default.Search, contentDescription = "Поиск в переписке", tint = if (isChatSearchOpen) PulsePrimary else PulseMuted)
+            }
             IconButton(onClick = { }) { Icon(Icons.Default.MoreVert, contentDescription = "Ещё", tint = PulseMuted) }
+        }
+
+        if (isChatSearchOpen) {
+            Column(
+                Modifier.fillMaxWidth().background(Color.White).padding(horizontal = 12.dp, vertical = 7.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                OutlinedTextField(
+                    value = chatSearchQuery,
+                    onValueChange = { chatSearchQuery = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    placeholder = { Text("Найти в этой переписке…", fontSize = 13.sp) },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    trailingIcon = {
+                        if (chatSearchQuery.isNotEmpty()) IconButton(onClick = {
+                            chatSearchQuery = ""
+                            highlightedMessageId = null
+                        }) { Icon(Icons.Default.Close, contentDescription = "Очистить") }
+                    },
+                    shape = RoundedCornerShape(13.dp)
+                )
+                if (chatSearchQuery.trim().length >= 2) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            if (chatSearchMatches.isEmpty()) "Совпадений нет"
+                            else "${selectedSearchMatch + 1} из ${chatSearchMatches.size}",
+                            color = PulseMuted, fontSize = 11.sp, modifier = Modifier.weight(1f)
+                        )
+                        TextButton(
+                            onClick = { navigateToSearchMatch(selectedSearchMatch - 1) },
+                            enabled = chatSearchMatches.isNotEmpty()
+                        ) { Text("↑ Ранее") }
+                        TextButton(
+                            onClick = { navigateToSearchMatch(selectedSearchMatch + 1) },
+                            enabled = chatSearchMatches.isNotEmpty()
+                        ) { Text("Позже ↓") }
+                    }
+                    Text(
+                        "Поиск выполняется по уже загруженной истории сообщений.",
+                        color = PulseMuted, fontSize = 10.sp
+                    )
+                } else {
+                    Text("Введите минимум два символа.", color = PulseMuted, fontSize = 10.sp)
+                }
+            }
         }
 
         chat.messages.filter { it.pinned }.take(3).forEachIndexed { index, pinned ->
@@ -2197,12 +2276,21 @@ private fun ChatScreen(
                         }
                     }
                     items(chat.messages, key = { it.id }) { message ->
-                        MessageBubble(
-                            message = message,
-                            onOpenAttachment = onOpenAttachment,
-                            onLongClick = { actionTarget = it },
-                            onReaction = { target, emoji -> onReactMessage(target, emoji) }
-                        )
+                        Box(
+                            Modifier.fillMaxWidth()
+                                .background(
+                                    if (highlightedMessageId == message.id) Color(0xFFFFF0C2) else Color.Transparent,
+                                    RoundedCornerShape(15.dp)
+                                )
+                                .padding(if (highlightedMessageId == message.id) 3.dp else 0.dp)
+                        ) {
+                            MessageBubble(
+                                message = message,
+                                onOpenAttachment = onOpenAttachment,
+                                onLongClick = { actionTarget = it },
+                                onReaction = { target, emoji -> onReactMessage(target, emoji) }
+                            )
+                        }
                     }
                 }
             }
