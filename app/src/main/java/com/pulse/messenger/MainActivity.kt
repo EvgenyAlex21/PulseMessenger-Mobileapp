@@ -75,6 +75,8 @@ import androidx.compose.material.icons.filled.VideoCall
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material3.AlertDialog
 import androidx.compose.ui.window.Dialog
 import androidx.compose.material3.Card
@@ -136,6 +138,7 @@ import com.pulse.messenger.cloud.ChannelMessageUi
 import com.pulse.messenger.cloud.ChannelMemberUi
 import com.pulse.messenger.cloud.AppNotificationUi
 import com.pulse.messenger.cloud.NotificationPreferenceUi
+import com.pulse.messenger.cloud.GlobalSearchResultUi
 import com.pulse.messenger.cloud.FriendUi
 import com.pulse.messenger.cloud.FriendRequestUi
 import com.pulse.messenger.cloud.SocialPostUi
@@ -311,6 +314,7 @@ private fun MessengerApp(
     var callHistory by remember(session?.userId) { mutableStateOf<List<CallHistoryItem>>(emptyList()) }
     var selectedChatId by remember { mutableStateOf(initialChatId) }
     var currentTab by remember { mutableStateOf(MainTab.CHATS) }
+    var showGlobalSearch by remember { mutableStateOf(false) }
     var showNewChat by remember { mutableStateOf(false) }
     var cloudChatIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -1041,12 +1045,28 @@ private fun MessengerApp(
                         }
                     }
                 )
+            } else if (showGlobalSearch && gateway != null && session != null) {
+                GlobalSearchScreen(
+                    gateway = gateway,
+                    session = session,
+                    onClose = { showGlobalSearch = false },
+                    onSelect = { result ->
+                        showGlobalSearch = false
+                        when (result.type) {
+                            "message", "chat" -> { selectedChatId = result.parentId; currentTab = MainTab.CHATS }
+                            "social_post" -> currentTab = MainTab.FEED
+                            "channel", "channel_message" -> currentTab = MainTab.CHANNELS
+                            "profile" -> currentTab = MainTab.CONTACTS
+                        }
+                    }
+                )
             } else {
                 when (currentTab) {
                     MainTab.CHATS -> ChatListScreen(
                         chats = chats,
                         onOpen = { selectedChatId = it.id },
-                        onNewChat = { showNewChat = true }
+                        onNewChat = { showNewChat = true },
+                        onGlobalSearch = { showGlobalSearch = true }
                     )
                     MainTab.CHANNELS -> if (session != null && gateway != null) {
                         ChannelsScreen(gateway = gateway, session = session)
@@ -1838,7 +1858,8 @@ private fun FriendHubScreen(
 private fun ChatListScreen(
     chats: List<ChatUi>,
     onOpen: (ChatUi) -> Unit,
-    onNewChat: () -> Unit
+    onNewChat: () -> Unit,
+    onGlobalSearch: () -> Unit
 ) {
     var search by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf("Все") }
@@ -1869,6 +1890,9 @@ private fun ChatListScreen(
             Column(modifier = Modifier.weight(1f)) {
                 Text("pulse", color = PulseInk, fontSize = 25.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = (-1).sp)
                 Text("Твои люди. Твои разговоры.", color = PulseMuted, fontSize = 11.sp)
+            }
+            IconButton(onClick = onGlobalSearch) {
+                Icon(Icons.Default.Search, contentDescription = "Поиск по Pulse", tint = PulsePrimary)
             }
             IconButton(onClick = onNewChat) {
                 Icon(Icons.Default.Edit, contentDescription = "Создать чат", tint = PulsePrimary)
@@ -2802,6 +2826,134 @@ private fun avatarColor(seed: String): Color {
     return palette[index]
 }
 
+
+@Composable
+private fun GlobalSearchScreen(
+    gateway: SupabaseGateway,
+    session: SupabaseSession,
+    onClose: () -> Unit,
+    onSelect: (GlobalSearchResultUi) -> Unit
+) {
+    var query by remember { mutableStateOf("") }
+    var results by remember { mutableStateOf<List<GlobalSearchResultUi>>(emptyList()) }
+    var loading by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var filter by remember { mutableStateOf("Всё") }
+    val scope = rememberCoroutineScope()
+
+    LaunchedEffect(query, session.userId) {
+        val clean = query.trim()
+        if (clean.length < 2) {
+            results = emptyList()
+            loading = false
+            error = null
+        } else {
+            delay(350)
+            loading = true
+            val response = gateway.searchEverything(session, clean)
+            results = response.value.orEmpty()
+            error = response.error
+            loading = false
+        }
+    }
+
+    val filters = listOf("Всё", "Сообщения", "Чаты", "Лента", "Каналы", "Люди")
+    val filtered = results.filter { item ->
+        when (filter) {
+            "Сообщения" -> item.type == "message"
+            "Чаты" -> item.type == "chat"
+            "Лента" -> item.type == "social_post"
+            "Каналы" -> item.type == "channel" || item.type == "channel_message"
+            "Люди" -> item.type == "profile"
+            else -> true
+        }
+    }
+
+    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 10.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onClose) {
+                Icon(Icons.Default.ArrowBack, contentDescription = "Назад", tint = PulseInk)
+            }
+            Text("Поиск по Pulse", color = PulseInk, fontSize = 21.sp, fontWeight = FontWeight.Bold)
+        }
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            placeholder = { Text("Сообщения, люди, каналы, публикации") },
+            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+            trailingIcon = {
+                if (query.isNotBlank()) IconButton(onClick = { query = "" }) {
+                    Icon(Icons.Default.Close, contentDescription = "Очистить")
+                }
+            },
+            shape = RoundedCornerShape(16.dp)
+        )
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            filters.forEach { option ->
+                Surface(
+                    color = if (filter == option) PulsePrimary else Color.White,
+                    shape = RoundedCornerShape(24.dp),
+                    border = if (filter == option) null else androidx.compose.foundation.BorderStroke(1.dp, PulseLine),
+                    modifier = Modifier.clickable { filter = option }
+                ) {
+                    Text(option, color = if (filter == option) Color.White else PulseMuted,
+                        fontSize = 12.sp, modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp))
+                }
+            }
+        }
+        when {
+            query.trim().length < 2 -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text("Введите минимум два символа для поиска.", color = PulseMuted, fontSize = 13.sp)
+            }
+            loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                androidx.compose.material3.CircularProgressIndicator()
+            }
+            error != null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text(error.orEmpty(), color = Color(0xFFB3261E), fontSize = 13.sp)
+            }
+            filtered.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text(if (results.isEmpty()) "Ничего не найдено." else "В этой категории результатов нет.",
+                    color = PulseMuted, fontSize = 13.sp)
+            }
+            else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(filtered, key = { "${it.type}:${it.id}" }) { item ->
+                    Card(
+                        modifier = Modifier.fillMaxWidth().clickable { onSelect(item) },
+                        shape = RoundedCornerShape(15.dp),
+                        colors = CardDefaults.cardColors(containerColor = Color.White)
+                    ) {
+                        Row(Modifier.fillMaxWidth().padding(13.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.size(38.dp).clip(CircleShape).background(Color(0xFFEAF0FF)),
+                                contentAlignment = Alignment.Center) {
+                                Icon(
+                                    when (item.type) {
+                                        "message", "chat" -> Icons.Default.Chat
+                                        "social_post" -> Icons.Default.Forum
+                                        "channel", "channel_message" -> Icons.Default.Groups
+                                        else -> Icons.Default.Person
+                                    },
+                                    contentDescription = null, tint = PulsePrimary
+                                )
+                            }
+                            Column(Modifier.weight(1f).padding(start = 11.dp)) {
+                                Text(item.title, color = PulseInk, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                Text(item.subtitle, color = PulseMuted, fontSize = 11.sp)
+                                if (item.preview.isNotBlank()) Text(item.preview, color = PulseInk,
+                                    fontSize = 12.sp, maxLines = 2, modifier = Modifier.padding(top = 4.dp))
+                            }
+                            Icon(Icons.Default.ChevronRight, contentDescription = null, tint = PulseMuted)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
 
 @Composable
 private fun NotificationCenterScreen(

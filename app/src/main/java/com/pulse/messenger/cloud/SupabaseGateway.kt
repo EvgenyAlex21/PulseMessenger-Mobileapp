@@ -48,6 +48,10 @@ data class ChannelMessageUi(val id: String, val authorName: String, val body: St
 data class ChannelMemberUi(val userId: String, val displayName: String, val username: String?, val role: String)
 data class AppNotificationUi(val id: String, val type: String, val title: String, val body: String, val targetId: String?, val isRead: Boolean, val createdAt: String)
 data class NotificationPreferenceUi(val eventType: String, val enabled: Boolean)
+data class GlobalSearchResultUi(
+    val type: String, val id: String, val title: String, val subtitle: String,
+    val preview: String, val createdAt: String, val parentId: String?
+)
 data class CloudUserProfile(
     val id: String,
     val displayName: String,
@@ -219,6 +223,26 @@ class SupabaseGateway(
         val row = runCatching { JSONArray(update.second).optJSONObject(0) }.getOrNull()
             ?: return@withContext GatewayResult(error = "Не удалось прочитать обновлённый профиль.")
         GatewayResult(value = row.toCloudUserProfile())
+    }
+
+    suspend fun searchEverything(session: SupabaseSession, query: String): GatewayResult<List<GlobalSearchResultUi>> = withContext(Dispatchers.IO) {
+        val clean = query.trim()
+        if (clean.length < 2) return@withContext GatewayResult(value = emptyList())
+        val response = request("POST", "rest/v1/rpc/search_pulse", session = session,
+            body = JSONObject().put("p_query", clean).put("p_limit", 80))
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        val array = runCatching { JSONArray(response.second) }.getOrElse {
+            return@withContext GatewayResult(error = "Не удалось разобрать результаты поиска.")
+        }
+        GatewayResult(value = (0 until array.length()).mapNotNull { i ->
+            val row = array.optJSONObject(i) ?: return@mapNotNull null
+            GlobalSearchResultUi(
+                type = row.optString("result_type"), id = row.optString("result_id"),
+                title = row.optString("title"), subtitle = row.optString("subtitle"),
+                preview = row.optString("preview"), createdAt = row.optString("created_at"),
+                parentId = row.optString("parent_id").takeIf { it.isNotBlank() && it != "null" }
+            )
+        })
     }
 
     suspend fun loadChats(session: SupabaseSession): GatewayResult<List<ChatUi>> = withContext(Dispatchers.IO) {

@@ -1,4 +1,4 @@
--- Pulse Messenger 1.0.0: per-category in-app notification preferences.
+-- Pulse Messenger 3.3.0: per-category in-app notification preferences.
 -- Apply after 20261226_notification_center.sql.
 
 create table if not exists public.app_notification_preferences (
