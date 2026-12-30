@@ -149,11 +149,11 @@ WEBRTC_TURN_URL=turn:turn.example.com:3478?transport=udp
 
 The Edge Function validates the Supabase access token and returns temporary username/credential values. The shared secret remains in Supabase secrets. Configure matching endpoint and shared secret on coturn. Consider both UDP and TCP/TLS TURN listeners, rate limits, monitoring and credential rotation for production.
 
-## 9. Фоновые звонки и демонстрация экрана (1.0.0)
+## 9. Фоновые звонки и демонстрация экрана (1.7.0)
 
 - После принятия/начала звонка Android запускает `PulseCallForegroundService` с foreground-service type `microphone` и, для видеозвонка, `camera`. Это позволяет продолжать звонок при сворачивании приложения, пока ОС разрешает соответствующие разрешения.
 - В демонстрации экрана сначала показывается системное окно MediaProjection. Только после согласия пользователя foreground service добавляет тип `mediaProjection`; системный индикатор захвата экрана остаётся видимым.
 - Разрешения `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_MICROPHONE`, `FOREGROUND_SERVICE_CAMERA`, `FOREGROUND_SERVICE_MEDIA_PROJECTION` объявлены в AndroidManifest. Не пытайтесь запускать захват экрана без системного согласия.
 - Уведомления о входящих звонках доставляются через webhook `call_sessions INSERT`. При нажатии «Ответить» приложение проверяет/запрашивает разрешения на микрофон и камеру и только затем принимает звонок. «Отклонить» отправляет переход статуса `rejected` в Supabase.
 - Полноэкранный запуск входящего вызова зависит от политики Android и разрешения `USE_FULL_SCREEN_INTENT`; если ОС не разрешает full-screen intent, остаётся уведомление с действиями.
-- Групповые WebRTC-конференции и SFU-маршрутизация не входят в 1.0.0. Текущая WebRTC-сессия остаётся 1:1.
+- Групповые WebRTC-конференции и SFU-маршрутизация не входят в 1.7.0. Текущая WebRTC-сессия остаётся 1:1.

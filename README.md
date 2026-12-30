@@ -165,7 +165,7 @@ pulse_messenger_android/
 ```
 
 
-## Pulse Messenger 1.0.0
+## Pulse Messenger 1.7.0
 
 ### Новое
 - Демонстрация экрана в активном видеозвонке через Android MediaProjection и замену outgoing WebRTC video track.
@@ -183,8 +183,36 @@ supabase functions deploy send-push --no-verify-jwt
 
 В Firebase оставьте `google-services.json` в `app/`. Убедитесь, что в Supabase Secrets настроены `FIREBASE_SERVICE_ACCOUNT` и `PULSE_WEBHOOK_SECRET`. Для фоновых звонков приложение использует foreground service; для демонстрации экрана Android каждый раз показывает системный диалог MediaProjection.
 
-### Ограничения 1.0.0
+### Ограничения 1.7.0
 - Текущая WebRTC-сессия по-прежнему 1:1. Групповая конференция с несколькими удалёнными участниками и SFU не включена.
 - Экран можно демонстрировать в видеозвонке, но нет отдельной панели миниатюр/удалённых участников.
 - Доставка full-screen call intent зависит от версии Android, разрешений и политики ОС. Если полноэкранный режим недоступен, уведомление всё равно содержит действия звонка.
 - APK не приложен; локальная сборка требует Android SDK и Gradle dependencies.
+
+
+## Pulse Messenger 1.0.0 — инфраструктура групповых звонков (SFU)
+
+В этой версии добавлена серверная основа для групповых конференций на LiveKit SFU:
+
+- `backend/migrations/20261226_group_calls_sfu.sql` создаёт комнаты групповых звонков и участников, включает RLS и запрещает клиентскую запись напрямую.
+- `backend/supabase/functions/start-group-call/` создаёт комнату только для авторизованного участника соответствующего чата.
+- `backend/supabase/functions/livekit-token/` проверяет авторизацию и членство в чате, затем выдаёт короткоживущий LiveKit JWT (10 минут). Постоянный API secret остаётся в Supabase Secrets.
+- `GroupCallModels.kt` содержит модели состояния конференции и участников.
+
+### Настройка LiveKit SFU
+
+1. Разверните собственный LiveKit Server или используйте LiveKit Cloud.
+2. В Supabase → Edge Functions → Secrets добавьте `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`. Не добавляйте `LIVEKIT_API_SECRET` в Android `secrets.properties` и не помещайте его в APK.
+3. Выполните `backend/migrations/20261226_group_calls_sfu.sql`.
+4. Разверните функции:
+
+```bash
+supabase functions deploy start-group-call
+supabase functions deploy livekit-token
+```
+
+5. Клиент сначала вызывает `start-group-call` с `chat_id`, затем `livekit-token` с возвращённым `room.id`. Полученные `server_url` и `token` предназначены для LiveKit SDK.
+
+### Честный статус 1.0.0
+
+Это серверная инфраструктура и контракты для перехода от 1:1 P2P к SFU. Android UI/LiveKit SDK ещё не подключены: групповые аудио-/видеозвонки не следует считать готовыми в этой версии. Следующий шаг — интегрировать LiveKit Android SDK в экран звонка, реализовать публикацию/подписку на треки, сетку участников, управление ролями и синхронизацию завершения комнаты.

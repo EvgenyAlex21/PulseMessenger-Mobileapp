@@ -1,7 +1,11 @@
 [functions.send-push]
-# The function validates its own X-Pulse-Webhook-Secret header because the
-# Supabase Database Webhook is authenticated with that shared secret.
 verify_jwt = false
 
 [functions.turn-credentials]
+verify_jwt = true
+
+[functions.livekit-token]
+verify_jwt = true
+
+[functions.start-group-call]
 verify_jwt = true
