@@ -280,9 +280,13 @@ Apply `backend/migrations/20261226_social_graph.sql` in the Supabase SQL Editor 
 Apply `backend/migrations/20261226_social_media.sql` after the social feed and comments migrations. It creates/configures the `pulse-social-media` Storage bucket, restricts uploads and deletes to the authenticated user's own folder, and extends the feed RPC with image metadata. The bucket is public-read so feed images can be rendered without expiring signed URLs; uploads remain authenticated. Supported formats: JPEG, PNG, WebP and GIF. Maximum upload size: 15 MB.
 
 
-### Pulse 1.0.0 — Stories
+### Pulse 2.5.0 — Stories
 1. Выполните миграции социальной сети в порядке: `20261226_social_graph.sql`, `20261226_social_feed.sql`, `20261226_social_comments.sql`, `20261226_social_media.sql`, затем `20261226_social_stories.sql`.
 2. Миграция создаёт bucket `pulse-stories`, таблицы историй и просмотров, а также RPC-функции для создания, получения и отметки просмотра.
 3. Истории видны автору и пользователям, которые являются его друзьями; срок показа — 24 часа.
 
 Примечание: просроченные истории исключаются из API-выдачи автоматически. Файлы в Storage физически не удаляются этой миграцией; для очистки хранилища настройте отдельную периодическую задачу удаления объектов с истёкшими историями.
+
+### Pulse 1.0.0 — Public channels
+
+Apply `backend/migrations/20261226_channels.sql` after the previous social migrations. The Channels tab supports public channel discovery, channel creation, subscriptions, and text posts. Only channel owners/administrators can publish; members can read channel posts. Private channels, invite links, and additional administrator management are not included yet.

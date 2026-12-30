@@ -43,6 +43,8 @@ data class FriendRequestUi(val requestId: String, val user: FriendUi, val incomi
 data class SocialPostUi(val id: String, val authorId: String, val authorName: String, val username: String?, val body: String, val createdAt: String, val likes: Int, val likedByMe: Boolean, val mediaUrl: String? = null, val mediaType: String? = null)
 data class SocialCommentUi(val id: String, val authorName: String, val username: String?, val body: String, val createdAt: String)
 data class StoryUi(val id: String, val authorId: String, val authorName: String, val username: String?, val mediaUrl: String, val createdAt: String, val expiresAt: String, val viewedByMe: Boolean, val viewsCount: Int)
+data class ChannelUi(val id: String, val title: String, val description: String, val ownerName: String, val isMember: Boolean, val membersCount: Int, val canPost: Boolean)
+data class ChannelMessageUi(val id: String, val authorName: String, val body: String, val createdAt: String)
 data class CloudUserProfile(
     val id: String,
     val displayName: String,
@@ -735,6 +737,50 @@ class SupabaseGateway(
         if (clean.isBlank()) return@withContext GatewayResult(error = "Введите комментарий.")
         if (clean.length > 1000) return@withContext GatewayResult(error = "Комментарий не должен превышать 1000 символов.")
         val response = request("POST", "rest/v1/rpc/create_social_comment", session = session, body = JSONObject().put("p_post_id", postId).put("p_body", clean))
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        GatewayResult(value = response.second.trim().trim('"').takeIf { it.isNotBlank() })
+    }
+
+    suspend fun loadChannels(session: SupabaseSession): GatewayResult<List<ChannelUi>> = withContext(Dispatchers.IO) {
+        val response = request("POST", "rest/v1/rpc/list_public_channels", session = session, body = JSONObject())
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        val array = runCatching { JSONArray(response.second) }.getOrElse { return@withContext GatewayResult(error = "Не удалось разобрать список каналов.") }
+        GatewayResult(value = (0 until array.length()).mapNotNull { i ->
+            val row = array.optJSONObject(i) ?: return@mapNotNull null
+            ChannelUi(row.optString("channel_id"), row.optString("title"), row.optString("description"), row.optString("owner_name", "Автор"), row.optBoolean("is_member"), row.optInt("members_count"), row.optBoolean("can_post"))
+        })
+    }
+
+    suspend fun createChannel(session: SupabaseSession, title: String, description: String): GatewayResult<String> = withContext(Dispatchers.IO) {
+        val cleanTitle = title.trim(); val cleanDescription = description.trim()
+        if (cleanTitle.length !in 3..60) return@withContext GatewayResult(error = "Название должно содержать от 3 до 60 символов.")
+        if (cleanDescription.length > 280) return@withContext GatewayResult(error = "Описание не должно превышать 280 символов.")
+        val response = request("POST", "rest/v1/rpc/create_public_channel", session = session, body = JSONObject().put("p_title", cleanTitle).put("p_description", cleanDescription))
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        GatewayResult(value = response.second.trim().trim('"').takeIf { it.isNotBlank() })
+    }
+
+    suspend fun joinChannel(session: SupabaseSession, channelId: String): GatewayResult<Boolean> = withContext(Dispatchers.IO) {
+        val response = request("POST", "rest/v1/rpc/join_public_channel", session = session, body = JSONObject().put("p_channel_id", channelId))
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        GatewayResult(value = true)
+    }
+
+    suspend fun loadChannelMessages(session: SupabaseSession, channelId: String): GatewayResult<List<ChannelMessageUi>> = withContext(Dispatchers.IO) {
+        val response = request("POST", "rest/v1/rpc/list_channel_messages", session = session, body = JSONObject().put("p_channel_id", channelId))
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        val array = runCatching { JSONArray(response.second) }.getOrElse { return@withContext GatewayResult(error = "Не удалось разобрать сообщения канала.") }
+        GatewayResult(value = (0 until array.length()).mapNotNull { i ->
+            val row = array.optJSONObject(i) ?: return@mapNotNull null
+            ChannelMessageUi(row.optString("message_id"), row.optString("author_name", "Автор"), row.optString("body"), row.optString("created_at"))
+        })
+    }
+
+    suspend fun sendChannelMessage(session: SupabaseSession, channelId: String, body: String): GatewayResult<String> = withContext(Dispatchers.IO) {
+        val clean = body.trim()
+        if (clean.isBlank()) return@withContext GatewayResult(error = "Введите текст публикации.")
+        if (clean.length > 2000) return@withContext GatewayResult(error = "Сообщение не должно превышать 2000 символов.")
+        val response = request("POST", "rest/v1/rpc/send_channel_message", session = session, body = JSONObject().put("p_channel_id", channelId).put("p_body", clean))
         if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
         GatewayResult(value = response.second.trim().trim('"').takeIf { it.isNotBlank() })
     }

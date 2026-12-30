@@ -1,4 +1,4 @@
--- Pulse Messenger 1.0.0: 24-hour photo stories.
+-- Pulse Messenger 2.5.0: 24-hour photo stories.
 create table if not exists public.social_stories (
     id uuid primary key default gen_random_uuid(),
     author_id uuid not null references auth.users(id) on delete cascade,

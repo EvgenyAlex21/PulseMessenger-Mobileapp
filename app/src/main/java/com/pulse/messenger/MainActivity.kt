@@ -130,6 +130,8 @@ import com.pulse.messenger.cloud.CloudNewChatDialog
 import com.pulse.messenger.cloud.SecureSessionStore
 import com.pulse.messenger.cloud.SupabaseGateway
 import com.pulse.messenger.cloud.CloudUserProfile
+import com.pulse.messenger.cloud.ChannelUi
+import com.pulse.messenger.cloud.ChannelMessageUi
 import com.pulse.messenger.cloud.FriendUi
 import com.pulse.messenger.cloud.FriendRequestUi
 import com.pulse.messenger.cloud.SocialPostUi
@@ -814,6 +816,7 @@ private fun MessengerApp(
                                     imageVector = when (tab) {
                                         MainTab.CHATS -> Icons.Default.Chat
                                         MainTab.FEED -> Icons.Default.Home
+                                        MainTab.CHANNELS -> Icons.Default.Groups
                                         MainTab.CONTACTS -> Icons.Default.Contacts
                                         MainTab.CALLS -> Icons.Default.Call
                                         MainTab.PROFILE -> Icons.Default.Person
@@ -1040,6 +1043,14 @@ private fun MessengerApp(
                         onOpen = { selectedChatId = it.id },
                         onNewChat = { showNewChat = true }
                     )
+                    MainTab.CHANNELS -> if (session != null && gateway != null) {
+                        ChannelsScreen(gateway = gateway, session = session)
+                    } else {
+                        Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text("Каналы Pulse", color = PulseInk, fontSize = 23.sp, fontWeight = FontWeight.Bold)
+                            Text("Войдите в облачный аккаунт, чтобы находить каналы и подписываться на них.", color = PulseMuted, modifier = Modifier.padding(top = 8.dp))
+                        }
+                    }
                     MainTab.FEED -> if (session != null && gateway != null) {
                         SocialFeedScreen(gateway = gateway, session = session)
                     } else {
@@ -1279,6 +1290,74 @@ private fun AttachmentViewerDialog(content: MediaViewerContent, onDismiss: () ->
                         modifier = Modifier.fillMaxWidth().height(if (content.mimeType.startsWith("video/")) 320.dp else 150.dp)
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChannelsScreen(gateway: SupabaseGateway, session: SupabaseSession) {
+    val scope = rememberCoroutineScope()
+    var channels by remember(session.userId) { mutableStateOf<List<ChannelUi>>(emptyList()) }
+    var selected by remember { mutableStateOf<ChannelUi?>(null) }
+    var messages by remember { mutableStateOf<List<ChannelMessageUi>>(emptyList()) }
+    var title by remember { mutableStateOf("") }
+    var description by remember { mutableStateOf("") }
+    var draft by remember { mutableStateOf("") }
+    var creating by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    suspend fun refreshChannels() { gateway.loadChannels(session).let { result -> channels = result.value ?: emptyList(); error = result.error } }
+    LaunchedEffect(session.userId) { refreshChannels() }
+    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(if (selected == null) "Каналы и сообщества" else selected!!.title, modifier = Modifier.weight(1f), color = PulseInk, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+            if (selected != null) TextButton(onClick = { selected = null; messages = emptyList() }) { Text("Назад") }
+        }
+        if (error != null) Text(error!!, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
+        if (selected == null) {
+            Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth().padding(top = 10.dp)) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Создать публичный канал", color = PulseInk, fontWeight = FontWeight.SemiBold)
+                    OutlinedTextField(title, { title = it.take(60) }, modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text("Название") })
+                    OutlinedTextField(description, { description = it.take(280) }, modifier = Modifier.fillMaxWidth(), label = { Text("Описание") }, minLines = 2)
+                    TextButton(onClick = {
+                        scope.launch { creating = true; val result = gateway.createChannel(session, title, description); creating = false
+                            if (result.value != null) { title = ""; description = ""; refreshChannels() } else error = result.error }
+                    }, enabled = !creating && title.trim().length >= 3) { Text(if (creating) "Создание…" else "Создать канал") }
+                }
+            }
+            Text("Открытые каналы", color = PulseInk, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 18.dp, bottom = 8.dp))
+            if (channels.isEmpty()) Text("Пока нет публичных каналов. Создайте первый!", color = PulseMuted, modifier = Modifier.padding(top = 12.dp))
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(channels, key = { it.id }) { channel ->
+                    Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth().clickable {
+                        if (channel.isMember) scope.launch { selected = channel; val loaded = gateway.loadChannelMessages(session, channel.id); messages = loaded.value ?: emptyList(); error = loaded.error }
+                        else scope.launch { val joined = gateway.joinChannel(session, channel.id); if (joined.value == true) refreshChannels() else error = joined.error }
+                    }) {
+                        Column(Modifier.padding(14.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) { Text(channel.title, modifier = Modifier.weight(1f), color = PulseInk, fontWeight = FontWeight.Bold); Text(if (channel.isMember) "Открыть" else "Подписаться", color = PulsePrimary, fontSize = 12.sp) }
+                            if (channel.description.isNotBlank()) Text(channel.description, color = PulseMuted, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
+                            Text("${channel.membersCount} подписчиков · ${channel.ownerName}", color = PulseMuted, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp))
+                        }
+                    }
+                }
+            }
+        } else {
+            Text("Публикации канала", color = PulseMuted, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp, bottom = 8.dp))
+            LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(messages, key = { it.id }) { message ->
+                    Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(14.dp)) { Text(message.authorName, color = PulsePrimary, fontWeight = FontWeight.SemiBold, fontSize = 12.sp); Text(message.body, color = PulseInk, modifier = Modifier.padding(top = 5.dp)); Text(message.createdAt.take(16).replace('T', ' '), color = PulseMuted, fontSize = 10.sp, modifier = Modifier.padding(top = 6.dp)) }
+                    }
+                }
+            }
+            if (selected?.canPost == true) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(draft, { draft = it.take(2000) }, modifier = Modifier.weight(1f), placeholder = { Text("Новая публикация") }, maxLines = 4)
+                    IconButton(onClick = { val active = selected ?: return@IconButton; scope.launch { val result = gateway.sendChannelMessage(session, active.id, draft); if (result.value != null) { draft = ""; messages = gateway.loadChannelMessages(session, active.id).value ?: messages } else error = result.error } }, enabled = draft.isNotBlank()) { Icon(Icons.Default.Send, contentDescription = "Опубликовать", tint = PulsePrimary) }
+                }
+            } else {
+                Text("Публиковать в этом канале могут только администраторы.", color = PulseMuted, fontSize = 12.sp, modifier = Modifier.padding(vertical = 10.dp))
             }
         }
     }
