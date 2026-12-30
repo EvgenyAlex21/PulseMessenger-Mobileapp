@@ -253,7 +253,7 @@ supabase functions deploy livekit-token
 
 ## Release 2.0.0
 
-Android `versionName=2.0.0`, `versionCode=11`. See CHANGELOG for changes.
+Android `versionName=1.0.0`, `versionCode=35`. See CHANGELOG for changes.
 
 ## Pulse Messenger 2.2.0 — Social Feed
 
@@ -380,5 +380,10 @@ After applying the 4.0.0 and 4.1.0 group-activity migrations, apply `backend/mig
 Poll creators can mark a poll as anonymous. The list RPC returns totals and whether the current user voted for each option, but does not return voter identities. The underlying vote rows remain protected by RLS and direct table access is revoked.
 
 
-### Group activities 1.0.0
+### Group activities 4.3.0
 Apply `backend/migrations/20261226_group_activities_v4.sql` after the previous group activity migrations. Event creators can edit title, description, and start time. The RPC also permits group owners and admins; all permissions are enforced server-side.
+
+
+### Group activities 1.0.0
+
+Poll creators can now delete their polls from the group activities screen. The operation asks for confirmation and removes associated votes and options on the server. Group owners and admins are also authorized by the database RPC. Apply `backend/migrations/20261226_group_activities_v5.sql` after migrations v1–v4.

@@ -219,5 +219,9 @@ After applying `20261226_group_activities.sql`, apply `20261226_group_activities
 Apply `20261226_group_activities_v3.sql` after the previous group activity migrations. It adds the `is_anonymous` flag and updates the poll list/create RPC signatures. Apply migrations in version order.
 
 
-### Event editing 1.0.0
+### Event editing 4.3.0
 Apply `20261226_group_activities_v4.sql` after the 4.2.0 migration to enable the `update_group_event` RPC.
+
+
+### Poll deletion 1.0.0
+Apply `20261226_group_activities_v5.sql` after the previous group-activities migrations. It adds `delete_group_poll`, which authorizes the poll creator or a group owner/admin and deletes votes, options, and the poll in one database transaction.

@@ -1,4 +1,4 @@
--- Pulse Messenger 1.0.0: edit group events.
+-- Pulse Messenger 4.3.0: edit group events.
 create or replace function public.update_group_event(
     p_event_id uuid,
     p_title text,
