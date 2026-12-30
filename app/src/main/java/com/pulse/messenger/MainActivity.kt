@@ -2176,6 +2176,7 @@ private fun ChatScreen(
     var highlightedMessageId by remember(chat.id) { mutableStateOf<Long?>(null) }
     val listState = rememberLazyListState()
     val searchScope = rememberCoroutineScope()
+    val showScrollToLatest = listState.firstVisibleItemIndex < (chat.messages.size - 4).coerceAtLeast(0)
     val chatSearchMatches = remember(chat.messages, chatSearchQuery) {
         val query = chatSearchQuery.trim()
         if (query.length < 2) emptyList()
@@ -2350,6 +2351,24 @@ private fun ChatScreen(
                                 onLongClick = { actionTarget = it },
                                 onReaction = { target, emoji -> onReactMessage(target, emoji) }
                             )
+                        }
+                    }
+                }
+                if (showScrollToLatest) {
+                    Surface(
+                        modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
+                        shape = CircleShape,
+                        color = Color.White,
+                        shadowElevation = 6.dp
+                    ) {
+                        IconButton(
+                            onClick = {
+                                searchScope.launch {
+                                    listState.animateScrollToItem(chat.messages.lastIndex + 2)
+                                }
+                            }
+                        ) {
+                            Icon(Icons.Default.KeyboardArrowDown, contentDescription = "К последним сообщениям", tint = PulsePrimary)
                         }
                     }
                 }
