@@ -6,6 +6,7 @@ import com.pulse.messenger.data.ChatUi
 import com.pulse.messenger.data.MessageUi
 import com.pulse.messenger.data.MessageReaction
 import com.pulse.messenger.data.DeliveryStatus
+import com.pulse.messenger.data.CallHistoryItem
 import com.pulse.messenger.data.ProfileRules
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -26,6 +27,9 @@ import java.util.TimeZone
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
+
+
+data class TurnCredentials(val urls: List<String>, val username: String, val credential: String)
 
 sealed class AuthOutcome {
     data class SignedIn(val session: SupabaseSession) : AuthOutcome()
@@ -112,6 +116,17 @@ class SupabaseGateway(
             body = body,
             prefer = "resolution=merge-duplicates,return=minimal"
         )
+    }
+
+    suspend fun loadProfilePreview(session: SupabaseSession, userId: String): GatewayResult<CloudProfile> = withContext(Dispatchers.IO) {
+        val response = request(
+            "GET", "rest/v1/profiles?select=id,display_name,username&id=eq.${enc(userId)}&limit=1",
+            session = session
+        )
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        val row = runCatching { JSONArray(response.second).optJSONObject(0) }.getOrNull()
+            ?: return@withContext GatewayResult(error = "Профиль пользователя не найден.")
+        GatewayResult(value = CloudProfile(row.optString("id"), row.optString("display_name", "Пользователь"), row.optString("username").takeIf { it.isNotBlank() && it != "null" }))
     }
 
     suspend fun loadOwnProfile(session: SupabaseSession): GatewayResult<CloudUserProfile> = withContext(Dispatchers.IO) {
@@ -601,6 +616,208 @@ class SupabaseGateway(
         )
         if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second)) else GatewayResult(value = Unit)
     }
+
+
+    suspend fun fetchTurnCredentials(session: SupabaseSession): GatewayResult<TurnCredentials> = withContext(Dispatchers.IO) {
+        val response = request("POST", "functions/v1/turn-credentials", session = session, body = JSONObject())
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        val json = runCatching { JSONObject(response.second) }.getOrNull()
+            ?: return@withContext GatewayResult(error = "TURN-сервис вернул некорректный ответ.")
+        val urlsJson = json.optJSONArray("urls") ?: JSONArray()
+        val urls = buildList { for (i in 0 until urlsJson.length()) urlsJson.optString(i).takeIf { it.isNotBlank() }?.let(::add) }
+        val username = json.optString("username")
+        val credential = json.optString("credential")
+        if (urls.isEmpty() || username.isBlank() || credential.isBlank()) {
+            return@withContext GatewayResult(error = "TURN-сервис не выдал временные учётные данные.")
+        }
+        GatewayResult(value = TurnCredentials(urls, username, credential))
+    }
+
+    // WebRTC call signaling. SDP/ICE are exchanged through authenticated REST rows;
+    // the app polls only while a call is ringing/active, so no permanent background polling is used.
+    data class CallSessionData(
+        val id: String,
+        val callerId: String,
+        val calleeId: String,
+        val callType: String,
+        val status: String,
+        val offerSdp: String? = null,
+        val answerSdp: String? = null
+    )
+
+    data class CallIceData(
+        val id: Long,
+        val senderId: String,
+        val candidate: String,
+        val sdpMid: String?,
+        val sdpMLineIndex: Int
+    )
+
+    suspend fun loadCallHistory(session: SupabaseSession): GatewayResult<List<CallHistoryItem>> = withContext(Dispatchers.IO) {
+        val userId = enc(session.userId)
+        val response = request(
+            "GET", "rest/v1/call_sessions?select=id,caller_id,callee_id,call_type,status,created_at" +
+                "&or=(caller_id.eq.$userId,callee_id.eq.$userId)&order=created_at.desc&limit=50",
+            session = session
+        )
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        val rows = runCatching { JSONArray(response.second) }.getOrNull()
+            ?: return@withContext GatewayResult(error = "Не удалось прочитать историю вызовов.")
+        val otherIds = buildSet {
+            for (i in 0 until rows.length()) {
+                val row = rows.optJSONObject(i) ?: continue
+                add(if (row.optString("caller_id") == session.userId) row.optString("callee_id") else row.optString("caller_id"))
+            }
+        }.filter { it.isNotBlank() }
+        val profilesById = mutableMapOf<String, String>()
+        if (otherIds.isNotEmpty()) {
+            val filter = otherIds.joinToString(",") { enc(it) }
+            val profilesResponse = request("GET", "rest/v1/profiles?select=id,display_name&id=in.($filter)", session = session)
+            if (profilesResponse.first in 200..299) {
+                runCatching { JSONArray(profilesResponse.second) }.getOrNull()?.let { profiles ->
+                    for (i in 0 until profiles.length()) {
+                        val profile = profiles.optJSONObject(i) ?: continue
+                        profilesById[profile.optString("id")] = profile.optString("display_name").ifBlank { "Пользователь" }
+                    }
+                }
+            }
+        }
+        val result = buildList {
+            for (i in 0 until rows.length()) {
+                val row = rows.optJSONObject(i) ?: continue
+                val outgoing = row.optString("caller_id") == session.userId
+                val peerId = if (outgoing) row.optString("callee_id") else row.optString("caller_id")
+                add(CallHistoryItem(
+                    id = row.optString("id"), peerUserId = peerId,
+                    peerName = profilesById[peerId] ?: "Пользователь",
+                    isOutgoing = outgoing,
+                    isVideo = row.optString("call_type") == "video",
+                    status = row.optString("status"),
+                    time = formatCloudTime(row.optString("created_at"))
+                ))
+            }
+        }
+        GatewayResult(value = result)
+    }
+
+    suspend fun createCallSession(
+        session: SupabaseSession,
+        calleeId: String,
+        callType: String
+    ): GatewayResult<CallSessionData> = withContext(Dispatchers.IO) {
+        if (calleeId.isBlank() || calleeId == session.userId) {
+            return@withContext GatewayResult(error = "Нельзя вызвать этого пользователя.")
+        }
+        if (callType !in setOf("audio", "video")) {
+            return@withContext GatewayResult(error = "Неизвестный тип вызова.")
+        }
+        val body = JSONObject()
+            .put("caller_id", session.userId)
+            .put("callee_id", calleeId)
+            .put("call_type", callType)
+            .put("status", "ringing")
+        val response = request(
+            "POST", "rest/v1/call_sessions", session = session, body = body,
+            prefer = "return=representation"
+        )
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        val row = runCatching { JSONArray(response.second).optJSONObject(0) }.getOrNull()
+            ?: return@withContext GatewayResult(error = "Сервер не вернул созданный вызов.")
+        GatewayResult(value = row.toCallSessionData())
+    }
+
+    suspend fun findIncomingCall(session: SupabaseSession): GatewayResult<CallSessionData?> = withContext(Dispatchers.IO) {
+        val response = request(
+            "GET", "rest/v1/call_sessions?select=id,caller_id,callee_id,call_type,status,offer_sdp,answer_sdp" +
+                "&callee_id=eq.${enc(session.userId)}&status=eq.ringing&order=created_at.asc&limit=1",
+            session = session
+        )
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        val row = runCatching { JSONArray(response.second).optJSONObject(0) }.getOrNull()
+        GatewayResult(value = row?.toCallSessionData())
+    }
+
+    suspend fun getCallSession(session: SupabaseSession, callId: String): GatewayResult<CallSessionData> = withContext(Dispatchers.IO) {
+        val response = request(
+            "GET", "rest/v1/call_sessions?select=id,caller_id,callee_id,call_type,status,offer_sdp,answer_sdp" +
+                "&id=eq.${enc(callId)}&limit=1", session = session
+        )
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        val row = runCatching { JSONArray(response.second).optJSONObject(0) }.getOrNull()
+            ?: return@withContext GatewayResult(error = "Вызов не найден или уже недоступен.")
+        GatewayResult(value = row.toCallSessionData())
+    }
+
+    suspend fun updateCallSession(
+        session: SupabaseSession,
+        callId: String,
+        status: String? = null,
+        offerSdp: String? = null,
+        answerSdp: String? = null
+    ): GatewayResult<Unit> = withContext(Dispatchers.IO) {
+        val body = JSONObject()
+        if (status != null) body.put("status", status)
+        if (offerSdp != null) body.put("offer_sdp", offerSdp)
+        if (answerSdp != null) body.put("answer_sdp", answerSdp)
+        if (body.length() == 0) return@withContext GatewayResult(error = "Нет изменений вызова.")
+        val response = request(
+            "PATCH", "rest/v1/call_sessions?id=eq.${enc(callId)}", session = session, body = body,
+            prefer = "return=minimal"
+        )
+        if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second)) else GatewayResult(value = Unit)
+    }
+
+    suspend fun sendCallIceCandidate(
+        session: SupabaseSession,
+        callId: String,
+        targetId: String,
+        candidate: String,
+        sdpMid: String?,
+        sdpMLineIndex: Int
+    ): GatewayResult<Unit> = withContext(Dispatchers.IO) {
+        val body = JSONObject()
+            .put("call_id", callId)
+            .put("sender_id", session.userId)
+            .put("target_id", targetId)
+            .put("candidate", candidate)
+            .put("sdp_mid", sdpMid ?: JSONObject.NULL)
+            .put("sdp_mline_index", sdpMLineIndex)
+        val response = request("POST", "rest/v1/call_ice_candidates", session = session, body = body, prefer = "return=minimal")
+        if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second)) else GatewayResult(value = Unit)
+    }
+
+    suspend fun loadCallIceCandidates(
+        session: SupabaseSession,
+        callId: String,
+        afterId: Long
+    ): GatewayResult<List<CallIceData>> = withContext(Dispatchers.IO) {
+        val response = request(
+            "GET", "rest/v1/call_ice_candidates?select=id,sender_id,candidate,sdp_mid,sdp_mline_index" +
+                "&call_id=eq.${enc(callId)}&target_id=eq.${enc(session.userId)}&id=gt.$afterId&order=id.asc&limit=100",
+            session = session
+        )
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        val rows = runCatching { JSONArray(response.second) }.getOrNull()
+            ?: return@withContext GatewayResult(error = "Не удалось прочитать ICE-кандидаты.")
+        val result = buildList {
+            for (i in 0 until rows.length()) {
+                val row = rows.optJSONObject(i) ?: continue
+                add(CallIceData(
+                    id = row.optLong("id"), senderId = row.optString("sender_id"),
+                    candidate = row.optString("candidate"), sdpMid = row.optString("sdp_mid").takeIf { it != "null" && it.isNotBlank() },
+                    sdpMLineIndex = row.optInt("sdp_mline_index")
+                ))
+            }
+        }
+        GatewayResult(value = result)
+    }
+
+    private fun JSONObject.toCallSessionData() = CallSessionData(
+        id = optString("id"), callerId = optString("caller_id"), calleeId = optString("callee_id"),
+        callType = optString("call_type", "audio"), status = optString("status", "ringing"),
+        offerSdp = optString("offer_sdp").takeIf { it.isNotBlank() && it != "null" },
+        answerSdp = optString("answer_sdp").takeIf { it.isNotBlank() && it != "null" }
+    )
 
     fun observeChatMessages(
         session: SupabaseSession,

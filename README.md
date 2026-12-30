@@ -4,6 +4,15 @@ Android-мессенджер на Kotlin и Jetpack Compose. Проект сод
 
 ## Что добавлено в 1.0.0
 
+- 1:1 аудио- и видеозвонки на WebRTC с peer-to-peer передачей медиа.
+- Вызов из личного облачного чата, входящий экран, принятие, отклонение и завершение звонка.
+- Управление микрофоном и камерой во время звонка.
+- Сигналинг через `call_sessions` и `call_ice_candidates` в Supabase: SDP offer/answer и ICE-кандидаты.
+- RLS-политики разрешают звонки только между пользователями существующего личного чата; ограничены участники и допустимые переходы статусов.
+- STUN по умолчанию и настраиваемый TURN для сетей, где прямое соединение невозможно.
+
+## Что добавлено в 1.5.0
+
 - Загрузка собственного профиля из Supabase: имя, username, описание и аватар.
 - Редактирование имени (1–50 символов), публичного username (3–24 символа; латиница, цифры и `_`) и био (до 160 символов).
 - Загрузка аватара в отдельный публичный Storage bucket `pulse-avatars` с ограничением 5 MiB.
@@ -37,11 +46,13 @@ Android-мессенджер на Kotlin и Jetpack Compose. Проект сод
 - Приватный Supabase Storage bucket `pulse-media`, лимит 30 MiB на файл.
 - Встроенный фото-/видеопросмотр и аудиоплеер через Media3.
 - Условная интеграция Firebase Cloud Messaging; включается после добавления `app/google-services.json`.
+- WebRTC 1:1 аудио-/видеозвонки с входящим экраном, принятием/отклонением, микрофоном и камерой.
 
 ### Backend
 - Профили пользователей с username, био и аватаром, чаты, участники, сообщения, вложения, реакции, квитанции и push-токены.
 - `pinned_messages` для закреплений.
 - `user_presence` для online/last-seen и privacy flags.
+- `call_sessions` и `call_ice_candidates` для защищённого по RLS сигналинга звонков; Edge Function `turn-credentials` для краткоживущих TURN credentials.
 - RLS-политики на таблицах и приватном Storage.
 - RPC `create_chat`, `mark_chat_delivered`, `mark_chat_read`, `mark_all_chats_delivered`.
 - Supabase Edge Function `send-push` для Firebase Cloud Messaging HTTP v1.
@@ -60,11 +71,13 @@ Android-мессенджер на Kotlin и Jetpack Compose. Проект сод
 1. Создайте Supabase project и сделайте резервную копию существующей базы.
 2. Для новой базы выполните `backend/supabase_schema.sql`.
 3. Если база ещё на версии 1.3.0, сначала выполните `backend/migrations/20261225_messaging_features.sql`.
-4. Затем для любой существующей базы до 1.0.0 выполните `backend/migrations/20261225_profile_customization.sql`.
-5. Скопируйте `secrets.properties.example` в `secrets.properties` в корне проекта.
-6. Укажите `SUPABASE_URL` и `SUPABASE_PUBLISHABLE_KEY`.
-7. Выполните Gradle Sync и запустите приложение.
-8. Для проверки создайте два аккаунта и откройте один чат на двух устройствах.
+4. Затем для любой существующей базы до 1.5.0 выполните `backend/migrations/20261225_profile_customization.sql`.
+5. Выполните `backend/migrations/20261225_webrtc_calls.sql` для звонков.
+6. Скопируйте `secrets.properties.example` в `secrets.properties` в корне проекта.
+7. Укажите `SUPABASE_URL` и `SUPABASE_PUBLISHABLE_KEY`.
+8. При наличии TURN-сервера настройте Edge Function по `backend/SETUP.md` и внесите публичный `WEBRTC_TURN_URL`.
+9. Выполните Gradle Sync и запустите приложение.
+10. Для проверки создайте два аккаунта и откройте один личный чат на двух устройствах.
 
 В Android-клиент помещается только publishable/anon key. Никогда не помещайте `service_role` / secret key в `secrets.properties`, исходники или APK.
 
@@ -90,11 +103,20 @@ APK ожидается в `app/build/outputs/apk/debug/app-debug.apk`.
 
 **Ограничение проверки:** сборка в среде подготовки архива не завершилась: Gradle Wrapper не смог разрешить `services.gradle.org` (`UnknownHostException`), Android SDK здесь не настроен. Поэтому полный Android build и запуск на устройстве не подтверждены. `ProfileRules.kt` отдельно компилируется Kotlin-компилятором и проходит smoke-тесты; XML AndroidManifest и strings.xml проходят XML-разбор. Полная компиляция Android-клиента требует зависимостей Android/Compose и не подтверждена.
 
-## Ограничения 1.0.0
+## Звонки и сетевые настройки 1.0.0
+
+1. Добавьте `app/src/main/AndroidManifest.xml` permissions для RECORD_AUDIO и CAMERA (уже включены в проект); Android спросит разрешения при первом звонке.
+2. Для теста на двух устройствах создайте личный чат между двумя облачными аккаунтами. Нажмите телефон/видеокамеру в заголовке чата.
+3. Для STUN используется `stun:stun.l.google.com:19302`. STUN не обеспечивает связь во всех NAT/мобильных сетях.
+4. Для надёжной работы в production настройте собственный TURN-сервер (например, coturn) и разверните Edge Function `turn-credentials` по инструкции `backend/SETUP.md`. В `secrets.properties` указывается только публичный `WEBRTC_TURN_URL`; секрет coturn хранится в Supabase secrets, а клиент получает временные учётные данные.
+5. SDP/ICE сигналинг опрашивается через Supabase REST каждые ~900 мс только во время активного звонка. Сам аудио-/видеопоток идёт напрямую между устройствами после установки ICE-соединения.
+6. Экран входящего вызова пока появляется, когда приложение запущено и пользователь авторизован. Фоновое пробуждение/показ входящего вызова через FCM Call Push ещё не реализовано.
+
+## Ограничения 1.5.0
 
 - Профиль редактируется только после входа в облачный аккаунт; локальный демо-профиль остаётся демонстрационным.
 - Аватары находятся в публичном bucket, поэтому не загружайте туда конфиденциальные изображения.
-- Реальные аудио-/видеозвонки через WebRTC пока не реализованы: экран звонков предыдущих версий — журнал/демо UI. Для следующего этапа нужны WebRTC peer connection, сигналинг, STUN/TURN и тестирование на реальных сетях.
+- В 1.0.0 WebRTC peer-to-peer звонки добавлены, но требуют обязательного тестирования на реальных устройствах и сетях; TURN следует настроить перед production.
 
 ## Ограничения 1.4.0
 
@@ -102,7 +124,7 @@ APK ожидается в `app/build/outputs/apk/debug/app-debug.apk`.
 - Typing работает только в активной открытой беседе и является временным Realtime Broadcast событием.
 - Online/last-seen обновляется периодическим heartbeat; после принудительного завершения приложения online-состояние истекает по таймауту.
 - Статусы приватности хранятся на сервере, но синхронизация настроек между устройствами требует войти в тот же аккаунт.
-- Нет настоящих VoIP-звонков через WebRTC, E2E-шифрования с безопасным управлением ключами, антиспам-системы и админ-панели каналов.
+- Нет E2E-шифрования с безопасным управлением ключами, антиспам-системы и админ-панели каналов.
 - Это развиваемая основа мессенджера, а не готовая замена Telegram/VK/WhatsApp.
 
 ## Технологии
@@ -113,6 +135,7 @@ APK ожидается в `app/build/outputs/apk/debug/app-debug.apk`.
 - OkHttp 4.12.0, Kotlin Coroutines 1.9.0
 - Supabase Auth, PostgREST, Realtime, Storage
 - Firebase Cloud Messaging (опционально)
+- WebRTC Android SDK `io.github.webrtc-sdk:android:150.7871.10`
 - Coil 2.7.0, AndroidX Media3 1.11.1
 - minSdk 24, targetSdk 35, compileSdk 35
 
@@ -125,12 +148,16 @@ pulse_messenger_android/
 │   ├── cloud/
 │   ├── data/ (models, local store, profile rules)
 │   └── push/PulseMessagingService.kt
+├── app/src/main/java/com/pulse/messenger/calls/ (WebRTC peer client, call controller)
 ├── backend/
 │   ├── supabase_schema.sql
 │   ├── migrations/20261225_profile_customization.sql
+│   ├── migrations/20261225_webrtc_calls.sql
 │   ├── migrations/20261225_messaging_features.sql
 │   ├── SETUP.md
-│   └── supabase/functions/send-push/index.ts
+│   └── supabase/functions/
+│       ├── send-push/index.ts
+│       └── turn-credentials/index.ts
 ├── app/src/test/java/com/pulse/messenger/data/ProfileRulesTest.kt
 ├── firebase/SETUP.md
 ├── secrets.properties.example

@@ -1,4 +1,4 @@
--- Pulse Messenger 1.0.0: public profiles and user-owned avatar uploads.
+-- Pulse Messenger 1.5.0: public profiles and user-owned avatar uploads.
 -- Safe to apply after the previous profile/presence migrations.
 
 alter table public.profiles

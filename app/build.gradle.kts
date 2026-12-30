@@ -32,6 +32,8 @@ android {
         buildConfigField("String", "SUPABASE_URL", buildConfigString(localProperties.getProperty("SUPABASE_URL", "")))
         buildConfigField("String", "SUPABASE_PUBLISHABLE_KEY", buildConfigString(localProperties.getProperty("SUPABASE_PUBLISHABLE_KEY", "")))
         buildConfigField("Boolean", "FCM_CONFIGURED", file("google-services.json").exists().toString())
+        buildConfigField("String", "WEBRTC_STUN_URL", buildConfigString(localProperties.getProperty("WEBRTC_STUN_URL", "stun:stun.l.google.com:19302")))
+        buildConfigField("String", "WEBRTC_TURN_URL", buildConfigString(localProperties.getProperty("WEBRTC_TURN_URL", "")))
     }
 
     buildTypes {
@@ -72,6 +74,7 @@ dependencies {
     implementation("io.coil-kt:coil-compose:2.7.0")
     implementation("androidx.media3:media3-exoplayer:1.11.1")
     implementation("androidx.media3:media3-ui:1.11.1")
+    implementation("io.github.webrtc-sdk:android:150.7871.10")
     implementation(platform("com.google.firebase:firebase-bom:35.3.0"))
     implementation("com.google.firebase:firebase-messaging")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")

@@ -7,6 +7,8 @@
 3. Откройте SQL Editor и выполните актуальный `backend/supabase_schema.sql` целиком. Для уже работающей базы версии 1.3.0 достаточно выполнить `backend/migrations/20261225_messaging_features.sql`.
 4. Убедитесь, что включён Email provider в Authentication → Providers. Для production настройте SMTP, CAPTCHA и лимиты регистрации.
 
+Для обновления существующей базы до звонков выполните `backend/migrations/20261225_webrtc_calls.sql`. SQL содержит `call_sessions` и `call_ice_candidates` с participant-only RLS, блокировкой изменения участников/типа звонка и проверкой переходов статуса.
+
 SQL содержит `message_receipts`, `push_tokens`, `pinned_messages` и `user_presence`; триггер квитанций; RPC `mark_chat_delivered`, `mark_chat_read`, `mark_all_chats_delivered`; RLS-политики. Realtime используется для `messages`, `message_receipts`, `message_reactions` и `pinned_messages`. Typing-индикатор передаётся через Realtime Broadcast и не записывается в БД.
 
 ## 2. Ключи Android-клиента
@@ -100,3 +102,40 @@ Edge Function получает событие вставки сообщения,
 - Закрепления ограничены членами чата; владелец/администратор или закрепивший пользователь может снять закрепление.
 - Firebase Admin credentials и Supabase service-role key существуют только на сервере.
 - Перед публичным релизом нужны проверка политик в тестовом проекте, аудит SQL, rate limiting, защита от спама, мониторинг Edge Function и политика хранения токенов.
+
+
+## 9. WebRTC voice/video calls
+
+- Выполните `backend/migrations/20261225_webrtc_calls.sql`.
+- Звонки доступны только из личного чата, существующего между двумя аккаунтами.
+- Android-клиент использует STUN `stun:stun.l.google.com:19302` по умолчанию. Для надёжной работы через мобильные сети, корпоративные NAT и строгие маршрутизаторы поднимите TURN (например, coturn).
+- В `secrets.properties` задайте только публичный `WEBRTC_TURN_URL`; временные credentials выдаёт функция `turn-credentials` на серверной стороне.
+- Signaling SDP/ICE передаётся по защищённому Supabase REST с RLS. Клиенты опрашивают сигналинг во время звонка, а медиапоток передаётся WebRTC P2P.
+- Пока приложение должно быть запущено для показа входящего звонка. FCM data push с полноэкранным CallStyle уведомлением и CallKit/Android Telecom интеграция остаются отдельным production-этапом.
+
+### TURN credentials function
+
+For production, do not place a permanent TURN username/password in the APK. The app asks the authenticated Edge Function for short-lived coturn REST credentials.
+
+1. Configure your coturn server with a long random static-auth-secret (REST API mode).
+2. In the Supabase project, set the server-side secrets:
+
+```bash
+supabase secrets set TURN_URL="turn:turn.example.com:3478?transport=udp"
+supabase secrets set TURN_SHARED_SECRET="YOUR_COTURN_STATIC_AUTH_SECRET"
+supabase secrets set TURN_TTL_SECONDS="3600"
+```
+
+3. Deploy the authenticated function:
+
+```bash
+supabase functions deploy turn-credentials
+```
+
+4. Set only the public TURN endpoint in Android `secrets.properties`:
+
+```properties
+WEBRTC_TURN_URL=turn:turn.example.com:3478?transport=udp
+```
+
+The Edge Function validates the Supabase access token and returns temporary username/credential values. The shared secret remains in Supabase secrets. Configure matching endpoint and shared secret on coturn. Consider both UDP and TCP/TLS TURN listeners, rate limits, monitoring and credential rotation for production.

@@ -65,3 +65,14 @@ enum class MainTab(val label: String) {
     CALLS("Звонки"),
     PROFILE("Профиль")
 }
+
+
+data class CallHistoryItem(
+    val id: String,
+    val peerUserId: String,
+    val peerName: String,
+    val isOutgoing: Boolean,
+    val isVideo: Boolean,
+    val status: String,
+    val time: String
+)

@@ -109,6 +109,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.pulse.messenger.data.AttachmentUi
+import com.pulse.messenger.data.CallHistoryItem
 import com.pulse.messenger.data.DeliveryStatus
 import com.pulse.messenger.data.ChatKind
 import com.pulse.messenger.data.ChatUi
@@ -137,6 +138,10 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import com.google.firebase.messaging.FirebaseMessaging
 import com.pulse.messenger.push.PulseMessagingService
+import com.pulse.messenger.calls.CallController
+import com.pulse.messenger.calls.ActiveCallUi
+import org.webrtc.SurfaceViewRenderer
+import androidx.compose.ui.window.DialogProperties
 import okhttp3.WebSocket
 import kotlinx.coroutines.Job
 
@@ -259,6 +264,7 @@ private fun MessengerApp(
     onSignIn: (() -> Unit)? = null
 ) {
     var chats by remember(session?.userId) { mutableStateOf(if (session == null) store.loadChats() else emptyList()) }
+    var callHistory by remember(session?.userId) { mutableStateOf<List<CallHistoryItem>>(emptyList()) }
     var selectedChatId by remember { mutableStateOf(initialChatId) }
     var currentTab by remember { mutableStateOf(MainTab.CHATS) }
     var showNewChat by remember { mutableStateOf(false) }
@@ -266,6 +272,53 @@ private fun MessengerApp(
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
+    val callController = remember(gateway, session, scope) {
+        if (gateway != null && session != null) CallController(context, gateway, session, scope) else null
+    }
+    var pendingOutgoingCall by remember { mutableStateOf<Triple<String, String, Boolean>?>(null) }
+    val callPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants ->
+        val pending = pendingOutgoingCall
+        pendingOutgoingCall = null
+        if (pending != null) {
+            val audioGranted = grants[Manifest.permission.RECORD_AUDIO] == true ||
+                ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+            val cameraGranted = !pending.third || grants[Manifest.permission.CAMERA] == true ||
+                ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+            if (audioGranted && cameraGranted) {
+                callController?.startOutgoing(pending.first, pending.second, pending.third)
+            } else {
+                Toast.makeText(context, "Для звонка нужны разрешения на микрофон${if (pending.third) " и камеру" else ""}.", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    fun requestOutgoingCall(peerUserId: String, peerName: String, video: Boolean) {
+        val needed = buildList {
+            if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                add(Manifest.permission.RECORD_AUDIO)
+            }
+            if (video && ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                add(Manifest.permission.CAMERA)
+            }
+        }
+        if (needed.isEmpty()) callController?.startOutgoing(peerUserId, peerName, video)
+        else {
+            pendingOutgoingCall = Triple(peerUserId, peerName, video)
+            callPermissionLauncher.launch(needed.toTypedArray())
+        }
+    }
+
+    LaunchedEffect(callController) { callController?.startListening() }
+    LaunchedEffect(currentTab, session?.userId) {
+        if (currentTab == MainTab.CALLS && gateway != null && session != null) {
+            callHistory = gateway.loadCallHistory(session).value.orEmpty()
+        }
+    }
+    DisposableEffect(callController) {
+        onDispose { callController?.dispose() }
+    }
     var showAttachmentDialog by remember { mutableStateOf(false) }
     var attachmentUploadBusy by remember { mutableStateOf(false) }
     var isRecordingVoice by remember { mutableStateOf(false) }
@@ -711,8 +764,13 @@ private fun MessengerApp(
                 ChatScreen(
                     chat = selectedChat,
                     onBack = { selectedChatId = null },
-                    onCall = {
-                        Toast.makeText(context, "Звонки подключаются на серверном этапе", Toast.LENGTH_SHORT).show()
+                    onCall = { video ->
+                        val peerId = selectedChat.otherUserId
+                        if (callController == null || peerId.isNullOrBlank()) {
+                            Toast.makeText(context, "Для звонка нужен личный облачный чат с пользователем.", Toast.LENGTH_LONG).show()
+                        } else {
+                            requestOutgoingCall(peerId, selectedChat.title, video)
+                        }
                     },
                     onSend = { text, replyTo ->
                         val now = LocalMessengerStore.currentTime()
@@ -881,7 +939,9 @@ private fun MessengerApp(
                         )
                     }
                     MainTab.CALLS -> CallsScreen(
-                        onCall = { name -> Toast.makeText(context, "Вызов $name требует серверной телефонии", Toast.LENGTH_SHORT).show() }
+                        history = callHistory,
+                        isCloud = session != null,
+                        onCall = { item -> requestOutgoingCall(item.peerUserId, item.peerName, item.isVideo) }
                     )
                     MainTab.PROFILE -> ProfileScreen(
                         email = session?.email,
@@ -925,6 +985,18 @@ private fun MessengerApp(
                 }
             }
         }
+    }
+
+    callController?.activeCall?.let { call ->
+        CallOverlay(
+            call = call,
+            controller = callController,
+            onAccept = { callController.acceptIncoming() },
+            onDecline = { callController.declineIncoming() },
+            onHangUp = { callController.hangUp() },
+            onToggleMic = { callController.toggleMicrophone() },
+            onToggleCamera = { callController.toggleCamera() }
+        )
     }
 
     mediaViewer?.let { content ->
@@ -1277,7 +1349,7 @@ private fun ChatListItem(chat: ChatUi, onClick: () -> Unit) {
 private fun ChatScreen(
     chat: ChatUi,
     onBack: () -> Unit,
-    onCall: () -> Unit,
+    onCall: (Boolean) -> Unit,
     onSend: (String, MessageUi?) -> Unit,
     onAttachment: () -> Unit,
     onVoiceToggle: () -> Unit,
@@ -1318,8 +1390,8 @@ private fun ChatScreen(
                     fontSize = 11.sp
                 )
             }
-            IconButton(onClick = onCall) { Icon(Icons.Default.Phone, contentDescription = "Позвонить", tint = PulsePrimary) }
-            IconButton(onClick = onCall) { Icon(Icons.Default.VideoCall, contentDescription = "Видеозвонок", tint = PulsePrimary) }
+            IconButton(onClick = { onCall(false) }) { Icon(Icons.Default.Phone, contentDescription = "Позвонить", tint = PulsePrimary) }
+            IconButton(onClick = { onCall(true) }) { Icon(Icons.Default.VideoCall, contentDescription = "Видеозвонок", tint = PulsePrimary) }
             IconButton(onClick = { }) { Icon(Icons.Default.MoreVert, contentDescription = "Ещё", tint = PulseMuted) }
         }
 
@@ -1642,29 +1714,144 @@ private fun ContactsScreen(contacts: List<ContactUi>, onOpen: (ContactUi) -> Uni
 }
 
 @Composable
-private fun CallsScreen(onCall: (String) -> Unit) {
-    val calls = listOf(
-        Triple("Мария", "Исходящий · Сегодня, 20:12", true),
-        Triple("Александр", "Входящий · Сегодня, 18:46", true),
-        Triple("Иван Петров", "Пропущенный · Вчера, 22:03", false),
-        Triple("Екатерина", "Видеозвонок · Вчера, 17:20", true)
-    )
+private fun CallOverlay(
+    call: ActiveCallUi,
+    controller: CallController,
+    onAccept: () -> Unit,
+    onDecline: () -> Unit,
+    onHangUp: () -> Unit,
+    onToggleMic: () -> Unit,
+    onToggleCamera: () -> Unit
+) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var elapsedSeconds by remember(call.id) { mutableStateOf(0) }
+    LaunchedEffect(call.id, call.incoming) {
+        if (!call.incoming) {
+            while (true) {
+                elapsedSeconds = ((System.currentTimeMillis() - call.startedAtMillis) / 1000L).toInt().coerceAtLeast(0)
+                delay(1000)
+            }
+        }
+    }
+    val timeLabel = "%02d:%02d".format(elapsedSeconds / 60, elapsedSeconds % 60)
+    androidx.compose.ui.window.Dialog(
+        onDismissRequest = { if (call.incoming) onDecline() else onHangUp() },
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(modifier = Modifier.fillMaxSize(), color = Color(0xFF121626)) {
+            Column(
+                modifier = Modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 34.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(if (call.isVideo) "Видеозвонок" else "Аудиозвонок", color = Color.White.copy(alpha = 0.72f), fontSize = 14.sp)
+                    Text(call.peerName, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 25.sp)
+                    Text(if (call.incoming) call.statusText else "$timeLabel · ${call.statusText}", color = Color(0xFFBFC5D8), fontSize = 13.sp)
+                }
+
+                if (call.isVideo && !call.incoming) {
+                    Box(modifier = Modifier.fillMaxWidth().weight(1f).padding(vertical = 22.dp).clip(RoundedCornerShape(24.dp)).background(Color(0xFF252C42))) {
+                        if (call.remoteVideoAvailable) {
+                            AndroidView(
+                                modifier = Modifier.fillMaxSize(),
+                                factory = { viewContext ->
+                                    SurfaceViewRenderer(viewContext).also(controller::bindRemoteRenderer)
+                                }
+                            )
+                        } else {
+                            Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
+                                Icon(Icons.Default.VideoCall, contentDescription = null, tint = Color.White.copy(alpha = 0.65f), modifier = Modifier.size(52.dp))
+                                Text("Ожидание видео собеседника", color = Color.White.copy(alpha = 0.7f), fontSize = 13.sp)
+                            }
+                        }
+                    }
+                } else {
+                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                        Surface(shape = CircleShape, color = Color(0xFF2C3550), modifier = Modifier.size(150.dp)) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(call.peerName.take(1).uppercase(), color = Color.White, fontSize = 54.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+
+                if (call.incoming) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+                        FilledIconButton(onClick = onDecline, modifier = Modifier.size(68.dp), shape = CircleShape, colors = androidx.compose.material3.IconButtonDefaults.filledIconButtonColors(containerColor = Color(0xFFD94B58))) {
+                            Icon(Icons.Default.Close, contentDescription = "Отклонить", tint = Color.White, modifier = Modifier.size(28.dp))
+                        }
+                        FilledIconButton(onClick = onAccept, modifier = Modifier.size(68.dp), shape = CircleShape, colors = androidx.compose.material3.IconButtonDefaults.filledIconButtonColors(containerColor = Color(0xFF25B77B))) {
+                            Icon(Icons.Default.Call, contentDescription = "Принять", tint = Color.White, modifier = Modifier.size(28.dp))
+                        }
+                    }
+                } else {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(onClick = onToggleMic, modifier = Modifier.weight(1f)) {
+                            Text(if (call.microphoneEnabled) "Микрофон: вкл." else "Микрофон: выкл.", color = Color.White, fontSize = 11.sp)
+                        }
+                        if (call.isVideo) {
+                            TextButton(onClick = onToggleCamera, modifier = Modifier.weight(1f)) {
+                                Text(if (call.cameraEnabled) "Камера: вкл." else "Камера: выкл.", color = Color.White, fontSize = 11.sp)
+                            }
+                        }
+                        FilledIconButton(onClick = onHangUp, modifier = Modifier.size(64.dp), shape = CircleShape, colors = androidx.compose.material3.IconButtonDefaults.filledIconButtonColors(containerColor = Color(0xFFD94B58))) {
+                            Icon(Icons.Default.Close, contentDescription = "Завершить вызов", tint = Color.White, modifier = Modifier.size(26.dp))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CallsScreen(
+    history: List<CallHistoryItem>,
+    isCloud: Boolean,
+    onCall: (CallHistoryItem) -> Unit
+) {
     Column(modifier = Modifier.fillMaxSize()) {
         Text("Звонки", modifier = Modifier.padding(start = 20.dp, top = 20.dp, bottom = 5.dp), color = PulseInk, fontSize = 26.sp, fontWeight = FontWeight.Bold)
         Text("История вызовов", modifier = Modifier.padding(start = 20.dp, bottom = 15.dp), color = PulseMuted, fontSize = 12.sp)
-        LazyColumn(contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            items(calls) { item ->
-                Row(
-                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Color.White).padding(horizontal = 12.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Avatar(item.first.take(1), size = 48)
-                    Spacer(Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(item.first, color = PulseInk, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                        Text(item.second, color = if (item.third) PulseMuted else Color(0xFFE05C67), fontSize = 11.sp)
+        if (!isCloud || history.isEmpty()) {
+            Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Default.Call, contentDescription = null, tint = PulseMuted, modifier = Modifier.size(42.dp))
+                    Text(if (isCloud) "История звонков пока пуста" else "Войдите в облачный аккаунт, чтобы звонить", color = PulseMuted, fontSize = 13.sp)
+                }
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.weight(1f),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                items(history, key = { it.id }) { item ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Color.White).padding(horizontal = 12.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Avatar(item.peerName.take(1), size = 48)
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(item.peerName, color = PulseInk, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                            val direction = if (item.isOutgoing) "Исходящий" else "Входящий"
+                            val kind = if (item.isVideo) "видеозвонок" else "аудиозвонок"
+                            val status = when (item.status) {
+                                "rejected" -> " · отклонён"
+                                "missed" -> " · пропущен"
+                                "ended" -> " · завершён"
+                                "accepted" -> " · состоялся"
+                                else -> " · ${item.status}"
+                            }
+                            Text("$direction · $kind$status", color = if (item.status == "missed" || item.status == "rejected") Color(0xFFE05C67) else PulseMuted, fontSize = 11.sp)
+                            Text(item.time, color = PulseMuted, fontSize = 10.sp)
+                        }
+                        IconButton(onClick = { onCall(item) }) {
+                            Icon(if (item.isVideo) Icons.Default.VideoCall else Icons.Default.Call, contentDescription = "Повторить вызов", tint = PulsePrimary)
+                        }
                     }
-                    IconButton(onClick = { onCall(item.first) }) { Icon(Icons.Default.Call, contentDescription = "Повторить вызов", tint = PulsePrimary) }
                 }
             }
         }
@@ -1678,7 +1865,7 @@ private fun CallsScreen(onCall: (String) -> Unit) {
                 Spacer(Modifier.width(12.dp))
                 Column {
                     Text("Голосовые и видеозвонки", color = PulseInk, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                    Text("Интерфейс готов; для реальных вызовов нужен VoIP-сервер.", color = PulseMuted, fontSize = 11.sp)
+                    Text("Звонки доступны из личного облачного чата.", color = PulseMuted, fontSize = 11.sp)
                 }
             }
         }
@@ -1783,7 +1970,7 @@ private fun ProfileScreen(
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text("О приложении", color = PulseInk, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                Text("Pulse Messenger · версия 1.0.0", color = PulseMuted, fontSize = 11.sp)
+                Text("Pulse Messenger · версия 1.5.0", color = PulseMuted, fontSize = 11.sp)
             }
         }
         Spacer(Modifier.weight(1f))
