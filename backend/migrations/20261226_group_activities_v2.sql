@@ -1,4 +1,4 @@
--- Pulse Messenger 1.0.0: event attendance, cancellation and refreshed activity summaries.
+-- Pulse Messenger 4.1.0: event attendance, cancellation and refreshed activity summaries.
 create table if not exists public.group_event_responses (
     event_id uuid not null references public.group_events(id) on delete cascade,
     user_id uuid not null references auth.users(id) on delete cascade,

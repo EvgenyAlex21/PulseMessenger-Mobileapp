@@ -84,6 +84,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.material3.Button
 import androidx.compose.ui.window.Dialog
 import androidx.compose.material3.Card
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Divider
 import androidx.compose.material3.FilledIconButton
@@ -2899,7 +2900,7 @@ private fun GroupActivitiesScreen(
     var createPoll by remember { mutableStateOf(false) }
     var createEvent by remember { mutableStateOf(false) }
     var question by remember { mutableStateOf("") }
-    var optionsText by remember { mutableStateOf("Да\nНет") }
+    var optionsText by remember { mutableStateOf("Да\nНет") }\n    var pollAnonymous by remember { mutableStateOf(false) }
     var eventTitle by remember { mutableStateOf("") }
     var eventDescription by remember { mutableStateOf("") }
     var eventDate by remember { mutableStateOf("") }
@@ -2947,7 +2948,7 @@ private fun GroupActivitiesScreen(
                 items(polls, key = { it.id }) { poll ->
                     Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Color.White)) {
                         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                            Text(poll.question, color = PulseInk, fontWeight = FontWeight.SemiBold)
+                            Text(poll.question, color = PulseInk, fontWeight = FontWeight.SemiBold)\n                            if (poll.isAnonymous) Text("Анонимный опрос · личности участников не показываются", color = PulsePrimary, fontSize = 10.sp)
                             poll.options.forEach { option ->
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Column(Modifier.weight(1f)) {
@@ -3024,13 +3025,13 @@ private fun GroupActivitiesScreen(
         onDismissRequest = { createPoll = false }, title = { Text("Новый опрос") },
         text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(question, { question = it }, label = { Text("Вопрос") }, singleLine = true)
-            OutlinedTextField(optionsText, { optionsText = it }, label = { Text("Варианты — каждый с новой строки") }, minLines = 3)
+            OutlinedTextField(optionsText, { optionsText = it }, label = { Text("Варианты — каждый с новой строки") }, minLines = 3)\n            Row(verticalAlignment = Alignment.CenterVertically) {\n                Checkbox(checked = pollAnonymous, onCheckedChange = { pollAnonymous = it })\n                Text("Анонимный опрос", color = PulseInk, fontSize = 13.sp)\n            }
         } },
         confirmButton = { TextButton(onClick = {
             val opts = optionsText.lines().map { it.trim() }.filter { it.isNotEmpty() }.distinct()
             if (question.isNotBlank() && opts.size >= 2) scope.launch {
-                val r = gateway.createGroupPoll(session, chat.id, question.trim(), opts)
-                if (r.error != null) error = r.error else { createPoll = false; question = ""; optionsText = "Да\nНет"; refresh() }
+                val r = gateway.createGroupPoll(session, chat.id, question.trim(), opts, pollAnonymous)
+                if (r.error != null) error = r.error else { createPoll = false; question = ""; optionsText = "Да\nНет"; pollAnonymous = false; refresh() }
             } else error = "Нужны вопрос и минимум два варианта."
         }) { Text("Создать") } },
         dismissButton = { TextButton(onClick = { createPoll = false }) { Text("Отмена") } }

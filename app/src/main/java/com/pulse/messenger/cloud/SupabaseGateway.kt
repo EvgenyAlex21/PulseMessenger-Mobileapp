@@ -53,7 +53,7 @@ data class GroupMemberUi(
     val joinedAt: String, val mutedUntil: String? = null
 )
 data class GroupPollOptionUi(val id: String, val text: String, val votes: Int, val votedByMe: Boolean)
-data class GroupPollUi(val id: String, val question: String, val createdBy: String, val createdAt: String, val isClosed: Boolean, val options: List<GroupPollOptionUi>)
+data class GroupPollUi(val id: String, val question: String, val createdBy: String, val createdAt: String, val isClosed: Boolean, val options: List<GroupPollOptionUi>, val isAnonymous: Boolean = false)
 data class GroupEventUi(val id: String, val title: String, val description: String, val startsAt: String, val createdBy: String, val createdAt: String, val goingCount: Int = 0, val maybeCount: Int = 0, val declinedCount: Int = 0, val myStatus: String = "")
 data class GroupAdminActionUi(
     val actorName: String, val targetName: String, val action: String, val createdAt: String, val details: String?
@@ -252,13 +252,13 @@ class SupabaseGateway(
                 GroupPollOptionUi(o.optString("id"), o.optString("text"), o.optInt("votes"), o.optBoolean("voted_by_me"))
             }
             GroupPollUi(row.optString("id"), row.optString("question"), row.optString("created_by"),
-                row.optString("created_at"), row.optBoolean("is_closed"), opts)
+                row.optString("created_at"), row.optBoolean("is_closed"), opts, row.optBoolean("is_anonymous"))
         })
     }
 
-    suspend fun createGroupPoll(session: SupabaseSession, chatId: String, question: String, options: List<String>): GatewayResult<Boolean> = withContext(Dispatchers.IO) {
+    suspend fun createGroupPoll(session: SupabaseSession, chatId: String, question: String, options: List<String>, anonymous: Boolean = false): GatewayResult<Boolean> = withContext(Dispatchers.IO) {
         val r = request("POST", "rest/v1/rpc/create_group_poll", session = session,
-            body = JSONObject().put("p_chat_id", chatId).put("p_question", question).put("p_options", JSONArray(options)))
+            body = JSONObject().put("p_chat_id", chatId).put("p_question", question).put("p_options", JSONArray(options)).put("p_is_anonymous", anonymous))
         if (r.first !in 200..299) GatewayResult(error = errorMessage(r.second)) else GatewayResult(value = true)
     }
 
