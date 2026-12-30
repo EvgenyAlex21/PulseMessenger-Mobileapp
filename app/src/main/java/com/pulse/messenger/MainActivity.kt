@@ -108,6 +108,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -1294,6 +1295,30 @@ private fun SocialFeedScreen(gateway: SupabaseGateway, session: SupabaseSession)
     var commentsByPost by remember { mutableStateOf<Map<String, List<SocialCommentUi>>>(emptyMap()) }
     var commentDrafts by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var commentBusy by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var selectedImageBytes by remember { mutableStateOf<ByteArray?>(null) }
+    var selectedImageName by remember { mutableStateOf("post-image.jpg") }
+    var selectedImageMime by remember { mutableStateOf("image/jpeg") }
+    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+        if (uri != null) {
+            scope.launch {
+                val mime = context.contentResolver.getType(uri) ?: "image/jpeg"
+                val bytes = withContext(Dispatchers.IO) { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }
+                if (bytes == null || bytes.isEmpty()) {
+                    error = "Не удалось прочитать изображение."
+                } else if (bytes.size > 15 * 1024 * 1024) {
+                    error = "Изображение больше 15 МБ."
+                } else if (!mime.startsWith("image/")) {
+                    error = "Выберите файл изображения."
+                } else {
+                    selectedImageBytes = bytes
+                    selectedImageMime = mime
+                    selectedImageName = "pulse-${System.currentTimeMillis()}.${mime.substringAfter('/', "jpg").substringBefore(';')}"
+                    error = null
+                }
+            }
+        }
+    }
     suspend fun refresh() {
         loading = true
         val result = gateway.loadSocialFeed(session)
@@ -1313,13 +1338,30 @@ private fun SocialFeedScreen(gateway: SupabaseGateway, session: SupabaseSession)
                     value = draft, onValueChange = { draft = it.take(2000) }, modifier = Modifier.fillMaxWidth(),
                     placeholder = { Text("Что нового?") }, minLines = 3, maxLines = 6
                 )
+                selectedImageBytes?.let {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Icon(Icons.Default.Image, contentDescription = null, tint = PulsePrimary)
+                        Text("Изображение прикреплено", color = PulseMuted, fontSize = 12.sp, modifier = Modifier.weight(1f).padding(start = 6.dp))
+                        IconButton(onClick = { selectedImageBytes = null }) { Icon(Icons.Default.Close, contentDescription = "Убрать изображение") }
+                    }
+                }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("${draft.length}/2000", color = PulseMuted, fontSize = 11.sp)
-                    FilledIconButton(enabled = draft.isNotBlank() && !publishing, onClick = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = { imagePicker.launch("image/*") }) { Icon(Icons.Default.Image, contentDescription = "Добавить изображение", tint = PulsePrimary) }
+                        Text("${draft.length}/2000", color = PulseMuted, fontSize = 11.sp)
+                    }
+                    FilledIconButton(enabled = (draft.isNotBlank() || selectedImageBytes != null) && !publishing, onClick = {
                         scope.launch {
                             publishing = true
-                            val result = gateway.createSocialPost(session, draft)
-                            if (result.error == null) { draft = ""; refresh() } else error = result.error
+                            val imageBytes = selectedImageBytes
+                            val result = if (imageBytes != null) {
+                                gateway.createSocialPostWithImage(session, draft, selectedImageName, selectedImageMime, imageBytes)
+                            } else gateway.createSocialPost(session, draft)
+                            if (result.error == null) {
+                                draft = ""
+                                selectedImageBytes = null
+                                refresh()
+                            } else error = result.error
                             publishing = false
                         }
                     }) { Icon(Icons.Default.Send, contentDescription = "Опубликовать") }
@@ -1342,7 +1384,15 @@ private fun SocialFeedScreen(gateway: SupabaseGateway, session: SupabaseSession)
                                 Text("@${post.username ?: "user"} · ${post.createdAt.replace('T', ' ').take(16)}", color = PulseMuted, fontSize = 11.sp)
                             }
                         }
-                        Text(post.body, color = PulseInk, fontSize = 15.sp, modifier = Modifier.padding(top = 12.dp))
+                        if (post.body.isNotBlank()) Text(post.body, color = PulseInk, fontSize = 15.sp, modifier = Modifier.padding(top = 12.dp))
+                        post.mediaUrl?.let { mediaUrl ->
+                            AsyncImage(
+                                model = mediaUrl,
+                                contentDescription = "Изображение в публикации",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxWidth().padding(top = 10.dp).height(220.dp).clip(RoundedCornerShape(12.dp))
+                            )
+                        }
                         Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                             TextButton(onClick = {
                                 scope.launch {

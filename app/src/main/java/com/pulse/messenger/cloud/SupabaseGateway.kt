@@ -40,7 +40,7 @@ sealed class AuthOutcome {
 data class CloudProfile(val id: String, val displayName: String, val username: String?)
 data class FriendUi(val id: String, val displayName: String, val username: String?, val avatarUrl: String? = null)
 data class FriendRequestUi(val requestId: String, val user: FriendUi, val incoming: Boolean)
-data class SocialPostUi(val id: String, val authorId: String, val authorName: String, val username: String?, val body: String, val createdAt: String, val likes: Int, val likedByMe: Boolean)
+data class SocialPostUi(val id: String, val authorId: String, val authorName: String, val username: String?, val body: String, val createdAt: String, val likes: Int, val likedByMe: Boolean, val mediaUrl: String? = null, val mediaType: String? = null)
 data class SocialCommentUi(val id: String, val authorName: String, val username: String?, val body: String, val createdAt: String)
 data class CloudUserProfile(
     val id: String,
@@ -607,7 +607,12 @@ class SupabaseGateway(
                 authorName = row.optString("author_name", "Пользователь"),
                 username = row.optString("username").takeIf { it.isNotBlank() && it != "null" },
                 body = row.optString("body"), createdAt = row.optString("created_at"),
-                likes = row.optInt("likes_count"), likedByMe = row.optBoolean("liked_by_me")
+                likes = row.optInt("likes_count"), likedByMe = row.optBoolean("liked_by_me"),
+                mediaUrl = row.optString("media_path").takeIf { it.isNotBlank() && it != "null" }?.let { path ->
+                    projectUrl.trimEnd('/') + "/storage/v1/object/public/pulse-social-media/" +
+                        path.split('/').joinToString("/") { enc(it) }
+                },
+                mediaType = row.optString("media_type").takeIf { it.isNotBlank() && it != "null" }
             )
         })
     }
@@ -618,6 +623,49 @@ class SupabaseGateway(
         if (clean.length > 2000) return@withContext GatewayResult(error = "Публикация не должна превышать 2000 символов.")
         val response = request("POST", "rest/v1/rpc/create_social_post", session = session, body = JSONObject().put("p_body", clean))
         if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        GatewayResult(value = response.second.trim().trim('"').takeIf { it.isNotBlank() })
+    }
+
+    /** Uploads a social image to the public-read media bucket and creates a post referencing it. */
+    suspend fun createSocialPostWithImage(
+        session: SupabaseSession,
+        body: String,
+        fileName: String,
+        mimeType: String,
+        bytes: ByteArray
+    ): GatewayResult<String> = withContext(Dispatchers.IO) {
+        val clean = body.trim()
+        if (clean.length > 2000) return@withContext GatewayResult(error = "Публикация не должна превышать 2000 символов.")
+        if (bytes.isEmpty()) return@withContext GatewayResult(error = "Выбранный файл пустой.")
+        if (bytes.size > 15 * 1024 * 1024) return@withContext GatewayResult(error = "Максимальный размер изображения — 15 МБ.")
+        if (!mimeType.startsWith("image/")) return@withContext GatewayResult(error = "Поддерживаются только изображения.")
+        val extension = when (mimeType.lowercase(Locale.ROOT)) {
+            "image/jpeg" -> "jpg"
+            "image/png" -> "png"
+            "image/webp" -> "webp"
+            "image/gif" -> "gif"
+            else -> fileName.substringAfterLast('.', "img").lowercase(Locale.ROOT).take(8)
+        }
+        val storagePath = "${session.userId}/${java.util.UUID.randomUUID()}.$extension"
+        val encodedPath = storagePath.split('/').joinToString("/") { enc(it) }
+        val contentType = mimeType.toMediaType()
+        val uploadRequest = Request.Builder()
+            .url(projectUrl.trimEnd('/') + "/storage/v1/object/pulse-social-media/$encodedPath")
+            .header("apikey", publishableKey)
+            .header("Authorization", "Bearer ${session.accessToken}")
+            .header("Content-Type", mimeType)
+            .header("x-upsert", "false")
+            .post(bytes.toRequestBody(contentType))
+            .build()
+        val upload = try {
+            client.newCall(uploadRequest).execute().use { it.code to (it.body?.string().orEmpty()) }
+        } catch (e: Exception) { 0 to (e.message ?: "Ошибка загрузки изображения") }
+        if (upload.first !in 200..299) return@withContext GatewayResult(error = errorMessage(upload.second))
+        val response = request(
+            "POST", "rest/v1/rpc/create_social_post_with_media", session = session,
+            body = JSONObject().put("p_body", clean).put("p_media_path", storagePath).put("p_media_type", mimeType)
+        )
+        if (response.first !in 200..299) return@withContext GatewayResult(error = "Изображение загружено, но публикация не создана: ${errorMessage(response.second)}")
         GatewayResult(value = response.second.trim().trim('"').takeIf { it.isNotBlank() })
     }
 

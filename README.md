@@ -268,8 +268,13 @@ This release supports text-only posts. Image/video publishing, comments, stories
 Apply `backend/migrations/20261226_social_graph.sql` in the Supabase SQL Editor after the base schema and earlier migrations. The Contacts tab becomes the Friends hub: add a person by `@username`, accept or decline incoming requests, see outgoing requests, and open a personal chat with an accepted friend. The feature uses authenticated RPCs and RLS; no service-role key belongs in the Android app.
 
 
-### Pulse Messenger 1.0.0 — комментарии к публикациям
+### Pulse Messenger 2.3.0 — комментарии к публикациям
 
 Для включения комментариев выполните в Supabase SQL Editor миграцию `backend/migrations/20261226_social_comments.sql` после миграций социальной ленты и социального графа. В ленте можно раскрыть комментарии к записи, просмотреть существующие и отправить новый комментарий (до 1000 символов).
 
 В этой версии поддерживаются текстовые публикации и комментарии. Загрузка фото/видео и истории пока не реализованы.
+
+
+## Social feed images (1.0.0)
+
+Apply `backend/migrations/20261226_social_media.sql` after the social feed and comments migrations. It creates/configures the `pulse-social-media` Storage bucket, restricts uploads and deletes to the authenticated user's own folder, and extends the feed RPC with image metadata. The bucket is public-read so feed images can be rendered without expiring signed URLs; uploads remain authenticated. Supported formats: JPEG, PNG, WebP and GIF. Maximum upload size: 15 MB.

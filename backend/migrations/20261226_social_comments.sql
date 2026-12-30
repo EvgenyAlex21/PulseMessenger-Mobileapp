@@ -1,4 +1,4 @@
--- Pulse Messenger 1.0.0: comments for social feed posts.
+-- Pulse Messenger 2.3.0: comments for social feed posts.
 create table if not exists public.social_post_comments (
     id uuid primary key default gen_random_uuid(),
     post_id uuid not null references public.social_posts(id) on delete cascade,
