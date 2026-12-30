@@ -203,5 +203,9 @@ After applying `20261226_group_management.sql` and `20261226_group_permissions.s
 Apply `20261226_group_message_moderation.sql` after migrations for group management, group permissions and temporary restrictions. It adds server-checked moderator deletion, group pin authorization and audit triggers.
 
 
-## Group mentions (1.0.0)
+## Group mentions (3.9.0)
 Apply `20261226_group_mentions.sql` after `20261226_notification_center.sql` and `20261226_notification_preferences.sql`. The migration creates a trigger on new text messages in group chats and adds the `message_mention` notification preference category. Mention matching uses profile usernames and only notifies members of the same group.
+
+
+## Group activities (1.0.0)
+Apply `20261226_group_activities.sql` after the base schema and group migrations. It creates private poll/event tables with RLS enabled and membership-checked RPC functions. Android does not need direct table grants.

@@ -52,6 +52,9 @@ data class GroupMemberUi(
     val userId: String, val displayName: String, val username: String?, val role: String,
     val joinedAt: String, val mutedUntil: String? = null
 )
+data class GroupPollOptionUi(val id: String, val text: String, val votes: Int, val votedByMe: Boolean)
+data class GroupPollUi(val id: String, val question: String, val createdBy: String, val createdAt: String, val isClosed: Boolean, val options: List<GroupPollOptionUi>)
+data class GroupEventUi(val id: String, val title: String, val description: String, val startsAt: String, val createdBy: String, val createdAt: String)
 data class GroupAdminActionUi(
     val actorName: String, val targetName: String, val action: String, val createdAt: String, val details: String?
 )
@@ -235,6 +238,56 @@ class SupabaseGateway(
         val row = runCatching { JSONArray(update.second).optJSONObject(0) }.getOrNull()
             ?: return@withContext GatewayResult(error = "Не удалось прочитать обновлённый профиль.")
         GatewayResult(value = row.toCloudUserProfile())
+    }
+
+    suspend fun loadGroupPolls(session: SupabaseSession, chatId: String): GatewayResult<List<GroupPollUi>> = withContext(Dispatchers.IO) {
+        val response = request("POST", "rest/v1/rpc/list_group_polls", session = session, body = JSONObject().put("p_chat_id", chatId))
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        val array = runCatching { JSONArray(response.second) }.getOrElse { return@withContext GatewayResult(error = "Не удалось прочитать опросы.") }
+        GatewayResult(value = (0 until array.length()).mapNotNull { i ->
+            val row = array.optJSONObject(i) ?: return@mapNotNull null
+            val raw = row.optJSONArray("options") ?: JSONArray()
+            val opts = (0 until raw.length()).mapNotNull { j ->
+                val o = raw.optJSONObject(j) ?: return@mapNotNull null
+                GroupPollOptionUi(o.optString("id"), o.optString("text"), o.optInt("votes"), o.optBoolean("voted_by_me"))
+            }
+            GroupPollUi(row.optString("id"), row.optString("question"), row.optString("created_by"),
+                row.optString("created_at"), row.optBoolean("is_closed"), opts)
+        })
+    }
+
+    suspend fun createGroupPoll(session: SupabaseSession, chatId: String, question: String, options: List<String>): GatewayResult<Boolean> = withContext(Dispatchers.IO) {
+        val r = request("POST", "rest/v1/rpc/create_group_poll", session = session,
+            body = JSONObject().put("p_chat_id", chatId).put("p_question", question).put("p_options", JSONArray(options)))
+        if (r.first !in 200..299) GatewayResult(error = errorMessage(r.second)) else GatewayResult(value = true)
+    }
+
+    suspend fun voteGroupPoll(session: SupabaseSession, pollId: String, optionId: String): GatewayResult<Boolean> = withContext(Dispatchers.IO) {
+        val r = request("POST", "rest/v1/rpc/vote_group_poll", session = session,
+            body = JSONObject().put("p_poll_id", pollId).put("p_option_id", optionId))
+        if (r.first !in 200..299) GatewayResult(error = errorMessage(r.second)) else GatewayResult(value = true)
+    }
+
+    suspend fun closeGroupPoll(session: SupabaseSession, pollId: String): GatewayResult<Boolean> = withContext(Dispatchers.IO) {
+        val r = request("POST", "rest/v1/rpc/close_group_poll", session = session, body = JSONObject().put("p_poll_id", pollId))
+        if (r.first !in 200..299) GatewayResult(error = errorMessage(r.second)) else GatewayResult(value = true)
+    }
+
+    suspend fun loadGroupEvents(session: SupabaseSession, chatId: String): GatewayResult<List<GroupEventUi>> = withContext(Dispatchers.IO) {
+        val r = request("POST", "rest/v1/rpc/list_group_events", session = session, body = JSONObject().put("p_chat_id", chatId))
+        if (r.first !in 200..299) return@withContext GatewayResult(error = errorMessage(r.second))
+        val a = runCatching { JSONArray(r.second) }.getOrElse { return@withContext GatewayResult(error = "Не удалось прочитать события.") }
+        GatewayResult(value = (0 until a.length()).mapNotNull { i ->
+            val o = a.optJSONObject(i) ?: return@mapNotNull null
+            GroupEventUi(o.optString("id"), o.optString("title"), o.optString("description"),
+                o.optString("starts_at"), o.optString("created_by"), o.optString("created_at"))
+        })
+    }
+
+    suspend fun createGroupEvent(session: SupabaseSession, chatId: String, title: String, description: String, startsAt: String): GatewayResult<Boolean> = withContext(Dispatchers.IO) {
+        val r = request("POST", "rest/v1/rpc/create_group_event", session = session,
+            body = JSONObject().put("p_chat_id", chatId).put("p_title", title).put("p_description", description).put("p_starts_at", startsAt))
+        if (r.first !in 200..299) GatewayResult(error = errorMessage(r.second)) else GatewayResult(value = true)
     }
 
     suspend fun loadGroupMembers(session: SupabaseSession, chatId: String): GatewayResult<List<GroupMemberUi>> = withContext(Dispatchers.IO) {

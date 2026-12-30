@@ -1,4 +1,4 @@
--- Pulse Messenger 1.0.0: @username mentions in group chats.
+-- Pulse Messenger 3.9.0: @username mentions in group chats.
 -- Apply after the group management and notification-center/preferences migrations.
 
 create or replace function public.list_notification_preferences()

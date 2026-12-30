@@ -359,8 +359,12 @@ Apply `backend/migrations/20261226_channel_moderation.sql` after `20261226_priva
 - Apply `backend/migrations/20261226_group_message_moderation.sql` after the previous group-management and moderation migrations.
 
 
-### Pulse Messenger 1.0.0 — mentions and pinned messages
+### Pulse Messenger 3.9.0 — mentions and pinned messages
 - Mention a group participant by writing `@username` in a text message. The mentioned participant receives an in-app notification if they belong to that group.
 - Mention notifications have their own notification preference (`message_mention`).
 - The chat displays up to three pinned messages in the top pinned area.
 - Apply `backend/migrations/20261226_group_mentions.sql` after notification center/preferences and group migrations.
+
+
+### Pulse Messenger 1.0.0 — group activities
+Open **Активности** in a group chat to create and vote in polls or schedule events. Polls support 2–10 options and one changeable vote per member; poll creator, admins and owner can close them. Events include a title, description and future start time in ISO 8601 format. Apply `backend/migrations/20261226_group_activities.sql` before use.

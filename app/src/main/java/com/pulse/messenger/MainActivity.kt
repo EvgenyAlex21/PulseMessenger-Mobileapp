@@ -323,6 +323,7 @@ private fun MessengerApp(
     var currentTab by remember { mutableStateOf(MainTab.CHATS) }
     var showGlobalSearch by remember { mutableStateOf(false) }
     var showGroupManagement by remember { mutableStateOf(false) }
+    var showGroupActivities by remember { mutableStateOf(false) }
     var showNewChat by remember { mutableStateOf(false) }
     var cloudChatIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -875,7 +876,9 @@ private fun MessengerApp(
                     confirmButton = { TextButton(onClick = { showAttachmentDialog = false }) { Text("Закрыть") } }
                 )
             }
-            if (selectedChat != null && showGroupManagement && selectedChat.kind == ChatKind.GROUP && gateway != null && session != null) {
+            if (selectedChat != null && showGroupActivities && selectedChat.kind == ChatKind.GROUP && gateway != null && session != null) {
+                GroupActivitiesScreen(gateway, session, selectedChat, onClose = { showGroupActivities = false })
+            } else if (selectedChat != null && showGroupManagement && selectedChat.kind == ChatKind.GROUP && gateway != null && session != null) {
                 GroupManagementScreen(
                     gateway = gateway,
                     session = session,
@@ -903,6 +906,7 @@ private fun MessengerApp(
                         }
                     },
                     onGroupInfo = { showGroupManagement = true },
+                    onGroupActivities = { showGroupActivities = true },
                     onGroupCall = {
                         if (gateway == null || session == null || selectedChat.kind != ChatKind.GROUP) {
                             Toast.makeText(context, "Групповые звонки доступны в облачных групповых чатах.", Toast.LENGTH_LONG).show()
@@ -2088,6 +2092,7 @@ private fun ChatScreen(
     onCall: (Boolean) -> Unit,
     onGroupCall: () -> Unit = {},
     onGroupInfo: () -> Unit = {},
+    onGroupActivities: () -> Unit = {},
     onSend: (String, MessageUi?) -> Unit,
     onAttachment: () -> Unit,
     onVoiceToggle: () -> Unit,
@@ -2133,6 +2138,7 @@ private fun ChatScreen(
                 IconButton(onClick = { onCall(false) }) { Icon(Icons.Default.Phone, contentDescription = "Позвонить", tint = PulsePrimary) }
                 IconButton(onClick = { onCall(true) }) { Icon(Icons.Default.VideoCall, contentDescription = "Видеозвонок", tint = PulsePrimary) }
             } else if (chat.kind == ChatKind.GROUP) {
+                TextButton(onClick = onGroupActivities) { Text("Активности", color = PulsePrimary, fontSize = 11.sp) }
                 IconButton(onClick = onGroupCall) { Icon(Icons.Default.Groups, contentDescription = "Групповой звонок", tint = PulsePrimary) }
                 IconButton(onClick = onGroupInfo) { Icon(Icons.Default.Info, contentDescription = "Участники и настройки группы", tint = PulsePrimary) }
             }
@@ -2879,6 +2885,137 @@ private fun avatarColor(seed: String): Color {
     return palette[index]
 }
 
+
+@Composable
+private fun GroupActivitiesScreen(
+    gateway: SupabaseGateway, session: SupabaseSession, chat: ChatUi, onClose: () -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var tab by remember(chat.id) { mutableStateOf(0) }
+    var polls by remember(chat.id) { mutableStateOf<List<GroupPollUi>>(emptyList()) }
+    var events by remember(chat.id) { mutableStateOf<List<GroupEventUi>>(emptyList()) }
+    var loading by remember(chat.id) { mutableStateOf(true) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var createPoll by remember { mutableStateOf(false) }
+    var createEvent by remember { mutableStateOf(false) }
+    var question by remember { mutableStateOf("") }
+    var optionsText by remember { mutableStateOf("Да\nНет") }
+    var eventTitle by remember { mutableStateOf("") }
+    var eventDescription by remember { mutableStateOf("") }
+    var eventDate by remember { mutableStateOf("") }
+
+    fun refresh() {
+        scope.launch {
+            loading = true
+            val p = gateway.loadGroupPolls(session, chat.id)
+            val e = gateway.loadGroupEvents(session, chat.id)
+            polls = p.value.orEmpty(); events = e.value.orEmpty()
+            error = p.error ?: e.error
+            loading = false
+        }
+    }
+    LaunchedEffect(chat.id) { refresh() }
+
+    Column(Modifier.fillMaxSize().background(PulseBackground)) {
+        Row(Modifier.fillMaxWidth().background(Color.White).padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onClose) { Icon(Icons.Default.ArrowBack, contentDescription = "Назад", tint = PulseInk) }
+            Column(Modifier.weight(1f)) {
+                Text("Активности группы", color = PulseInk, fontWeight = FontWeight.Bold)
+                Text(chat.title, color = PulseMuted, fontSize = 11.sp)
+            }
+            TextButton(onClick = { refresh() }) { Text("Обновить") }
+        }
+        Row(Modifier.fillMaxWidth().background(Color.White), verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = { tab = 0 }) { Text("Опросы (${polls.size})", color = if (tab == 0) PulsePrimary else PulseMuted) }
+            TextButton(onClick = { tab = 1 }) { Text("События (${events.size})", color = if (tab == 1) PulsePrimary else PulseMuted) }
+            Spacer(Modifier.weight(1f))
+            TextButton(onClick = { if (tab == 0) createPoll = true else createEvent = true }) {
+                Text(if (tab == 0) "+ Опрос" else "+ Событие", color = PulsePrimary)
+            }
+        }
+        error?.let { Text(it, color = Color(0xFFB3261E), fontSize = 12.sp, modifier = Modifier.padding(12.dp)) }
+        if (loading) androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth())
+        else if (tab == 0) {
+            if (polls.isEmpty()) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("Опросов пока нет", color = PulseMuted) }
+            else LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                items(polls, key = { it.id }) { poll ->
+                    Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Color.White)) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                            Text(poll.question, color = PulseInk, fontWeight = FontWeight.SemiBold)
+                            poll.options.forEach { option ->
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(option.text, color = PulseInk, fontSize = 13.sp)
+                                        Text("${option.votes} голосов", color = PulseMuted, fontSize = 10.sp)
+                                    }
+                                    if (!poll.isClosed) TextButton(onClick = {
+                                        scope.launch {
+                                            val r = gateway.voteGroupPoll(session, poll.id, option.id)
+                                            if (r.error != null) error = r.error else refresh()
+                                        }
+                                    }) { Text(if (option.votedByMe) "Ваш голос" else "Голосовать") }
+                                }
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(if (poll.isClosed) "Завершён" else "Открыт", color = PulseMuted, fontSize = 10.sp, modifier = Modifier.weight(1f))
+                                if (!poll.isClosed && (poll.createdBy == session.userId)) TextButton(onClick = {
+                                    scope.launch {
+                                        val r = gateway.closeGroupPoll(session, poll.id)
+                                        if (r.error != null) error = r.error else refresh()
+                                    }
+                                }) { Text("Завершить") }
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            if (events.isEmpty()) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("Событий пока нет", color = PulseMuted) }
+            else LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                items(events, key = { it.id }) { event ->
+                    Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Color.White)) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Text(event.title, color = PulseInk, fontWeight = FontWeight.SemiBold)
+                            Text(event.startsAt.replace("T", " ").replace("Z", " UTC"), color = PulsePrimary, fontSize = 12.sp)
+                            if (event.description.isNotBlank()) Text(event.description, color = PulseMuted, fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (createPoll) AlertDialog(
+        onDismissRequest = { createPoll = false }, title = { Text("Новый опрос") },
+        text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(question, { question = it }, label = { Text("Вопрос") }, singleLine = true)
+            OutlinedTextField(optionsText, { optionsText = it }, label = { Text("Варианты — каждый с новой строки") }, minLines = 3)
+        } },
+        confirmButton = { TextButton(onClick = {
+            val opts = optionsText.lines().map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+            if (question.isNotBlank() && opts.size >= 2) scope.launch {
+                val r = gateway.createGroupPoll(session, chat.id, question.trim(), opts)
+                if (r.error != null) error = r.error else { createPoll = false; question = ""; optionsText = "Да\nНет"; refresh() }
+            } else error = "Нужны вопрос и минимум два варианта."
+        }) { Text("Создать") } },
+        dismissButton = { TextButton(onClick = { createPoll = false }) { Text("Отмена") } }
+    )
+    if (createEvent) AlertDialog(
+        onDismissRequest = { createEvent = false }, title = { Text("Новое событие") },
+        text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(eventTitle, { eventTitle = it }, label = { Text("Название") }, singleLine = true)
+            OutlinedTextField(eventDate, { eventDate = it }, label = { Text("Дата и время ISO 8601") }, placeholder = { Text("2027-01-15T18:30:00Z") }, singleLine = true)
+            OutlinedTextField(eventDescription, { eventDescription = it }, label = { Text("Описание") }, minLines = 2)
+        } },
+        confirmButton = { TextButton(onClick = {
+            val valid = eventDate.matches(Regex("""\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?(Z|[+-]\d{2}:\d{2})"""))
+            if (eventTitle.isNotBlank() && valid) scope.launch {
+                val r = gateway.createGroupEvent(session, chat.id, eventTitle.trim(), eventDescription.trim(), eventDate)
+                if (r.error != null) error = r.error else { createEvent = false; eventTitle = ""; eventDescription = ""; eventDate = ""; refresh() }
+            } else error = "Введите название и дату в формате ISO 8601."
+        }) { Text("Создать") } },
+        dismissButton = { TextButton(onClick = { createEvent = false }) { Text("Отмена") } }
+    )
+}
 
 @Composable
 private fun GroupManagementScreen(
