@@ -62,8 +62,10 @@ object MessageRetentionPolicy {
 object ScheduledMessagePolicy {
     const val MAX_SCHEDULE_AHEAD_MS = 365L * 24 * 60 * 60 * 1000
 
+    const val MIN_SCHEDULE_AHEAD_MS = 60_000L
+
     fun validate(scheduledAtEpochMs: Long, nowEpochMs: Long): Boolean =
-        scheduledAtEpochMs > nowEpochMs && scheduledAtEpochMs - nowEpochMs <= MAX_SCHEDULE_AHEAD_MS
+        scheduledAtEpochMs - nowEpochMs >= MIN_SCHEDULE_AHEAD_MS && scheduledAtEpochMs - nowEpochMs <= MAX_SCHEDULE_AHEAD_MS
 }
 
 enum class CallQualityBand { EXCELLENT, GOOD, POOR, CRITICAL, UNKNOWN }

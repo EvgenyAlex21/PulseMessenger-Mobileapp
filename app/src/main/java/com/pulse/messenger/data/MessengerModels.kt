@@ -10,6 +10,8 @@ data class AttachmentUi(
 
 enum class DeliveryStatus { QUEUED, SENDING, SENT, DELIVERED, READ }
 
+data class BotInlineButtonUi(val text: String, val callbackData: String? = null, val url: String? = null)
+
 data class MessageUi(
     val id: Long,
     val text: String,
@@ -40,7 +42,8 @@ data class MessageUi(
     val stickerId: String? = null,
     val viewOnce: Boolean = false,
     val revision: Long = 0L,
-    val archivedSenderName: String? = null
+    val archivedSenderName: String? = null,
+    val botInlineKeyboard: List<List<BotInlineButtonUi>> = emptyList()
 )
 
 data class MessageReaction(
@@ -69,7 +72,13 @@ data class ChatUi(
     val messages: List<MessageUi> = emptyList(),
     val otherUserId: String? = null,
     val isBackupArchive: Boolean = false,
-    val syncRevision: Long = 0L
+    val syncRevision: Long = 0L,
+    val hidden: Boolean = false,
+    val hideNotificationContent: Boolean = false,
+    /** True when the server says this chat is MLS/E2E protected but this client cannot decrypt it. */
+    val isE2EProtected: Boolean = false,
+    /** Cached inbox metadata is untrusted until the current server-side E2E state is rechecked. */
+    val isSecurityStateVerified: Boolean = true
 )
 
 
@@ -78,13 +87,14 @@ fun organizeChats(chats: List<ChatUi>, filter: String, query: String): List<Chat
     val filtered = chats.filter { chat ->
         val matchesSearch = query.isBlank() || chat.title.contains(query, ignoreCase = true) || chat.lastMessage.contains(query, ignoreCase = true)
         val matchesFilter = when (filter) {
-            "Личные" -> chat.kind == ChatKind.PERSONAL && !chat.archived
-            "Группы" -> chat.kind == ChatKind.GROUP && !chat.archived
-            "Каналы" -> chat.kind == ChatKind.CHANNEL && !chat.archived
-            "Избранное" -> chat.favorite && !chat.archived
-            "Архив" -> chat.archived
-            "Все" -> !chat.archived
-            else -> chat.folderName == filter && !chat.archived
+            "Скрытые" -> chat.hidden && !chat.archived
+            "Личные" -> !chat.hidden && chat.kind == ChatKind.PERSONAL && !chat.archived
+            "Группы" -> !chat.hidden && chat.kind == ChatKind.GROUP && !chat.archived
+            "Каналы" -> !chat.hidden && chat.kind == ChatKind.CHANNEL && !chat.archived
+            "Избранное" -> !chat.hidden && chat.favorite && !chat.archived
+            "Архив" -> !chat.hidden && chat.archived
+            "Все" -> !chat.hidden && !chat.archived
+            else -> !chat.hidden && chat.folderName == filter && !chat.archived
         }
         matchesSearch && matchesFilter
     }

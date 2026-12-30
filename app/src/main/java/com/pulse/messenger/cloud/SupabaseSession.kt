@@ -30,23 +30,37 @@ class SecureSessionStore(context: Context) {
     fun read(): SupabaseSession? {
         val packed = preferences.getString("payload", null) ?: return null
         return runCatching {
-            val parts = packed.split(":", limit = 2)
-            require(parts.size == 2)
-            val iv = Base64.decode(parts[0], Base64.NO_WRAP)
-            val encrypted = Base64.decode(parts[1], Base64.NO_WRAP)
+            val parts = packed.split(":", limit = 3)
+            val isV2 = parts.size == 3 && parts[0] == "v2"
+            require((isV2 && parts[1].isNotBlank() && parts[2].isNotBlank()) || (!isV2 && parts.size == 2))
+            val ivPart = if (isV2) parts[1] else parts[0]
+            val encryptedPart = if (isV2) parts[2] else parts[1]
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(128, iv))
-            val json = JSONObject(String(cipher.doFinal(encrypted), Charsets.UTF_8))
-            SupabaseSession(
-                accessToken = json.getString("access_token"),
-                refreshToken = json.getString("refresh_token"),
-                userId = json.getString("user_id"),
+            cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(128, Base64.decode(ivPart, Base64.NO_WRAP)))
+            if (isV2) cipher.updateAAD(SESSION_AAD)
+            val json = JSONObject(String(cipher.doFinal(Base64.decode(encryptedPart, Base64.NO_WRAP)), Charsets.UTF_8))
+            val accessToken = json.getString("access_token")
+            val refreshToken = json.getString("refresh_token")
+            val userId = json.getString("user_id")
+            require(refreshToken.isNotBlank())
+            val claims = jwtClaims(accessToken) ?: throw IllegalArgumentException("Stored access token is not a JWT.")
+            require(AuthSessionTokenPolicy.identityMatches(userId, claims.optString("sub")))
+            val jwtExpiry = claims.optLong("exp", 0L)
+            require(jwtExpiry > 0L)
+            val savedExpiry = json.optLong("expires_at", jwtExpiry)
+            val session = SupabaseSession(
+                accessToken = accessToken,
+                refreshToken = refreshToken,
+                userId = userId,
                 email = json.optString("email"),
-                expiresAtEpochSeconds = json.optLong("expires_at", 0L),
+                // Never let a locally stored metadata field extend a signed token's exp.
+                expiresAtEpochSeconds = AuthSessionTokenPolicy.effectiveExpiry(jwtExpiry, savedExpiry),
                 sessionId = json.optString("session_id").takeIf { it.isNotBlank() && it != "null" }
-                    ?: extractJwtClaim(json.getString("access_token"), "session_id"),
+                    ?: claims.optString("session_id").takeIf { it.isNotBlank() && it != "null" },
                 phone = json.optString("phone").takeIf { it.isNotBlank() && it != "null" }
             )
+            if (!isV2) write(session) // transparent migration from the earlier encrypted envelope
+            session
         }.getOrElse {
             // Corrupt ciphertext or an invalidated Keystore key cannot be recovered. Remove both
             // so that a later sign-in can create a fresh key instead of remaining permanently stuck.
@@ -57,27 +71,26 @@ class SecureSessionStore(context: Context) {
 
     @Synchronized
     fun write(session: SupabaseSession): Boolean = runCatching {
+        require(session.refreshToken.isNotBlank())
+        val claims = jwtClaims(session.accessToken) ?: throw IllegalArgumentException("Access token is not a JWT.")
+        require(AuthSessionTokenPolicy.identityMatches(session.userId, claims.optString("sub")))
+        val jwtExpiry = claims.optLong("exp", 0L)
+        require(jwtExpiry > 0L)
         val json = JSONObject()
             .put("access_token", session.accessToken)
             .put("refresh_token", session.refreshToken)
             .put("user_id", session.userId)
             .put("email", session.email)
-            .put("expires_at", session.expiresAtEpochSeconds)
+            .put("expires_at", AuthSessionTokenPolicy.effectiveExpiry(jwtExpiry, session.expiresAtEpochSeconds))
             .put("session_id", session.sessionId)
             .put("phone", session.phone)
-        fun encrypt(): String {
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
-            val encrypted = cipher.doFinal(json.toString().toByteArray(Charsets.UTF_8))
-            return Base64.encodeToString(cipher.iv, Base64.NO_WRAP) + ":" + Base64.encodeToString(encrypted, Base64.NO_WRAP)
-        }
-        val packed = try {
-            encrypt()
-        } catch (first: Exception) {
-            // Keystore invalidation can leave a stale alias behind. Recreate it once.
-            deleteKey()
-            encrypt()
-        }
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
+        cipher.updateAAD(SESSION_AAD)
+        val encrypted = cipher.doFinal(json.toString().toByteArray(Charsets.UTF_8))
+        val packed = "v2:" + Base64.encodeToString(cipher.iv, Base64.NO_WRAP) + ":" +
+            Base64.encodeToString(encrypted, Base64.NO_WRAP)
+        encrypted.fill(0)
         preferences.edit().putString("payload", packed).commit()
     }.getOrDefault(false)
 
@@ -112,9 +125,12 @@ class SecureSessionStore(context: Context) {
         }
     }
 
-    private fun extractJwtClaim(token: String, claim: String): String? = runCatching {
+    private fun jwtClaims(token: String): JSONObject? = runCatching {
         val encoded = token.split('.').getOrNull(1) ?: return null
-        val payload = String(Base64.decode(encoded, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING), Charsets.UTF_8)
-        JSONObject(payload).optString(claim).takeIf { it.isNotBlank() && it != "null" }
+        JSONObject(String(Base64.decode(encoded, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING), Charsets.UTF_8))
     }.getOrNull()
+
+    private companion object {
+        val SESSION_AAD = "pulse-secure-session-v2".toByteArray(Charsets.UTF_8)
+    }
 }

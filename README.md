@@ -1,10 +1,175 @@
 # Pulse Messenger — Android 1.0.0
 
-**Актуальная версия:** `1.0.0` (`versionCode 81`). Kotlin + Jetpack Compose, Supabase backend.
+**Актуальная версия исходников:** `1.0.0` (`versionCode 92`). Kotlin + Jetpack Compose, Supabase backend, Media3, Stripe integrations, experimental OpenMLS core. This release adds gated MLS release/recovery evidence, self-service ads campaign UI/API, double-entry wallet foundations (disabled), an offline recommender trainer, Mini App version/review APIs and operations/support endpoints. **It does not activate production E2E, wallet movement or a production ML recommender.**
 
-Pulse Messenger объединяет личные и групповые чаты, сообщения и медиа, поиск, каналы вещания, социальную ленту, истории, контакты, звонки, уведомления и инструменты модерации.
+## 1.0.0 — MLS release gates, recovery envelopes, advertising, wallet foundations, ML pipeline, Mini Apps and operations
 
-## 1.0.0 — Passkeys, session security и MLS vault hardening
+- **MLS / identity:** added immutable release attestation v2 requiring native/RFC 9420/JNI/Android/storage/rekey/media/push/forward-secrecy/audit evidence; activation remains fail-closed. Added encrypted recovery-envelope helper and AAL2-bound server metadata, but no OpenMLS state exporter/importer or production native bridge.
+- **Advertising:** added campaign/creative/review/report APIs, Stripe prepaid top-up and server-side impression idempotency. Business Suite now has a basic self-service Ads tab (campaigns, text creatives, submit for review, state changes and reports). Live billing, image/video creative ingestion, policy staffing and independent invalid-traffic acceptance remain external.
+- **Wallet:** added a double-entry immutable ledger, deferred balance constraint, AAL2 database guard, transfer/escrow/dispute contracts and service-role runtime gate. All wallet feature flags are false by default; no live wallet launch or withdrawals.
+- **Recommendations:** added model registry/experiments, privacy-reviewed feature allowlist, rate-limited feedback and `tools/train_recommendation_model.py` for offline group-heldout training/evaluation. No real Pulse production model is shipped; anti-gaming approval and model promotion remain false.
+- **Mini Apps:** added hash-bound manifest versions, developer/report APIs and hardened Android WebView settings. This is not a dedicated OS UID/process sandbox and does not provide universal Mini App payments or a fully staffed marketplace.
+- **Operations:** added support/incident/SLO/on-call/abuse contracts, signed monitor ingestion, idempotent retry and alert webhook dispatch plus ops-admin API. No monitoring vendor, pager or staffed 24/7 rotation is configured by source code alone.
+
+**Migration:** `backend/migrations/20261228290000_mls_recovery_ads_wallet_ml_miniapps_ops.sql`. **New/updated Edge Functions:** see `DEPLOY_1.0.0.md`.
+
+**Validation:** see `RELEASE_VALIDATION_1.0.0.md`. Android Gradle/Kotlin, Rust/Cargo, PostgreSQL staging, Deno runtime, Stripe live test and physical device acceptance are not claimed.
+
+Documents: `SCOPE_IMPLEMENTATION_1.0.0.md`, `E2E_PRODUCTION_BLOCKERS_1.0.0.md`, `ML_SMOKE_TEST_1.0.0.md`, `ACCEPTANCE_1.0.0.md`, `RELEASE_VALIDATION_1.0.0.md`, `REMAINING_ROADMAP_1.0.0.md`, `DEPLOY_1.0.0.md`.
+
+---
+
+
+# Pulse Messenger — Android 4.59.0
+
+**Актуальная версия исходников:** `4.59.0` (`versionCode 90`). Kotlin + Jetpack Compose, Supabase backend, Media3 playback service, experimental OpenMLS Rust core (not a production message cipher).
+
+## 4.59.0 — Live location, stickers, Clips, Music and cloud scheduled messages
+
+- **Live location:** explicit opt-in route recording, GPS + Network provider attempts, encrypted Android Keystore recovery state, `START_STICKY`, configurable session length up to 24 hours, up to 6,000 route points (15-second sampling), full route retention until 24 hours after session end. A 24-hour session may still be interrupted by Android force-stop, permission revocation, Doze or OEM background policy.
+- **Stickers/GIF:** retained user packs/catalog/favorites/recent/sticker reactions and Tenor search. Video stickers can be trimmed on a timeline to 1–8 seconds and exported as square H.264/AAC MP4 (maximum 5 MiB). This is not a frame/keyframe editor for animated GIF/WebP. Tenor still requires provider key/quota and deployed Edge Function.
+- **Clips:** added watch-session idempotency, completion/skip signals, a bounded heuristic ranking using engagement, watch ratio, skips, following and recency, own-creator analytics, caption edits, and 100-row composite-cursor author pagination. It is not a trained ML recommendation system or an advertising platform.
+- **Music:** playback is owned by Media3 `MediaSessionService` with system controls and background lifecycle. User-owned/permitted audio can be downloaded to app-private offline cache (100 MiB per track, 2 GiB total). Offline cache is private app storage, not DRM. There is no licensed commercial catalog, royalty accounting, verified artist system, licensed lyrics provider or production recommendation engine.
+- **Scheduled messages:** cloud queue is now the default and is shared via server state; create/list/edit/cancel are available. Plaintext body is server-stored while pending, with explicit disclosure, and cloud mode is blocked for MLS/E2E chats. MLS activation invalidates pending plaintext schedules and wipes the duplicate body. Local encrypted WorkManager queue remains as an optional single-device fallback. Cloud delivery requires deployed `message-maintenance` and trusted cron with `PULSE_MAINTENANCE_SECRET`; recurring schedules are not supported.
+
+**Migrations:** `20261228250000_live_route_clips_music_schedule.sql`, `20261228260000_media_creator_and_schedule_maturity.sql`. **Updated Edge Function:** `message-maintenance`.
+
+**Validation:** `tools/validate_release_4_59.py` — static checks only. Full Gradle/Kotlin build was attempted using `./gradlew --offline :app:compileDebugKotlin` but the wrapper failed to resolve `services.gradle.org`; no Android device, Supabase staging, PostgreSQL, or Deno runtime acceptance is claimed. See `ACCEPTANCE_4.59.0.md` and `RELEASE_VALIDATION_4.59.0.md`.
+
+Documents: `SCOPE_IMPLEMENTATION_4.59.0.md`, `ACCEPTANCE_4.59.0.md`, `RELEASE_VALIDATION_4.59.0.md`, `REMAINING_ROADMAP_4.59.0.md`, `DEPLOY_4.59.0.md`.
+
+---
+
+# Pulse Messenger — Android 4.58.0
+
+**Актуальная версия исходников:** `4.58.0` (`versionCode 89`). Kotlin + Jetpack Compose, Supabase backend, Stripe Checkout/Connect, experimental OpenMLS Rust core (not a production message cipher).
+
+## 4.58.0 — linked-device encrypted state sync, expanded Bot API, Mini App catalog and Communities hierarchy
+
+- **Связанные устройства:** добавлен полный цикл encrypted envelope для поддерживаемых состояний Android-клиента. Для обмена используется отдельная пара P-256 ECDH на каждую установку; закрытый ключ создаётся в Android Keystore (API 31+) или хранится в AES-GCM-обёртке под Keystore на Android 7–11. Ключ синхронизации подписывается ECDSA device-proof key, fingerprint и подписи проверяются Edge Function и клиентами. Стороны используют ECDH → HKDF-SHA256 → AES-256-GCM с AAD, привязывающим аккаунт, отправителя, получателя, вид данных и ревизию. Добавлены серверные inbox/outbox, ACK по ID неизменяемого конверта, polling/повторная обработка, синхронизация настроек уведомлений/quiet hours и локальных черновиков с конфликтобезопасным слиянием. Отзыв linked-device закрывает доступ через регулярную проверку активной сессии и закрытие Realtime-сокета.
+- **Bot API:** добавлены inline query/answer, callback query/answer, inline keyboard в сообщениях, одноразовые callback answers, webhook enqueue для всех updates, team roles (manager/developer/analyst), owner-only управление составом команды и аналитика. Командные роли фактически ограничивают RPC: manager/developer могут менять конфигурацию и разрешения бота при наличии прав администратора соответствующего чата/канала; analyst имеет доступ только к аналитике; владелец управляет токеном и командой.
+- **Mini Apps:** расширена карточка/регистрация приложения метаданными издателя, privacy policy, terms и icon URL; добавлен поиск публичного каталога. Перед запуском показываются издатель, scopes и политика; сохраняется явное согласие. WebView ограничивает origin, file/content access, third-party cookies, mixed content, popups и небезопасные SSL-сценарии; токен запуска не передаётся в URL path/query и удаляется из fragment после bootstrap.
+- **Communities:** добавлена древовидная структура с одним родителем и ограничением глубины 8, предотвращением циклов и сериализацией изменений дерева. Эффективные роли наследуются от родителей (owner/admin → admin, member → member), прямая роль дочернего сообщества имеет приоритет. Переподключение дерева пересчитывает grants в группах/каналах; выход снимает только grants, не покрываемые другой ветвью или прямым членством. Добавлены управление прямыми участниками/ролями и аудит событий сообществ, участников, групп и каналов.
+- **Staging acceptance:** добавлен `tools/run_two_device_staging_acceptance.py` для установки APK на два авторизованных Android-устройства, запуска приложения, сбора скриншотов/logcat и операторской проверки 14 сценариев разделов 3.8–3.11 и предыдущих 3.4/3.5/3.7. Runner был запущен в текущей среде, но завершился `NOT RUN`: `adb` не установлен и физические устройства недоступны. Это не считается успешной приёмкой.
+
+**Критические границы:** linked-device bootstrap по QR по-прежнему требует, чтобы целевое устройство сначала вошло в тот же аккаунт; обмениваются только настройки уведомлений/quiet hours и локальные черновики, не весь кэш, медиа, история офлайн-очереди, Passkeys/Auth secrets или MLS identity/epoch keys. MLS E2E и multi-device rekey не реализованы. Bot API остаётся собственным ограниченным API, а не совместимым клоном Telegram Bot API; нет общеплатформенного каталога/платежей и полной экосистемы разработчика. Mini Apps не запускаются в отдельном OS-процессе, политика изоляции ограничена WebView; нет полноценного marketplace review/settlement. Communities ограничены глубиной 8 и одним родителем; нет сложной организации с множественным наследованием ролей, глобальных compliance policy и масштабной аналитики.
+
+**Статус проверки:** статические проверки исходников и Python syntax check — см. `RELEASE_VALIDATION_4.58.0.md`. Полная Gradle-сборка, JUnit/instrumentation, применение миграции к staging Supabase, Deno runtime tests и физическая двухустройственная приёмка НЕ выполнены в этой среде. Не объявлять релиз production-ready до выполнения `STAGING_TWO_DEVICE_ACCEPTANCE_4.58.0.md`.
+
+Документы: `SCOPE_IMPLEMENTATION_4.58.0.md`, `ACCEPTANCE_4.58.0.md`, `RELEASE_VALIDATION_4.58.0.md`, `REMAINING_ROADMAP_4.58.0.md`, `STAGING_TWO_DEVICE_ACCEPTANCE_4.58.0.md`. Новая миграция: `20261228240000_linked_devices_bots_miniapps_communities_v2.sql`. Обновлённые Edge Functions: `linked-device`, `bot-api`.
+
+---
+
+# Pulse Messenger — Android 4.57.0
+
+**Актуальная версия исходников:** `4.57.0` (`versionCode 88`). Kotlin + Jetpack Compose, Supabase backend, Stripe Checkout/Connect, experimental OpenMLS Rust core (not a production message cipher).
+
+## 4.57.0 — backup integrity, call liveness and View-once lease recovery
+
+- **Backup/restore:** `.pulsebackup` remains a password-encrypted streaming AES-GCM container. The inner archive is bounded to 16 MiB of JSON metadata, 10,000 media objects, 32 MiB per object and 2 GiB total media. New archives store SHA-256 per media object; the client verifies ZIP inventory, duplicate names, path traversal, declared size and hash before staging, and the server verifies the staged object hash again before copying into the imported archive. Restore jobs are atomically claimed; partial archive rows are cleaned on retry, pre-restore staging uploads can be aborted, and abandoned failed/started staging folders are cleaned by the maintenance function after 48 hours. Call history is preserved as inert entries in a read-only archive without SDP/ICE/LiveKit tokens. Original user identity and active MLS key material are not transferred.
+- **Calls:** authenticated 1:1 and LiveKit group participants heartbeat every 20 seconds. Server maintenance marks unanswered `ringing` calls `missed` 75 seconds after creation (even if the caller still heartbeats), ends `accepted` calls after 75 seconds without heartbeat, removes stale group-call participants after 90 seconds, and ends empty rooms. A per-chat database lock serializes call creation against MLS activation. 1:1 and group calls are denied for MLS-active chats until a separately verified E2E media design exists; an authoritative heartbeat denial ends the local call UI.
+- **View-once / TTL:** viewing uses a 90-second lease and random fencing token. Failed downloads can release the exact lease; abandoned claims become retryable after expiry. New clients stream the media through the authenticated `view-once-media` Edge Function from private Storage, with a preflight expected-size check and a 30 MiB streaming bound, rather than receiving a reusable signed Storage URL. The client verifies the complete Content-Length and commits the receipt only after Coil confirms an image load, Media3 renders a video frame, or audio playback begins. Plaintext temp data is deleted on dismissal/background and the viewer sets Android `FLAG_SECURE`. Server cleanup still follows expiry/all-recipient completion.
+- **Operational boundaries:** the `message-maintenance` Edge Function must be scheduled with `PULSE_MAINTENANCE_SECRET`; the new migration must be applied; the `view-once-media` Edge Function must be deployed with JWT verification. TURN and LiveKit secrets must be configured separately.
+
+**Not delivered:** complete account identity transfer, active MLS chats/keys restore, production E2E audio/video, multi-region LiveKit failover or in-room migration, independent network soak/device/NAT testing, guaranteed deletion from external cameras/rooted devices, or proof of exactly-once visual consumption across every process-crash timing window. The imported archive remains read-only. Source checks are not live production acceptance.
+
+Documents: `SCOPE_IMPLEMENTATION_4.57.0.md`, `ACCEPTANCE_4.57.0.md`, `RELEASE_VALIDATION_4.57.0.md`, `REMAINING_ROADMAP_4.57.0.md`. New migration: `20261228230000_backup_calls_viewonce_reliability.sql`. Updated Edge Functions: `account-management`, `message-maintenance`, `start-group-call`, `livekit-token`; new Edge Function: `view-once-media`.
+
+---
+
+# Pulse Messenger — Android 4.56.0
+
+**Актуальная версия исходников:** `4.56.0` (`versionCode 87`). Kotlin + Jetpack Compose, Supabase backend, Stripe Checkout/Connect, experimental OpenMLS Rust core (not yet a production message cipher).
+
+## 4.56.0 — Auth hardening, E2E-safe client boundaries and offline queue safety
+
+- Auth: phone OTP explicitly separates sign-in (`create_user=false`) from registration (`create_user=true`); email/OAuth/recovery callbacks are restricted to the two app callback URIs. Supabase session parsing checks JWT subject and expiry against the user returned by Auth. The encrypted session store uses a versioned AES-GCM envelope with AAD and migrates legacy ciphertext.
+- OAuth: PKCE verifier is one-time, encrypted with Android Keystore and expires after five minutes. MFA verifies Supabase `aal2` before protected actions; server-side functions/migrations and provider secrets still require deployment and live acceptance.
+- E2E safety: the current Android binary is explicitly not an MLS-capable E2E client. If the server marks a conversation `active`, ordinary text/media sends, message mutations, history reads, topic reads, view-once access and live-location operations are blocked. Inbox previews are served by a server RPC that excludes active E2E conversations; global-search wrappers suppress message/attachment snippets from those chats. Previously cached chat bodies and corresponding media cache entries are purged before background hydration.
+- Offline: encrypted outbox content is account/purpose bound using AES-GCM AAD; attachment envelopes are versioned and account/message bound. Existing v1 queue records remain readable and are migrated when rewritten. History sync uses `(created_at, message_id)` keyset cursors to avoid skipping messages that share a timestamp. Cache stays bounded and device-local.
+- E2E-blocked outbox entries never auto-resume as plaintext after an E2E state change. This prevents a downgrade from silently sending queued plaintext. They require explicit resolution; there is no automatic conversion to MLS ciphertext.
+
+**Critical boundary:** this release does not complete production MLS E2E. No Android JNI/UniFFI bridge, durable audited OpenMLS `StorageProvider`, complete KeyPackage/Welcome/Proposal/Commit lifecycle, mandatory encrypted send/receive/media pipeline, multi-device key agreement, identity verification UI, per-epoch crypto-erasure proof or independent cryptographic audit has been delivered. The server-side activation attestation gate remains fail-closed. TLS and local AES-GCM do not make a chat E2E-encrypted.
+
+**External configuration:** SMTP, SMS provider, Google/Apple OAuth credentials, WebAuthn RP/origin/asset links, Supabase migrations and Edge Functions, Firebase configuration and live service acceptance remain deployment tasks. This ZIP contains no production secrets. Offline sync is an Android-local bounded cache/outbox, not a fully replicated cross-platform database; WorkManager scheduling is best-effort under Android background restrictions.
+
+Documents: `SCOPE_IMPLEMENTATION_4.56.0.md`, `ACCEPTANCE_4.56.0.md`, `RELEASE_VALIDATION_4.56.0.md`, `REMAINING_ROADMAP_4.56.0.md`, `E2E_READINESS_4.56.0.md`, `AUTH_ANDROID_SETUP.md`. New migration: `20261228220000_auth_e2e_inbox_preview_and_safe_offline.sql`.
+
+---
+
+# Pulse Messenger — Android 4.55.0
+
+**Актуальная версия исходников:** `4.55.0` (`versionCode 86`). Kotlin + Jetpack Compose, Supabase backend, Stripe Checkout/Connect, experimental OpenMLS Rust crate.
+
+## 4.55.0 — media hardening, forum controls, moderation traceability and search indexing
+
+- Media upload now resolves generic/missing MIME types from filename extensions, reads unknown-size URI streams with a hard bound and enforces a 30 MiB client upload ceiling for a file or album. The preparation pipeline remains dependent on Android/Media3 decoders and does not promise universal codec/container compatibility.
+- Group topic preferences now include all/mentions/muted notifications, per-user pinning and unread counts. Topics support rename/description edits for owners/admins, read markers and loading older messages; the push function applies topic preferences.
+- Group reports now store a moderator review note, display it on subsequent review and append the decision/comment to the group admin-action log.
+- Global search now combines PostgreSQL `simple` full-text GIN indexes with the existing trigram/substring search. Private OCR/transcription search is indexed while retaining current-user and chat-membership checks.
+
+**Important boundaries:** this release does not add production E2E, full cryptographic key sync, iOS/Desktop/Web clients or an absolute delivery guarantee. It does not implement every media codec, enterprise-scale organization moderation, the complete Telegram forum feature set or a global cloud index with complete coverage of millions of messages. Search returns only accessible and indexed data; OCR results exist only where extracted text was saved. The client 30 MiB check must be aligned with Supabase Storage and deployment limits.
+
+Documents: `SCOPE_IMPLEMENTATION_4.55.0.md`, `ACCEPTANCE_4.55.0.md`, `RELEASE_VALIDATION_4.55.0.md`, `REMAINING_ROADMAP_4.55.0.md`. New migrations: `20261228210000_global_search_full_text_indexes.sql`, `20261228211000_group_forum_preferences_and_read_state.sql`, `20261228212000_group_report_review_notes.sql`.
+
+# Pulse Messenger — Android 4.54.0
+
+**Актуальная версия исходников:** `4.54.0` (`versionCode 85`). Kotlin + Jetpack Compose, Supabase backend, Stripe Checkout/Connect, experimental OpenMLS Rust crate.
+
+## 4.54.0 — business workspace, commerce, analytics and history import
+
+- Business profile, 7-day schedule, product catalogue, team roles, quick/auto replies, labels, operator assignments and visible assignment queue, approved templates, scoped Business API with durable `Idempotency-Key` sends, and signed CRM webhook delivery.
+- Server-priced business purchases/subscriptions, creator tips/tiers, Stripe Connect Express onboarding and paid channel subscriptions with server-enforced channel membership.
+- Permission-checked business/channel/community/creator analytics with daily series, acquisition attribution, cohort retention and CSV export.
+- Import of Telegram Desktop JSON, WhatsApp text and VK JSON archives into isolated read-only backup chats; reply/reaction/media mapping is preserved where present in the export.
+- New paid-channel subscription migration prevents normal join and invite RPCs from bypassing the paywall.
+
+**Important boundaries:** this is source implementation, not a production-accepted release. Apply timestamped Supabase migrations and configure Stripe/CRM secrets before using these features. No custodial wallet or arbitrary balance transfer is included. History imports remain read-only and do not recreate source accounts as Pulse identities. Full Android Gradle build, PostgreSQL deployment, Deno integration and live Stripe acceptance were not run in the authoring environment.
+
+Documents: `BUSINESS_COMMERCE_ANALYTICS_HISTORY_4.54.0.md`, `ACCEPTANCE_4.54.0.md`, `RELEASE_VALIDATION_4.54.0.md`, `REMAINING_ROADMAP_4.54.0.md`. The final Business API idempotency migration is `20261228200000_business_api_idempotency_and_assignment_queue.sql`.
+
+# Pulse Messenger — Android 4.53.0
+
+**Актуальная версия исходников:** `4.53.0` (`versionCode 84`). Kotlin + Jetpack Compose, Supabase backend, experimental OpenMLS Rust crate.
+
+Pulse Messenger объединяет личные и групповые чаты, сообщения и медиа, поиск, каналы вещания, социальную ленту, истории, контакты, звонки, уведомления, сообщества и платформенные инструменты.
+
+## 4.53.0 — stickers/GIF, creator clips, music, scheduled messages and app lock
+
+- Расширен стикерный сценарий: редактор и предпросмотр, центрирование статических изображений в 512×512 WebP, emoji, редактирование/удаление паков и стикеров, GIF search через Tenor, sticker reactions. Установленные паки/избранное/недавние хранятся на сервере и синхронизируются по аккаунту.
+- Добавлена серверно-фильтруемая страница автора коротких видео (`list_social_author_clips_v2`): показываются только публикации, доступные текущему зрителю. Вертикальная лента, редактор клипов до 90 секунд, счётчики просмотров и модерация уже были в 4.52.
+- Добавлена пользовательская музыкальная библиотека: собственные загрузки, добровольная публикация в каталоге, поиск по названию/исполнителю/альбому, избранное, плейлисты и Media3 queue с перемоткой, предыдущим/следующим треком, shuffle и repeat.
+- Добавлено расписание отправки на текущем устройстве: зашифрованная Android Keystore очередь, WorkManager, выбор времени, редактирование/отмена и статусы. В WorkManager передаётся только UUID; отправка повторно проверяет аккаунт. E2E-чат не отправляется через plaintext fallback. Очередь не синхронизируется на другое устройство.
+- Добавлена блокировка Pulse по PIN и системной биометрии/device credential, progressive retry delay, lock при уходе в фон, скрытые чаты и маскировка уведомлений. Скрытие и notification privacy — пользовательские настройки чата с offline sync.
+
+**Границы:** музыкальный каталог состоит из пользовательских аудиофайлов, доступных владельцу или добровольно опубликованных; лицензированный коммерческий каталог, DRM и background MediaSession playback не включены. Запланированные сообщения хранятся локально. Скрытые чаты используют общий app PIN, а не отдельный PIN для каждого чата. `FLAG_SECURE` не защищает от съёмки экрана внешним устройством. Новая миграция creator clips и предыдущие migrations должны быть применены в правильном порядке. Android Gradle compile не выполнился: `services.gradle.org` DNS недоступен; Supabase staging и physical-device acceptance не проводились.
+
+Документы: `MEDIA_LIBRARY_4.53.0.md`, `ACCEPTANCE_4.53.0.md`, `RELEASE_VALIDATION_4.53.0.md`, `REMAINING_ROADMAP_4.53.0.md`.
+
+## 4.52.0 — linked devices, bots, Mini Apps, communities, live location, view-once
+
+- Добавлена QR-привязка уже авторизованной установки с серверным одноразовым секретом, подписанным подтверждением старого устройства и reject/revoke маршрутами. Новый device heartbeat раз в пять минут; отзыв linked device удаляет Supabase Auth session. Новый session/AAL2 gate блокирует последующие PostgREST/Storage запросы от отозванной сессии.
+- История чатов и вложения продолжают синхронизироваться через облачные таблицы и Storage. ECDSA installation key используется только для подписи/управления, не для шифрования. Полный local-draft/settings/media-index перенос и device-to-device secret/MLS key agreement пока не завершены.
+- Добавлена платформа ботов с one-time hashed token, групповыми/канальными правами, `/start`, `/help`, command menu, Bot API, polling, webhook retries, групповой/канальной membership update queue и точным webhook host allowlist.
+- Добавлены Mini Apps с HTTPS origin, ограниченными scopes, consent dialog, коротким revocable launch grant, отдельным API rate limit, strict Origin validation и origin-restricted WebView. Payments не включены.
+- Добавлены Community containers для групп и каналов, публичный поиск/вступление, private invite, объявляющие каналы и unlink без удаления членства, полученного из другого источника.
+- Добавлен live-location foreground service с notification, ограниченным сроком, групповой картой и очисткой просроченных точек.
+- Усилена View-once интеграция: multi-recipient cleanup, ephemeral viewer без Coil cache, FLAG_SECURE и завершение lease при закрытии/уходе приложения в фон.
+
+**Критический статус:** source workflows and server migrations are included, but they are not production-complete until Supabase staging and physical Android acceptance pass. Full local/device cryptographic sync, full Telegram Bot API, formal Mini App process sandbox/payments and nested communities remain on the roadmap. Android Gradle compile could not start because `services.gradle.org` DNS resolution failed in the authoring environment. Do not market View-once as impossible to copy or linked-device signing keys as E2E keys. Details: `PLATFORM_FEATURES_4.52.0.md`, `BOT_API_4.52.0.md`, `ACCEPTANCE_4.52.0.md`, `RELEASE_VALIDATION_4.52.0.md`, `REMAINING_ROADMAP_4.52.0.md`.
+
+## 4.51.0 — TOTP MFA, AAL2 enforcement и security boundaries
+
+- Добавлена TOTP enrolment UI с локальным QR, challenge/verify и получением новой Supabase-сессии с подписанным `aal=aal2`.
+- Вход с восстановленной или новой сессией теперь проходит общий MFA gate до отображения `MessengerApp`; при ошибке списка факторов доступ закрывается.
+- Поддерживаются существующие verified TOTP и phone MFA factors; можно добавить несколько TOTP factors и завершить pending enrollment.
+- Добавлена SQL-миграция с conditional AAL2 helper, restrictive policies для всех текущих public ordinary/partitioned tables, DML trigger guards для ordinary tables/leaf partitions, Storage policy и PostgREST pre-request hook для SECURITY DEFINER RPC. Существующий hook не перезаписывается. Для новых public tables в будущих миграциях нужно отдельно устанавливать такую же AAL2 policy/trigger.
+- Добавлен отдельный серверный MFA guard для семи пользовательских Edge Functions, работающих с `service_role`; вызов выполняется после верификации Bearer JWT через `auth.getUser()`. Deno regression tests включены.
+- E2E activation остаётся fail-closed. В этой версии нет производственного OpenMLS StorageProvider, JNI/UniFFI bridge, native Android libraries, MLS send/receive integration, media encryption или per-epoch crypto-erasure.
+
+**Критический статус:** клиентский MFA-поток, SQL policy и исходники AAL2 guard реализованы; статические проверки 59/59, Kotlin MFA policy 4/4 и локальный Edge guard smoke 10/10 пройдены, но миграция и Edge Functions не развернуты и не приняты в Supabase staging; live TOTP/AAL2 acceptance ещё не выполнены. Если у проекта уже есть `pgrst.db_pre_request`, его нужно объединить с `public.pulse_mfa_pre_request()` по инструкции. Production WebAuthn не проверен на вашем RP domain/release certificate/device. Версию 4.51.0 нельзя называть E2E-мессенджером. Детали: `MFA_TOTP_AAL2_4.51.0.md`, `backend/tests/mfa_totp_aal2_acceptance.md`, `SECURITY_E2E_4.51.0.md`, `MLS_STORAGE_4.51.0.md`, `ACCEPTANCE_4.51.0.md`, `RELEASE_VALIDATION_4.51.0.md`.
+
+## 4.50.0 — Passkeys, session security и MLS vault hardening (исторический релиз)
 
 - Passkey gateway проверяет challenge/key IDs, обязательные поля registration/authentication options и credential response перед verify-запросами; входные JSON ограничены по размеру.
 - Friendly name проверяется строго: 1–120 символов без управляющих символов; значение больше лимита не обрезается молча.
@@ -13,7 +178,7 @@ Pulse Messenger объединяет личные и групповые чаты
 - `Transaction` receiver MLS vault привязан к owner thread и времени жизни callback-блока; receiver отключается в `finally` до `endTransaction()`.
 - Добавлены unit/instrumentation test sources на input policy Passkey и lifetime/thread-affinity MLS transaction receiver.
 
-**Критические границы:** Supabase Passkeys остаются experimental. Production WebAuthn зависит от домена/RP ID, release signing certificate, Android origin, `assetlinks.json`, настроек Supabase и реальной проверки Credential Manager — они не предоставлены/не проверены здесь. TOTP enrollment/recovery и единый server-side `aal2` enforcement ещё не реализованы. На MLS стороне OpenMLS `StorageProvider`, JNI/UniFFI и forward-secrecy deletion также не завершены; E2E остаётся fail-closed. Подробности: `PASSKEYS_ANDROID_SETUP.md`, `PASSKEYS_SECURITY_1.0.0.md`, `MLS_STORAGE_1.0.0.md`, `SECURITY_E2E_1.0.0.md`, `ACCEPTANCE_1.0.0.md`, `RELEASE_VALIDATION_1.0.0.md`.
+**Критические границы:** Supabase Passkeys остаются experimental. Production WebAuthn зависит от домена/RP ID, release signing certificate, Android origin, `assetlinks.json`, настроек Supabase и реальной проверки Credential Manager — они не предоставлены/не проверены здесь. В 4.50.0 TOTP и server-side `aal2` enforcement ещё не были реализованы; добавлены исходниками в 4.51.0, но live acceptance ещё pending. На MLS стороне OpenMLS `StorageProvider`, JNI/UniFFI и forward-secrecy deletion также не завершены; E2E остаётся fail-closed. Подробности: `PASSKEYS_ANDROID_SETUP.md`, `PASSKEYS_SECURITY_4.50.0.md`, `MLS_STORAGE_4.50.0.md`, `SECURITY_E2E_4.50.0.md`, `ACCEPTANCE_4.50.0.md`, `RELEASE_VALIDATION_4.50.0.md`.
 
 ## 4.49.0 — account-scoped MLS vault и storage hardening
 
@@ -80,10 +245,10 @@ Pulse Messenger объединяет личные и групповые чаты
 - `REMAINING_ROADMAP_4.41.0.md` — ограничения предыдущего релиза каналов.
 - `CHANGELOG.md` — история изменений.
 - `SECURITY_E2E_PASSKEYS_PLAN.md` — исходная архитектура MLS и критерии настоящего E2E.
-- `SECURITY_E2E_1.0.0.md` — граница транзакции vault и E2E activation gate.
-- `MLS_STORAGE_1.0.0.md` — lifetime/thread-affinity защита `Transaction` receiver.
-- `PASSKEYS_SECURITY_1.0.0.md` — Passkey flow/input hardening, MFA boundary and production blockers.
-- `ACCEPTANCE_1.0.0.md`, `RELEASE_VALIDATION_1.0.0.md`, `REMAINING_ROADMAP_1.0.0.md` — проверки и блокеры 1.0.0.
+- `SECURITY_E2E_4.50.0.md` — граница транзакции vault и E2E activation gate.
+- `MLS_STORAGE_4.50.0.md` — lifetime/thread-affinity защита `Transaction` receiver.
+- `PASSKEYS_SECURITY_4.50.0.md` — Passkey flow/input hardening, MFA boundary and production blockers.
+- `ACCEPTANCE_4.50.0.md`, `RELEASE_VALIDATION_4.50.0.md`, `REMAINING_ROADMAP_4.50.0.md` — проверки и блокеры 4.50.0.
 - `SECURITY_E2E_4.49.0.md` — account-scoped MLS vault и ограничения crypto-erasure.
 - `MLS_STORAGE_4.49.0.md` — формат vault v2, migration и следующий storage adapter.
 - `ACCEPTANCE_4.49.0.md`, `REMAINING_ROADMAP_4.49.0.md` — проверки и оставшиеся блокеры.
@@ -316,7 +481,7 @@ Pulse Messenger объединяет личные и групповые чаты
 ## Важные ограничения 4.27.0
 
 - **Passkeys в Supabase Auth остаются экспериментальной возможностью**. Нужны включение в Dashboard, стабильный RP ID, Android origin опубликованного signing certificate и корректная `assetlinks.json`-ассоциация. Клиент проверяет структуру WebAuthn обмена, но это не заменяет production тест на реальном домене/устройстве.
-- Passkey не является автоматической MFA. В версии 1.0.0 нет законченного TOTP enrollment/challenge/recovery и полного серверного enforcement `aal2`; не заявлять двухфакторную защиту аккаунта.
+- Passkey не является автоматической MFA. В версии 4.50.0 нет законченного TOTP enrollment/challenge/recovery и полного серверного enforcement `aal2`; не заявлять двухфакторную защиту аккаунта.
 - SMS OTP требует включённого Phone Auth, настроенного SMS-провайдера, квот и защиты от злоупотреблений. OAuth Google/Apple требует включённых провайдеров, credentials и allowlisted redirect URL `com.pulse.messenger://auth/callback`.
 - **Сквозное E2E-шифрование сообщений и вложений не реализовано.** AES-GCM в outbox защищает только ожидающие отправки данные на устройстве; Supabase после отправки получает обычное содержимое сообщений. Не позиционировать Pulse как E2E-мессенджер.
 - Offline outbox охватывает исходящие текстовые сообщения, вложения и голосовые сообщения. Редактирование, удаление, реакции, изменения участников, черновики и другие операции не включены в очередь конфликтов.

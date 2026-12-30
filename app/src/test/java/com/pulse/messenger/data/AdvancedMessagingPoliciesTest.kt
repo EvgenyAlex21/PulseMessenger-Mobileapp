@@ -34,7 +34,8 @@ class AdvancedMessagingPoliciesTest {
     }
 
     @Test fun scheduledMessageMustBeFutureAndWithinOneYear() {
-        assertTrue(ScheduledMessagePolicy.validate(2_000, 1_000))
+        assertTrue(ScheduledMessagePolicy.validate(61_000, 1_000))
+        assertFalse(ScheduledMessagePolicy.validate(60_999, 1_000))
         assertFalse(ScheduledMessagePolicy.validate(1_000, 1_000))
         assertFalse(ScheduledMessagePolicy.validate(1_000 + ScheduledMessagePolicy.MAX_SCHEDULE_AHEAD_MS + 1, 1_000))
     }

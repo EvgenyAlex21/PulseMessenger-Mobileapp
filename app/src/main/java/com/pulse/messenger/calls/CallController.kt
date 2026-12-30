@@ -338,7 +338,20 @@ internal class CallController(
             var answerApplying = false
             var lastNegotiationIdSeen = 0L
             val startedAt = System.currentTimeMillis()
+            var lastHeartbeatAttemptAt = 0L
             while (isActive && activeCall?.id == callId) {
+                val heartbeatNow = System.currentTimeMillis()
+                if (heartbeatNow - lastHeartbeatAttemptAt >= 20_000L) {
+                    lastHeartbeatAttemptAt = heartbeatNow
+                    val heartbeat = gateway.heartbeatCallSession(session, callId)
+                    if (heartbeat.error == "Сеанс звонка завершён или потерял участника.") {
+                        setStatus("Сервер завершил сеанс звонка. Подключитесь повторно.")
+                        finishLocal()
+                        return@launch
+                    } else if (heartbeat.error != null) {
+                        setStatus("Восстанавливаем связь с сервером звонка…")
+                    }
+                }
                 val stateResult = gateway.getCallSession(session, callId)
                 val call = stateResult.value
                 if (call != null) {

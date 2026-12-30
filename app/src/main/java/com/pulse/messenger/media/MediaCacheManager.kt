@@ -49,6 +49,16 @@ class MediaCacheManager(context: Context) {
         cleanupPlaintextTemps()
     }
 
+    /** Remove only cached objects belonging to newly protected chats. */
+    @Synchronized fun clearStoragePaths(storagePaths: Set<String>) {
+        storagePaths.filter { it.isNotBlank() }.forEach { path ->
+            runCatching { encryptedFile(path).delete() }
+        }
+        // Viewer/OCR temp names are intentionally not mapped back to a chat, so remove all
+        // outstanding plaintext temp files when an E2E state transition is detected.
+        cleanupPlaintextTemps()
+    }
+
     /** Delete plaintext viewer/OCR files left after a process crash or a force-stop. */
     @Synchronized fun cleanupPlaintextTemps() {
         plaintextRoot.listFiles()?.filter { it.isFile }?.forEach { it.delete() }
@@ -192,6 +202,11 @@ class MediaCacheManager(context: Context) {
                 } finally { buffer.fill(0) }
             }
         }
+    }
+
+    private fun encryptedFile(storagePath: String): File {
+        require(storagePath.isNotBlank()) { "Путь вложения не задан." }
+        return File(root, "${digest(storagePath)}.enc")
     }
 
     private fun digest(value: String): String = MessageDigest.getInstance("SHA-256")

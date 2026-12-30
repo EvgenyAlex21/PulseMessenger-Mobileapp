@@ -51,6 +51,7 @@ data class TurnCredentials(
     val credential: String,
     val ttlSeconds: Long = 3600L
 )
+data class ViewOnceClaimUi(val status: String, val leaseToken: String?)
 data class CallNegotiationEvent(
     val id: Long,
     val senderId: String,
@@ -80,7 +81,7 @@ data class SocialPostUi(
     val postKind: String = "post", val repostOfId: String? = null,
     val originalAuthorName: String? = null, val originalBody: String? = null,
     val comments: Int = 0, val shares: Int = 0, val views: Int = 0,
-    val hashtags: List<String> = emptyList()
+    val hashtags: List<String> = emptyList(), val isFollowing: Boolean = false
 )
 data class SocialCommentUi(val id: String, val authorName: String, val username: String?, val body: String, val createdAt: String)
 data class SocialHashtagUi(val tag: String, val postsCount: Int)
@@ -90,10 +91,16 @@ data class SocialMediaUpload(
 )
 data class SocialDailyAnalyticsUi(val day: String, val views: Int, val reach: Int)
 data class SocialTopPostAnalyticsUi(val id: String, val body: String, val views: Int, val likes: Int)
+data class SocialClipCreatorInsightUi(val clipId: String, val body: String, val views: Long, val uniqueViewers: Long, val watchTimeMs: Long, val averageCompletion: Double, val completions: Long, val skips: Long)
 data class SocialAnalyticsUi(
     val postsCount: Int, val viewsCount: Int, val reachCount: Int, val likesCount: Int,
     val commentsCount: Int, val sharesCount: Int,
-    val daily: List<SocialDailyAnalyticsUi>, val topPosts: List<SocialTopPostAnalyticsUi>
+    val daily: List<SocialDailyAnalyticsUi>, val topPosts: List<SocialTopPostAnalyticsUi>,
+    val followersTotal: Int = 0, val paidSubscribers: Int = 0, val tipRevenueMinor: Long = 0L,
+    val tipCurrency: String = "EUR", val followerSources: List<Pair<String, Int>> = emptyList(),
+    val engagementRate: Double = 0.0, val averageClipWatchRatio: Double = 0.0,
+    val clipCompletionRate: Double = 0.0, val clipWatchTimeMs: Long = 0L,
+    val netFollowerGrowth: Int = 0, val periodDays: Int = 30
 )
 data class SocialModerationReportUi(
     val id: String, val postId: String, val postBody: String, val authorName: String,
@@ -112,7 +119,55 @@ data class StoryArchiveUi(val id: String, val mediaUrl: String, val mediaType: S
 data class StickerPackUi(val id: String, val title: String, val description: String, val creatorId: String?, val creatorName: String, val isPublic: Boolean, val isInstalled: Boolean, val stickerCount: Int)
 data class StickerUi(val id: String, val packId: String, val mediaUrl: String, val mimeType: String, val width: Int, val height: Int, val emoji: String?, val isFavorite: Boolean, val sortOrder: Int, val isPublic: Boolean = true)
 data class StickerMediaUi(val mediaUrl:String,val mimeType:String,val width:Int,val height:Int)
-data class ChannelUi(val id: String, val title: String, val description: String, val ownerName: String, val isMember: Boolean, val membersCount: Int, val canPost: Boolean, val isPrivate: Boolean = false)
+data class MusicTrackUi(val id:String,val ownerId:String,val title:String,val artist:String,val album:String?,val mimeType:String,val durationMs:Long,val mediaUrl:String,val isFavorite:Boolean=false,val isPublic:Boolean=false)
+data class MusicPlaylistUi(val id:String,val title:String,val isPublic:Boolean,val trackCount:Int)
+data class BusinessProfileUi(
+    val id:String, val publicName:String, val description:String, val email:String, val phone:String,
+    val website:String, val timezone:String, val currency:String, val isPublished:Boolean
+)
+data class BusinessProductUi(
+    val id:String, val title:String, val description:String, val productType:String,
+    val priceMinor:Long, val currency:String, val billingInterval:String?, val isActive:Boolean, val isPublic:Boolean,
+    val businessId:String? = null
+)
+data class BusinessAssignmentUi(
+    val id:String, val chatId:String, val operatorId:String?, val status:String, val priority:Int, val updatedAt:String?
+)
+data class BusinessQuickReplyUi(val id:String,val shortcut:String,val title:String,val body:String)
+data class BusinessTemplateUi(val id:String,val name:String,val locale:String,val body:String,val category:String,val status:String)
+data class BusinessAutoReplyUi(val id:String,val trigger:String,val keyword:String,val body:String,val enabled:Boolean,val activeFrom:String?,val activeUntil:String?,val weekdays:List<Int>)
+data class BusinessLabelUi(val id:String,val name:String,val color:String)
+data class BusinessHourUi(val weekday:Int,val opensAt:String?,val closesAt:String?,val isClosed:Boolean)
+data class BusinessPaymentUi(
+    val id:String,val paymentType:String,val amountMinor:Long,val currency:String,val status:String,
+    val description:String,val createdAt:String
+)
+data class BusinessAnalyticsUi(
+    val days:Int,val currency:String,val views:Long,val conversations:Long,val resolved:Long,val orders:Long,
+    val revenueMinor:Long,val daily:List<BusinessAnalyticsDayUi>,
+    val paidPayments:Long=0,val refundMinor:Long=0,val grossRevenueMinor:Long=0,val netRevenueMinor:Long=0,
+    val viewToConversationRate:Double=0.0,val conversationToOrderRate:Double=0.0,val orderToPaidRate:Double=0.0,val disputes:Long=0,
+    val refundCount:Long=0,val refundPending:Long=0,val refundFailed:Long=0,val openDisputes:Long=0,val disputesWon:Long=0,val disputesLost:Long=0,
+    val payoutsPending:Long=0,val payoutsPaid:Long=0,val payoutsFailed:Long=0,val payoutRecent:List<BusinessPayoutUi> = emptyList(),
+    val slaOpenAssignments:Long=0,val slaFirstResponseBreached:Long=0,val slaResolutionBreached:Long=0,
+    val slaAverageFirstResponseMinutes:Double=0.0,val slaAverageResolutionMinutes:Double=0.0
+)
+data class BusinessSlaPolicyUi(val firstResponseMinutes:Int=15,val resolutionMinutes:Int=480)
+data class BusinessPayoutUi(val eventType:String,val status:String,val amountMinor:Long,val currency:String,val occurredAt:String)
+data class BusinessCrmHealthUi(
+    val connectionId:String,val connectionName:String,val enabled:Boolean,val pendingJobs:Long,val failedJobs:Long,val sentJobs:Long,val lastSentAt:String?
+)
+data class BusinessAnalyticsDayUi(
+    val day:String,val views:Long,val conversations:Long,val resolved:Long,val orders:Long,val revenueMinor:Long
+)
+data class BusinessApiKeyUi(val id:String,val keyPrefix:String,val scopes:List<String>,val lastUsedAt:String?,val createdAt:String)
+data class CreatedBusinessApiKeyUi(val id:String,val token:String,val keyPrefix:String)
+data class HistoryStagedMediaUi(
+    val sourcePath:String,val stagingPath:String,val messageSourceId:String,val fileName:String,val mimeType:String,val sizeBytes:Long
+)
+data class HistoryImportResultUi(val jobId:String,val chats:Int,val messages:Int,val attachments:Int,val missingMedia:Int)
+data class GifSearchItem(val id:String,val title:String,val mediaUrl:String,val mimeType:String)
+data class ChannelUi(val id: String, val title: String, val description: String, val ownerName: String, val isMember: Boolean, val membersCount: Int, val canPost: Boolean, val isPrivate: Boolean = false, val subscriptionRequired: Boolean = false)
 data class ChannelMediaUi(val url: String, val mimeType: String)
 data class ChannelUpload(val fileName: String, val mimeType: String, val bytes: ByteArray)
 data class ChannelPollOptionUi(val id: String, val text: String, val votes: Int, val votedByMe: Boolean)
@@ -125,13 +180,22 @@ data class ChannelMessageUi(
 data class ChannelMemberUi(val userId: String, val displayName: String, val username: String?, val role: String)
 data class ChannelCommentUi(val id: String, val authorName: String, val username: String?, val body: String, val createdAt: String, val parentCommentId: String?)
 data class ChannelScheduledPostUi(val id: String, val body: String, val scheduledAt: String, val authorName: String)
+data class CloudScheduledMessageUi(val id: String, val body: String, val scheduledAtEpochMs: Long, val status: String, val lastError: String?, val clientMessageId: String)
 data class ChannelAdminActionUi(val actorName: String, val targetName: String, val action: String, val details: String?, val createdAt: String)
-data class ChannelDailyStatUi(val day: String, val followers: Int, val views: Int, val forwards: Int)
+data class ChannelDailyStatUi(val day: String, val followers: Int, val views: Int, val forwards: Int, val joins: Int = followers, val leaves: Int = 0)
 data class ChannelTopPostStatUi(val id: String, val body: String, val views: Int, val forwards: Int)
+data class ChannelJoinSourceUi(val source: String, val count: Int)
 data class ChannelStatisticsUi(
     val followersCount: Int, val postsCount: Int, val viewsTotal: Int, val forwardsTotal: Int,
-    val daily: List<ChannelDailyStatUi>, val topPosts: List<ChannelTopPostStatUi>
+    val daily: List<ChannelDailyStatUi>, val topPosts: List<ChannelTopPostStatUi>,
+    val uniqueReach: Int = 0, val activeMembers7d: Int = 0, val retention7d: Double = 0.0,
+    val joinSources: List<ChannelJoinSourceUi> = emptyList()
 )
+data class CommunityAnalyticsUi(val members: Int, val groups: Int, val channels: Int, val groupMessages30d: Int, val channelPosts30d: Int, val activeMembers30d: Int)
+data class CreatorSubscriptionTierUi(val id:String,val creatorId:String,val title:String,val description:String,val amountMinor:Long,val currency:String,val interval:String,val isActive:Boolean)
+data class ChannelSubscriptionTierUi(val id:String,val channelId:String,val title:String,val description:String,val amountMinor:Long,val currency:String,val interval:String,val isActive:Boolean)
+data class ChannelInviteResolutionUi(val channelId:String,val title:String,val description:String,val subscriptionRequired:Boolean,val isMember:Boolean)
+data class CreatorMonetizationSettingsUi(val enabled:Boolean,val minTipMinor:Long,val currency:String)
 data class AppNotificationUi(val id: String, val type: String, val title: String, val body: String, val targetId: String?, val isRead: Boolean, val createdAt: String)
 data class NotificationMasterSettingUi(
     val enabled: Boolean,
@@ -180,12 +244,17 @@ data class GroupPermissionsUi(
 )
 data class GroupTopicUi(
     val id: String, val title: String, val description: String, val createdBy: String,
-    val createdAt: String, val isClosed: Boolean, val messageCount: Long, val lastMessageAt: String?
+    val createdAt: String, val isClosed: Boolean, val messageCount: Long, val lastMessageAt: String?,
+    val notificationMode: String = "all", val isPinned: Boolean = false, val unreadCount: Long = 0L
 )
 data class GroupJoinRequestUi(val id: String, val userId: String, val displayName: String, val username: String?, val createdAt: String)
 data class GroupInviteUi(val id: String, val createdAt: String, val expiresAt: String, val maxUses: Int, val usesCount: Int, val revokedAt: String?)
 data class GroupMemberPermissionUi(val canSendMessages: Boolean, val canSendMedia: Boolean, val canCreateTopics: Boolean, val canInvite: Boolean)
-data class GroupReportUi(val id: String, val messageId: String?, val reportedUserId: String?, val reporterName: String, val reportedUserName: String?, val reason: String, val details: String, val status: String, val createdAt: String)
+data class GroupReportUi(
+    val id: String, val messageId: String?, val reportedUserId: String?, val reporterName: String,
+    val reportedUserName: String?, val reason: String, val details: String, val status: String,
+    val createdAt: String, val reviewNote: String = ""
+)
 data class SavedGlobalSearchCloudUi(
     val query: String,
     val fromDate: String?,
@@ -212,6 +281,32 @@ data class MessagingPrivacyUi(val whoCanMessageFirst: String = "everyone", val a
 data class PresencePrivacy(val showOnlineStatus: Boolean = true, val showLastSeen: Boolean = true)
 data class PasskeyChallengeUi(val challengeId: String, val options: JSONObject)
 data class PasskeyUi(val id: String, val friendlyName: String, val createdAt: String, val lastUsedAt: String?)
+
+data class MfaFactorUi(
+    val id: String,
+    val factorType: String,
+    val friendlyName: String,
+    val status: String,
+    val createdAt: String,
+    val lastChallengedAt: String?
+)
+
+data class MfaAssuranceUi(
+    val currentLevel: String,
+    val nextLevel: String,
+    val verifiedFactors: List<MfaFactorUi>,
+    val factors: List<MfaFactorUi> = verifiedFactors
+) {
+    val requiresSecondFactor: Boolean get() = currentLevel != "aal2" && nextLevel == "aal2"
+}
+
+data class TotpEnrollmentUi(
+    val factorId: String,
+    val friendlyName: String,
+    val qrCodeSvg: String,
+    val secret: String,
+    val uri: String
+)
 data class DeviceProofEnrollmentUi(
     val deviceId: String,
     val deviceProofId: String,
@@ -242,6 +337,48 @@ data class AuthSessionUi(
     val isCurrent: Boolean
 )
 
+data class LinkedDeviceUi(
+    val id: String, val deviceProofId: String, val deviceName: String, val platform: String,
+    val appVersion: String, val fingerprint: String, val linkedAt: String, val lastSeenAt: String,
+    val isCurrent: Boolean, val status: String
+)
+data class DeviceSyncTargetUi(
+    val linkedDeviceId: String, val deviceProofId: String, val deviceName: String,
+    val platform: String, val appVersion: String, val syncPublicKey: String,
+    val syncKeyFingerprint: String, val proofPublicKey: String, val syncKeySignature: String,
+    val isCurrent: Boolean, val lastSeenAt: String
+)
+data class DeviceSyncEnvelopeUi(
+    val id: String, val senderDeviceProofId: String, val senderDeviceName: String,
+    val senderSyncPublicKey: String, val senderProofPublicKey: String, val senderSyncKeySignature: String,
+    val syncKind: String, val revision: Long, val encryptedPayload: String, val payloadSha256: String
+)
+data class BotTeamMemberUi(val userId: String, val username: String, val displayName: String, val role: String, val createdAt: String)
+data class BotAnalyticsUi(val days: Int, val updates: Int, val messages: Int, val callbacks: Int, val inlineQueries: Int, val memberships: Int, val activeUsers: Int)
+data class BotInlineResultUi(val id: String, val title: String, val description: String, val messageText: String)
+data class CommunityHierarchyUi(val id: String, val parentCommunityId: String?, val title: String, val role: String, val depth: Int, val order: Int, val isPrivate: Boolean)
+data class CommunityMemberUi(val userId: String, val username: String, val displayName: String, val role: String)
+data class CommunityAuditUi(val id: Long, val actorId: String?, val action: String, val targetUserId: String?, val details: JSONObject, val createdAt: String)
+data class DevicePairingUi(val pairingId: String, val pairSecret: String, val approvalNonce: String, val expiresAt: String) {
+    val qrPayload: String get() = "pulse://link?pairing_id=$pairingId&pair_secret=$pairSecret"
+}
+data class DevicePairingRequestUi(
+    val requestId: String, val pairingId: String, val targetDeviceProofId: String, val deviceName: String,
+    val platform: String, val appVersion: String, val fingerprint: String, val approvalNonce: String, val createdAt: String
+)
+data class BotUi(val id: String, val name: String, val username: String, val description: String, val startMessage: String, val enabled: Boolean, val createdAt: String, val tokenPrefix: String?, val lastUsedAt: String?, val accessRole: String = "owner")
+data class CommunityChildUi(val kind: String, val id: String, val title: String, val displayOrder: Int)
+data class PublicCommunityUi(val id: String, val title: String, val description: String, val membersCount: Int, val groupsCount: Int, val channelsCount: Int)
+data class CreatedBotUi(val id: String, val name: String, val username: String, val token: String, val createdAt: String)
+data class MiniAppUi(val id: String, val title: String, val description: String, val origin: String, val launchPath: String, val permissions: List<String>, val isPublic: Boolean, val ownerId: String, val developerContact: String = "", val privacyPolicyUrl: String = "", val termsUrl: String = "", val iconUrl: String = "")
+data class MiniAppLaunchUi(val launchId: String, val token: String, val origin: String, val launchPath: String, val expiresInSeconds: Int, val permissions: List<String>)
+data class CommunityUi(val id: String, val title: String, val description: String, val role: String, val membersCount: Int, val groupsCount: Int, val channelsCount: Int, val isPrivate: Boolean, val inviteCode: String?)
+data class LiveLocationUi(
+    val sessionId: String, val userId: String, val displayName: String, val latitude: Double, val longitude: Double,
+    val accuracyMeters: Double?, val updatedAt: String, val expiresAt: String, val label: String
+)
+data class LiveLocationRoutePointUi(val sessionId: String, val latitude: Double, val longitude: Double, val accuracyMeters: Double?, val recordedAt: String)
+
 data class PasswordUpdateState(
     /** A fresh token pair, when the current Supabase session survived password rotation. */
     val session: SupabaseSession?,
@@ -251,6 +388,11 @@ data class PasswordUpdateState(
 
 data class ChatRetentionSettings(val ttlSeconds: Long = 0L, val startFrom: String = "after_read")
 data class OfflineChatOperationResult(val status: String, val revision: Long)
+
+/** Stable cursor for deterministic message history pagination. */
+data class MessageHistoryCursor(val createdAt: String, val messageId: String) {
+    init { require(createdAt.isNotBlank() && messageId.isNotBlank()) }
+}
 
 data class GatewayResult<T>(val value: T? = null, val error: String? = null, val statusCode: Int? = null) {
     val isSuccess: Boolean get() = error == null && value != null
@@ -285,9 +427,20 @@ class SupabaseGateway(
     }
 
     val isConfigured: Boolean
-        get() = projectUrl.startsWith("https://") && publishableKey.isNotBlank()
+        get() = SupabaseConfigPolicy.isValidProjectUrl(projectUrl) &&
+            SupabaseConfigPolicy.isValidPublishableKey(publishableKey, legacyPublishableKeyRole())
+
+    private fun legacyPublishableKeyRole(): String? = runCatching {
+        val payload = publishableKey.trim().split('.').getOrNull(1) ?: return null
+        val decoded = Base64.decode(payload, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+        JSONObject(String(decoded, Charsets.UTF_8)).optString("role").takeIf { it.isNotBlank() }
+    }.getOrNull()
 
     suspend fun signIn(email: String, password: String): AuthOutcome = withContext(Dispatchers.IO) {
+        if (!AuthInputPolicy.isValidEmail(email) || password.isBlank()) {
+            return@withContext AuthOutcome.Failed("Введите корректный адрес электронной почты и пароль.")
+        }
+        if (!isConfigured) return@withContext AuthOutcome.Failed("Конфигурация Supabase некорректна. Проверьте HTTPS URL и publishable/anon key.")
         val body = JSONObject().put("email", email.trim()).put("password", password)
         val response = request("POST", "auth/v1/token?grant_type=password", body = body)
         if (response.first !in 200..299) return@withContext AuthOutcome.Failed(errorMessage(response.second))
@@ -297,9 +450,13 @@ class SupabaseGateway(
     }
 
     suspend fun signUp(email: String, password: String, displayName: String, redirectUri: String? = null): AuthOutcome = withContext(Dispatchers.IO) {
+        if (!isConfigured) return@withContext AuthOutcome.Failed("Конфигурация Supabase некорректна. Проверьте HTTPS URL и publishable/anon key.")
         if (!isValidEmail(email)) return@withContext AuthOutcome.Failed("Введите корректный адрес электронной почты.")
         if (!AuthInputPolicy.isValidPassword(password)) return@withContext AuthOutcome.Failed("Пароль должен содержать не менее 8 символов.")
         if (!AuthInputPolicy.isValidDisplayName(displayName)) return@withContext AuthOutcome.Failed("Имя должно содержать от 2 до 80 символов.")
+        if (redirectUri != null && !AuthRedirectPolicy.isAllowed(redirectUri)) {
+            return@withContext AuthOutcome.Failed("Недопустимый адрес возврата после регистрации.")
+        }
         val body = JSONObject()
             .put("email", email.trim())
             .put("password", password)
@@ -309,22 +466,30 @@ class SupabaseGateway(
         if (response.first !in 200..299) return@withContext AuthOutcome.Failed(errorMessage(response.second))
         val session = parseSession(response.second)
         if (session != null) {
-            upsertProfile(session, displayName)
-            AuthOutcome.SignedIn(session)
+            val profile = upsertProfile(session, displayName.trim())
+            if (profile.first !in 200..299) {
+                AuthOutcome.Failed("Аккаунт создан и подтверждён, но профиль не сохранился. Войдите повторно и завершите настройку профиля.")
+            } else AuthOutcome.SignedIn(session)
         } else {
             AuthOutcome.NeedsEmailConfirmation("Аккаунт создан. Подтвердите адрес электронной почты по ссылке из письма, затем войдите.")
         }
     }
 
     suspend fun requestPasswordRecovery(email: String, redirectUri: String): GatewayResult<Unit> = withContext(Dispatchers.IO) {
+        if (!isConfigured) return@withContext GatewayResult(error = "Сначала настройте Supabase.")
         if (!isValidEmail(email)) return@withContext GatewayResult(error = "Введите корректный адрес электронной почты.")
+        if (!AuthRedirectPolicy.isAllowed(redirectUri)) return@withContext GatewayResult(error = "Недопустимый адрес возврата после восстановления пароля.")
         val response = request("POST", "auth/v1/recover?redirect_to=${enc(redirectUri)}", body = JSONObject().put("email", email.trim()))
         if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second), statusCode = response.first)
         else GatewayResult(value = Unit)
     }
 
     suspend fun resendSignupConfirmation(email: String, redirectUri: String? = null): GatewayResult<Unit> = withContext(Dispatchers.IO) {
+        if (!isConfigured) return@withContext GatewayResult(error = "Сначала настройте Supabase.")
         if (!isValidEmail(email)) return@withContext GatewayResult(error = "Введите корректный адрес электронной почты.")
+        if (redirectUri != null && !AuthRedirectPolicy.isAllowed(redirectUri)) {
+            return@withContext GatewayResult(error = "Недопустимый адрес возврата после подтверждения почты.")
+        }
         val body = JSONObject().put("type", "signup").put("email", email.trim())
         redirectUri?.takeIf { it.isNotBlank() }?.let { body.put("options", JSONObject().put("email_redirect_to", it)) }
         val response = request("POST", "auth/v1/resend", body = body)
@@ -333,6 +498,7 @@ class SupabaseGateway(
     }
 
     suspend fun verifyEmailToken(tokenHash: String, type: String): AuthOutcome = withContext(Dispatchers.IO) {
+        if (!isConfigured) return@withContext AuthOutcome.Failed("Сначала настройте Supabase.")
         if (tokenHash.isBlank() || type !in setOf("signup", "recovery", "email", "invite", "magiclink")) {
             return@withContext AuthOutcome.Failed("Ссылка подтверждения недействительна или устарела.")
         }
@@ -344,6 +510,7 @@ class SupabaseGateway(
     }
 
     suspend fun sessionFromCallbackTokens(accessToken: String, refreshToken: String): AuthOutcome = withContext(Dispatchers.IO) {
+        if (!isConfigured) return@withContext AuthOutcome.Failed("Сначала настройте Supabase.")
         if (accessToken.isBlank() || refreshToken.isBlank()) return@withContext AuthOutcome.Failed("Callback не содержит полный набор токенов.")
         val response = request("GET", "auth/v1/user", accessTokenOverride = accessToken)
         if (response.first !in 200..299) return@withContext AuthOutcome.Failed(errorMessage(response.second))
@@ -366,20 +533,32 @@ class SupabaseGateway(
         ))
     }
 
-    suspend fun requestPhoneOtp(phone: String, createUser: Boolean = true): GatewayResult<Unit> = withContext(Dispatchers.IO) {
+    suspend fun requestPhoneOtp(
+        phone: String,
+        createUser: Boolean = false,
+        displayName: String? = null
+    ): GatewayResult<Unit> = withContext(Dispatchers.IO) {
+        if (!isConfigured) return@withContext GatewayResult(error = "Конфигурация Supabase некорректна.")
+        if (createUser && !AuthInputPolicy.isValidDisplayName(displayName.orEmpty())) {
+            return@withContext GatewayResult(error = "Для регистрации укажите имя длиной 2–80 символов.")
+        }
         val normalized = AuthInputPolicy.normalizePhone(phone)
         if (!AuthInputPolicy.isValidPhone(normalized)) {
             return@withContext GatewayResult(error = "Введите номер в международном формате, например +31612345678.")
         }
-        val response = request("POST", "auth/v1/otp", body = JSONObject()
-            .put("phone", normalized)
-            .put("create_user", createUser))
-        if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second))
+        val body = JSONObject().put("phone", normalized).put("create_user", createUser)
+        if (createUser) body.put("data", JSONObject().put("display_name", displayName.orEmpty().trim()))
+        val response = request("POST", "auth/v1/otp", body = body)
+        if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second), statusCode = response.first)
         else GatewayResult(value = Unit)
     }
 
     suspend fun verifyPhoneOtp(phone: String, token: String, displayName: String = ""): AuthOutcome = withContext(Dispatchers.IO) {
+        if (!isConfigured) return@withContext AuthOutcome.Failed("Сначала настройте Supabase.")
         val normalized = AuthInputPolicy.normalizePhone(phone)
+        if (displayName.isNotBlank() && !AuthInputPolicy.isValidDisplayName(displayName)) {
+            return@withContext AuthOutcome.Failed("Имя должно содержать от 2 до 80 символов.")
+        }
         if (!AuthInputPolicy.isValidPhone(normalized) || !AuthInputPolicy.isValidOtp(token)) {
             return@withContext AuthOutcome.Failed("Проверьте номер телефона и SMS-код.")
         }
@@ -390,7 +569,12 @@ class SupabaseGateway(
         if (response.first !in 200..299) return@withContext AuthOutcome.Failed(errorMessage(response.second))
         val session = parseSession(response.second)
             ?: return@withContext AuthOutcome.Failed("Supabase не вернул токен сессии после проверки номера.")
-        if (displayName.isNotBlank()) upsertProfile(session, displayName.trim())
+        if (displayName.isNotBlank()) {
+            val profile = upsertProfile(session, displayName.trim())
+            if (profile.first !in 200..299) {
+                return@withContext AuthOutcome.Failed("Телефон подтверждён, но профиль не сохранился. Войдите по SMS повторно и завершите настройку профиля.")
+            }
+        }
         AuthOutcome.SignedIn(session)
     }
 
@@ -398,6 +582,7 @@ class SupabaseGateway(
         val normalizedProvider = provider.lowercase(Locale.ROOT)
         if (normalizedProvider !in setOf("google", "apple")) return GatewayResult(error = "Поддерживаются Google и Apple.")
         if (!isConfigured) return GatewayResult(error = "Сначала настройте Supabase.")
+        if (!AuthRedirectPolicy.isAllowed(redirectUri)) return GatewayResult(error = "Недопустимый адрес возврата после OAuth-входа.")
         return runCatching {
             val random = ByteArray(48).also { SecureRandom().nextBytes(it) }
             val verifier = Base64.encodeToString(random, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
@@ -419,6 +604,7 @@ class SupabaseGateway(
     }
 
     suspend fun completeOAuthCallback(code: String, store: OAuthPkceStore): AuthOutcome = withContext(Dispatchers.IO) {
+        if (!isConfigured) return@withContext AuthOutcome.Failed("Сначала настройте Supabase.")
         if (code.isBlank()) return@withContext AuthOutcome.Failed("OAuth callback не содержит authorization code.")
         val pending = store.consume() ?: return@withContext AuthOutcome.Failed("Сессия входа истекла. Повторите вход.")
         val response = request("POST", "auth/v1/token?grant_type=pkce", body = JSONObject()
@@ -505,6 +691,139 @@ class SupabaseGateway(
                 row.optString("created_at"), row.optString("last_used_at").takeIf { it.isNotBlank() && it != "null" })
                 .takeIf { PasskeyInputPolicy.isValidOpaqueId(it.id) }
         })
+    }
+
+    /** Lists Auth MFA factors and reads the AAL claim issued by Supabase Auth. */
+    suspend fun loadMfaAssurance(session: SupabaseSession): GatewayResult<MfaAssuranceUi> = withContext(Dispatchers.IO) {
+        val response = request("GET", "auth/v1/factors", session = session)
+        if (response.first !in 200..299) {
+            return@withContext GatewayResult(error = "Не удалось проверить второй фактор входа: ${errorMessage(response.second)}", statusCode = response.first)
+        }
+        val json = runCatching { JSONObject(response.second) }.getOrNull()
+            ?: return@withContext GatewayResult(error = "Supabase вернул некорректный список факторов безопасности.")
+        val rows = if (json.has("all")) {
+            json.optJSONArray("all")
+                ?: return@withContext GatewayResult(error = "Supabase вернул поле all в неожиданном формате. Вход закрыт до проверки MFA.")
+        } else {
+            // Compatibility fallback for older Auth responses. A valid JSON object
+            // without any recognized factor collection must not be interpreted as
+            // an account with no MFA, otherwise a malformed response could bypass
+            // the client-side second-factor gate.
+            if (!json.has("totp") && !json.has("phone")) {
+                return@withContext GatewayResult(error = "Ответ Supabase не содержит списка MFA-факторов. Вход закрыт до проверки безопасности.")
+            }
+            JSONArray().apply {
+                listOf("totp", "phone").forEach { key ->
+                    if (!json.has(key)) return@forEach
+                    val typed = json.optJSONArray(key)
+                        ?: return@withContext GatewayResult(error = "Список MFA-факторов Supabase имеет некорректный формат. Вход закрыт.")
+                    for (index in 0 until typed.length()) {
+                        val item = typed.optJSONObject(index)
+                            ?: return@withContext GatewayResult(error = "В ответе Supabase найден некорректный MFA-фактор. Вход закрыт.")
+                        put(item)
+                    }
+                }
+            }
+        }
+        val factors = mutableListOf<MfaFactorUi>()
+        for (index in 0 until rows.length()) {
+            val row = rows.optJSONObject(index)
+                ?: return@withContext GatewayResult(error = "Supabase вернул пустой или некорректный MFA-фактор. Вход временно закрыт до проверки безопасности.")
+            val id = row.optString("id")
+            val type = row.optString("factor_type", row.optString("type")).lowercase(Locale.ROOT)
+            val status = row.optString("status").lowercase(Locale.ROOT)
+            if (status !in setOf("verified", "unverified")) {
+                return@withContext GatewayResult(error = "Supabase вернул неизвестное состояние MFA-фактора. Вход временно закрыт до проверки конфигурации.")
+            }
+            if (status == "verified" && (!PasskeyInputPolicy.isValidOpaqueId(id) || type !in setOf("totp", "phone"))) {
+                return@withContext GatewayResult(error = "Найден подтверждённый MFA-фактор неподдерживаемого типа или с некорректным ID. Вход закрыт, чтобы не обходить второй фактор.")
+            }
+            if (!PasskeyInputPolicy.isValidOpaqueId(id) || type !in setOf("totp", "phone")) continue
+            factors += MfaFactorUi(
+                id = id,
+                factorType = type,
+                friendlyName = row.optString("friendly_name").ifBlank { if (type == "totp") "Authenticator app" else "Phone" },
+                status = status,
+                createdAt = row.optString("created_at"),
+                lastChallengedAt = row.optString("last_challenged_at").takeIf { it.isNotBlank() && it != "null" }
+            )
+        }
+        val current = jwtClaims(session.accessToken)?.optString("aal")?.takeIf { it in setOf("aal1", "aal2") } ?: "aal1"
+        val next = if (factors.any { it.status == "verified" }) "aal2" else "aal1"
+        GatewayResult(value = MfaAssuranceUi(current, next, factors.filter { it.status == "verified" }, factors.toList()))
+    }
+
+    /** Starts TOTP enrolment. The returned secret is shown once and is never persisted by the app. */
+    suspend fun enrollTotpFactor(session: SupabaseSession, friendlyName: String): GatewayResult<TotpEnrollmentUi> = withContext(Dispatchers.IO) {
+        val safeName = friendlyName.trim().replace(Regex("\\s+"), " ")
+        if (safeName.length !in 1..80 || safeName.any(Char::isISOControl)) {
+            return@withContext GatewayResult(error = "Название второго фактора должно содержать от 1 до 80 символов.")
+        }
+        val response = request("POST", "auth/v1/factors", session = session, body = JSONObject()
+            .put("factor_type", "totp")
+            .put("friendly_name", safeName)
+            .put("issuer", "Pulse Messenger"))
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second), statusCode = response.first)
+        val json = runCatching { JSONObject(response.second) }.getOrNull()
+            ?: return@withContext GatewayResult(error = "Supabase вернул некорректные данные для настройки TOTP.")
+        val totp = json.optJSONObject("totp")
+        val id = json.optString("id")
+        val secret = totp?.optString("secret").orEmpty()
+        val uri = totp?.optString("uri").orEmpty()
+        val qr = totp?.optString("qr_code").orEmpty()
+        if (!PasskeyInputPolicy.isValidOpaqueId(id) || secret.length !in 16..256 || !uri.startsWith("otpauth://totp/") || qr.length > 131072) {
+            return@withContext GatewayResult(error = "Supabase вернул неполные данные настройки TOTP. Не закрывайте экран и повторите настройку.")
+        }
+        GatewayResult(value = TotpEnrollmentUi(id, safeName, qr, secret, uri))
+    }
+
+    suspend fun createMfaChallenge(session: SupabaseSession, factorId: String): GatewayResult<String> = withContext(Dispatchers.IO) {
+        if (!PasskeyInputPolicy.isValidOpaqueId(factorId)) return@withContext GatewayResult(error = "Некорректный идентификатор второго фактора.")
+        val response = request("POST", "auth/v1/factors/${enc(factorId)}/challenge", session = session, body = JSONObject())
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second), statusCode = response.first)
+        val id = runCatching { JSONObject(response.second).optString("id") }.getOrNull().orEmpty()
+        if (!PasskeyInputPolicy.isValidOpaqueId(id)) GatewayResult(error = "Supabase не вернул корректный идентификатор MFA challenge.")
+        else GatewayResult(value = id)
+    }
+
+    /** Verifies a fresh TOTP challenge and returns the upgraded AAL2 Supabase session. */
+    suspend fun verifyMfaChallenge(
+        session: SupabaseSession,
+        factorId: String,
+        challengeId: String,
+        code: String,
+        factorType: String = "totp"
+    ): GatewayResult<SupabaseSession> = withContext(Dispatchers.IO) {
+        if (!PasskeyInputPolicy.isValidOpaqueId(factorId) || !PasskeyInputPolicy.isValidOpaqueId(challengeId)) {
+            return@withContext GatewayResult(error = "Некорректный идентификатор MFA challenge. Создайте новый запрос.")
+        }
+        if (factorType !in setOf("totp", "phone")) return@withContext GatewayResult(error = "Неподдерживаемый тип MFA-фактора.")
+        if (code.any { it !in '0'..'9' }) return@withContext GatewayResult(error = "Код должен содержать только цифры.")
+        val normalizedCode = code
+        val validLength = if (factorType == "totp") normalizedCode.length == 6 else normalizedCode.length in 6..8
+        if (!validLength) return@withContext GatewayResult(error = if (factorType == "totp") "Код приложения-аутентификатора должен содержать 6 цифр." else "Код из SMS должен содержать от 6 до 8 цифр.")
+        val response = request("POST", "auth/v1/factors/${enc(factorId)}/verify", session = session,
+            body = JSONObject().put("challenge_id", challengeId).put("code", normalizedCode))
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second), statusCode = response.first)
+        val upgraded = parseSession(response.second)
+            ?: return@withContext GatewayResult(error = "Проверка второго фактора завершилась без обновлённой сессии.")
+        val assurance = jwtClaims(upgraded.accessToken)?.optString("aal")
+        if (!MfaAssurancePolicy.isAal2(assurance)) return@withContext GatewayResult(error = "Supabase принял ответ, но не выдал сессию уровня aal2. Доступ остаётся закрытым.")
+        GatewayResult(value = upgraded)
+    }
+
+    suspend fun removeMfaFactor(
+        session: SupabaseSession,
+        factorId: String,
+        factorIsVerified: Boolean = true
+    ): GatewayResult<Unit> = withContext(Dispatchers.IO) {
+        if (!PasskeyInputPolicy.isValidOpaqueId(factorId)) return@withContext GatewayResult(error = "Некорректный идентификатор MFA-фактора.")
+        if (factorIsVerified && !MfaAssurancePolicy.isAal2(jwtClaims(session.accessToken)?.optString("aal"))) {
+            return@withContext GatewayResult(error = "Для удаления подтверждённого фактора сначала подтвердите вход кодом второго фактора (aal2).")
+        }
+        val response = request("DELETE", "auth/v1/factors/${enc(factorId)}", session = session)
+        if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second), statusCode = response.first)
+        else GatewayResult(value = Unit)
     }
 
     suspend fun renamePasskey(session: SupabaseSession, passkeyId: String, friendlyName: String): GatewayResult<Unit> = withContext(Dispatchers.IO) {
@@ -711,6 +1030,14 @@ class SupabaseGateway(
         })
     }
 
+    suspend fun touchLinkedDevice(session: SupabaseSession, deviceProofId: String): GatewayResult<Boolean> = withContext(Dispatchers.IO) {
+        if (!deviceProofId.matches(Regex("^[0-9a-fA-F-]{36}$"))) return@withContext GatewayResult(error = "Некорректный идентификатор устройства.")
+        val response = request("POST", "rest/v1/rpc/pulse_touch_linked_device", session = session,
+            body = JSONObject().put("p_device_proof_id", deviceProofId))
+        if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second), statusCode = response.first)
+        else GatewayResult(value = response.second.trim() == "true", statusCode = response.first)
+    }
+
     suspend fun revokeDeviceProof(session: SupabaseSession, deviceProofId: String): GatewayResult<Unit> = withContext(Dispatchers.IO) {
         if (!deviceProofId.matches(Regex("^[0-9a-fA-F-]{36}$"))) return@withContext GatewayResult(error = "Некорректный идентификатор устройства.")
         val response = request("POST", "rest/v1/rpc/pulse_revoke_device_proof", session = session,
@@ -772,6 +1099,547 @@ class SupabaseGateway(
         } else {
             GatewayResult(value = Unit, statusCode = response.first)
         }
+    }
+
+    // ---------------------------------------------------------------------
+    // 4.3 Linked devices. A new device must be enrolled and approved by a
+    // signature from the old installation's Android Keystore proof key.
+    // ---------------------------------------------------------------------
+    suspend fun createDevicePairing(session: SupabaseSession, sourceDeviceProofId: String): GatewayResult<DevicePairingUi> = withContext(Dispatchers.IO) {
+        if (!sourceDeviceProofId.matches(Regex("[0-9a-fA-F-]{36}"))) return@withContext GatewayResult(error = "Сначала подтвердите это устройство.")
+        val response = request("POST", "rest/v1/rpc/pulse_create_device_pairing", session = session,
+            body = JSONObject().put("p_source_device_proof_id", sourceDeviceProofId))
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second), statusCode = response.first)
+        val json = runCatching { JSONObject(response.second) }.getOrNull() ?: return@withContext GatewayResult(error = "Некорректный ответ создания QR-привязки.")
+        val value = DevicePairingUi(json.optString("pairing_id"), json.optString("pair_secret"), json.optString("approval_nonce"), json.optString("expires_at"))
+        if (!value.pairingId.matches(Regex("[0-9a-fA-F-]{36}")) || value.pairSecret.length != 64 || value.approvalNonce.length < 32) GatewayResult(error = "Сервер не выдал безопасный код привязки.") else GatewayResult(value = value)
+    }
+
+    suspend fun requestDevicePairing(session: SupabaseSession, qrPayload: String, targetDeviceProofId: String, deviceLabel: String): GatewayResult<String> = withContext(Dispatchers.IO) {
+        val uri = runCatching { android.net.Uri.parse(qrPayload.trim()) }.getOrNull()
+        if (uri?.scheme != "pulse" || uri.host != "link") return@withContext GatewayResult(error = "Это не QR-код привязки Pulse.")
+        val pairingId = uri.getQueryParameter("pairing_id").orEmpty()
+        val secret = uri.getQueryParameter("pair_secret").orEmpty()
+        if (!pairingId.matches(Regex("[0-9a-fA-F-]{36}")) || !secret.matches(Regex("[0-9a-f]{64}")) || !targetDeviceProofId.matches(Regex("[0-9a-fA-F-]{36}"))) return@withContext GatewayResult(error = "QR-код привязки повреждён или имеет неверный формат.")
+        val response = request("POST", "rest/v1/rpc/pulse_request_device_pairing", session = session,
+            body = JSONObject().put("p_pairing_id", pairingId).put("p_pair_secret", secret)
+                .put("p_target_device_proof_id", targetDeviceProofId).put("p_device_label", deviceLabel.take(100)))
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second), statusCode = response.first)
+        val id = runCatching { JSONObject(response.second).optString("request_id") }.getOrNull().orEmpty()
+        if (!id.matches(Regex("[0-9a-fA-F-]{36}"))) GatewayResult(error = "Сервер не подтвердил запрос привязки.") else GatewayResult(value = id)
+    }
+
+    suspend fun listDevicePairingRequests(session: SupabaseSession, sourceDeviceProofId: String): GatewayResult<List<DevicePairingRequestUi>> = withContext(Dispatchers.IO) {
+        val response = request("POST", "rest/v1/rpc/pulse_list_device_pairing_requests", session = session,
+            body = JSONObject().put("p_source_device_proof_id", sourceDeviceProofId))
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second), statusCode = response.first)
+        val rows = runCatching { JSONArray(response.second) }.getOrNull() ?: return@withContext GatewayResult(error = "Некорректный список запросов привязки.")
+        GatewayResult(value = (0 until rows.length()).mapNotNull { i -> rows.optJSONObject(i)?.let { row ->
+            DevicePairingRequestUi(row.optString("request_id"), row.optString("pairing_id"), row.optString("target_device_proof_id"),
+                row.optString("device_name"), row.optString("platform"), row.optString("app_version"), row.optString("fingerprint"), row.optString("approval_nonce"), row.optString("created_at"))
+        } })
+    }
+
+    suspend fun rejectDevicePairing(session: SupabaseSession, sourceDeviceProofId: String, requestId: String): GatewayResult<Unit> = withContext(Dispatchers.IO) {
+        if (!sourceDeviceProofId.matches(Regex("[0-9a-fA-F-]{36}")) || !requestId.matches(Regex("[0-9a-fA-F-]{36}"))) return@withContext GatewayResult(error = "Некорректный запрос привязки.")
+        val response = request("POST", "rest/v1/rpc/pulse_reject_device_pairing_request", session = session,
+            body = JSONObject().put("p_source_device_proof_id", sourceDeviceProofId).put("p_request_id", requestId))
+        if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second))
+        else if (response.second.trim() == "true") GatewayResult(value = Unit) else GatewayResult(error = "Запрос уже обработан или истёк.")
+    }
+
+    suspend fun approveDevicePairing(context: Context, session: SupabaseSession, sourceDeviceProofId: String, pairRequest: DevicePairingRequestUi): GatewayResult<Unit> = withContext(Dispatchers.IO) {
+        if (!pairRequest.pairingId.matches(Regex("[0-9a-fA-F-]{36}")) || !pairRequest.requestId.matches(Regex("[0-9a-fA-F-]{36}")) ||
+            !pairRequest.targetDeviceProofId.matches(Regex("[0-9a-fA-F-]{36}")) || pairRequest.approvalNonce.length !in 32..128) return@withContext GatewayResult(error = "Неверные данные запроса привязки.")
+        val payload = listOf("PULSE-LINK-DEVICE-APPROVAL-v1", session.userId, pairRequest.pairingId, pairRequest.requestId, pairRequest.targetDeviceProofId, pairRequest.approvalNonce).joinToString("\n")
+        val signature = try { com.pulse.messenger.security.DeviceProofKeyStore(context).signPayload(session.userId, payload) }
+            catch (e: Exception) { return@withContext GatewayResult(error = e.message ?: "Не удалось подписать подтверждение старым устройством.") }
+        val response = request("POST", "functions/v1/linked-device", session = session,
+            body = JSONObject().put("action", "approve").put("source_device_proof_id", sourceDeviceProofId)
+                .put("pairing_id", pairRequest.pairingId).put("request_id", pairRequest.requestId).put("signature", signature))
+        if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second), statusCode = response.first)
+        else if (runCatching { JSONObject(response.second).optBoolean("approved") }.getOrDefault(false)) GatewayResult(value = Unit)
+        else GatewayResult(error = "Сервер не подтвердил привязку нового устройства.")
+    }
+
+    suspend fun devicePairingStatus(session: SupabaseSession, pairingId: String, targetDeviceProofId: String): GatewayResult<String> = withContext(Dispatchers.IO) {
+        val response = request("POST", "rest/v1/rpc/pulse_device_pairing_status", session = session,
+            body = JSONObject().put("p_pairing_id", pairingId).put("p_target_device_proof_id", targetDeviceProofId))
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        val status = runCatching { JSONObject(response.second).optString("status") }.getOrNull()
+        if (status !in setOf("pending", "approved", "rejected", "expired")) GatewayResult(error = "Неизвестное состояние привязки.") else GatewayResult(value = status!!)
+    }
+
+    suspend fun listLinkedDevices(session: SupabaseSession): GatewayResult<List<LinkedDeviceUi>> = withContext(Dispatchers.IO) {
+        val response = request("POST", "rest/v1/rpc/pulse_list_linked_devices", session = session, body = JSONObject())
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        val rows = runCatching { JSONArray(response.second) }.getOrNull() ?: return@withContext GatewayResult(error = "Некорректный список связанных устройств.")
+        GatewayResult(value = (0 until rows.length()).mapNotNull { i -> rows.optJSONObject(i)?.let { row -> LinkedDeviceUi(
+            row.optString("id"), row.optString("device_proof_id"), row.optString("device_name"), row.optString("platform"), row.optString("app_version"),
+            row.optString("fingerprint"), row.optString("linked_at"), row.optString("last_seen_at"), row.optBoolean("is_current"), row.optString("status")
+        ) } })
+    }
+
+    suspend fun revokeLinkedDevice(session: SupabaseSession, linkedDeviceId: String): GatewayResult<Unit> = withContext(Dispatchers.IO) {
+        if (!linkedDeviceId.matches(Regex("[0-9a-fA-F-]{36}"))) return@withContext GatewayResult(error = "Некорректный идентификатор устройства.")
+        val response = request("POST", "rest/v1/rpc/pulse_revoke_linked_device", session = session, body = JSONObject().put("p_linked_device_id", linkedDeviceId))
+        if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second))
+        else if (response.second.trim() == "true") GatewayResult(value = Unit) else GatewayResult(error = "Связанное устройство уже отключено или не найдено.")
+    }
+
+    suspend fun assertCurrentLinkedDeviceActive(session: SupabaseSession): GatewayResult<Boolean> = withContext(Dispatchers.IO) {
+        val response = request("POST", "rest/v1/rpc/pulse_assert_current_linked_device_active", session = session, body = JSONObject())
+        if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second), statusCode = response.first)
+        else GatewayResult(value = response.second.trim() == "true", statusCode = response.first)
+    }
+
+    suspend fun registerDeviceSyncKey(context: Context, session: SupabaseSession, deviceProofId: String, publicKey: String, fingerprint: String): GatewayResult<Unit> = withContext(Dispatchers.IO) {
+        if (!deviceProofId.matches(Regex("[0-9a-fA-F-]{36}")) || publicKey.length !in 80..512 || !publicKey.matches(Regex("[A-Za-z0-9_-]+")) || !fingerprint.matches(Regex("[0-9a-f]{64}"))) return@withContext GatewayResult(error = "Некорректный ключ синхронизации устройства.")
+        val payload = listOf("PULSE-DEVICE-SYNC-KEY-REGISTRATION-v1", session.userId, deviceProofId, fingerprint, publicKey).joinToString("\n")
+        val signature = try { com.pulse.messenger.security.DeviceProofKeyStore(context).signPayload(session.userId, payload) }
+            catch (error: Exception) { return@withContext GatewayResult(error = error.message ?: "Не удалось подписать ключ синхронизации.") }
+        val response = request("POST", "functions/v1/linked-device", session = session, body = JSONObject()
+            .put("action", "register_sync_key").put("device_proof_id", deviceProofId).put("sync_public_key", publicKey)
+            .put("sync_key_fingerprint", fingerprint).put("signature", signature))
+        if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second), statusCode = response.first)
+        else if (runCatching { JSONObject(response.second).optBoolean("registered") }.getOrDefault(false)) GatewayResult(value = Unit)
+        else GatewayResult(error = "Сервер не подтвердил регистрацию подписанного ключа.")
+    }
+
+    suspend fun listDeviceSyncTargets(session: SupabaseSession): GatewayResult<List<DeviceSyncTargetUi>> = withContext(Dispatchers.IO) {
+        val response = request("POST", "rest/v1/rpc/pulse_list_device_sync_targets", session = session, body = JSONObject())
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second), statusCode = response.first)
+        val rows = runCatching { JSONArray(response.second) }.getOrNull() ?: return@withContext GatewayResult(error = "Некорректный список устройств синхронизации.")
+        GatewayResult(value = (0 until rows.length()).mapNotNull { i -> rows.optJSONObject(i)?.let { row -> DeviceSyncTargetUi(
+            row.optString("linked_device_id"), row.optString("device_proof_id"), row.optString("device_name"), row.optString("platform"),
+            row.optString("app_version"), row.optString("sync_public_key"), row.optString("sync_key_fingerprint"), row.optString("proof_public_key"), row.optString("sync_key_signature"), row.optBoolean("is_current"), row.optString("last_seen_at")
+        ) } }.filter { it.linkedDeviceId.matches(Regex("[0-9a-fA-F-]{36}")) && it.deviceProofId.matches(Regex("[0-9a-fA-F-]{36}")) && it.syncPublicKey.isNotBlank() && it.proofPublicKey.isNotBlank() && it.syncKeySignature.isNotBlank() })
+    }
+
+    suspend fun putDeviceSyncEnvelope(session: SupabaseSession, targetLinkedDeviceId: String, kind: String, revision: Long, ciphertext: String, payloadHash: String): GatewayResult<String> = withContext(Dispatchers.IO) {
+        if (!targetLinkedDeviceId.matches(Regex("[0-9a-fA-F-]{36}")) || kind !in setOf("preferences", "drafts", "local_index", "other") || revision <= 0 || ciphertext.length !in 1..524288 || !payloadHash.matches(Regex("[0-9a-f]{64}"))) return@withContext GatewayResult(error = "Некорректный ECDH-конверт синхронизации.")
+        val response = request("POST", "rest/v1/rpc/pulse_put_device_sync_envelope", session = session, body = JSONObject()
+            .put("p_recipient_linked_device_id", targetLinkedDeviceId).put("p_sync_kind", kind).put("p_revision", revision)
+            .put("p_encrypted_payload", ciphertext).put("p_payload_sha256", payloadHash))
+        if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second), statusCode = response.first)
+        else response.second.trim().trim('"').takeIf { it.matches(Regex("[0-9a-fA-F-]{36}")) }?.let { GatewayResult(value = it) } ?: GatewayResult(error = "Сервер не сохранил конверт синхронизации.")
+    }
+
+    suspend fun listPendingDeviceSyncEnvelopes(session: SupabaseSession): GatewayResult<List<DeviceSyncEnvelopeUi>> = withContext(Dispatchers.IO) {
+        val response = request("POST", "rest/v1/rpc/pulse_list_pending_device_sync_envelopes", session = session, body = JSONObject())
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second), statusCode = response.first)
+        val rows = runCatching { JSONArray(response.second) }.getOrNull() ?: return@withContext GatewayResult(error = "Некорректный inbox синхронизации.")
+        GatewayResult(value = (0 until rows.length()).mapNotNull { i -> rows.optJSONObject(i)?.let { row -> DeviceSyncEnvelopeUi(
+            row.optString("id"), row.optString("sender_device_proof_id"), row.optString("sender_device_name"), row.optString("sender_sync_public_key"),
+            row.optString("sender_proof_public_key"), row.optString("sender_sync_key_signature"), row.optString("sync_kind"), row.optLong("revision"), row.optString("encrypted_payload"), row.optString("payload_sha256")
+        ) } }.filter { it.id.matches(Regex("[0-9a-fA-F-]{36}")) && it.senderDeviceProofId.matches(Regex("[0-9a-fA-F-]{36}")) })
+    }
+
+    suspend fun ackDeviceSyncEnvelope(session: SupabaseSession, envelopeId: String): GatewayResult<Unit> = withContext(Dispatchers.IO) {
+        if (!envelopeId.matches(Regex("[0-9a-fA-F-]{36}"))) return@withContext GatewayResult(error = "Некорректный конверт синхронизации.")
+        val response = request("POST", "rest/v1/rpc/pulse_ack_device_sync_envelope", session = session, body = JSONObject().put("p_envelope_id", envelopeId))
+        if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second), statusCode = response.first)
+        else if (response.second.trim() == "true") GatewayResult(value = Unit) else GatewayResult(error = "Сервер не подтвердил приём конверта.")
+    }
+
+    // ---------------------------------------------------------------------
+    // 4.4 Bot platform. Secret returned only by create; later list calls
+    // expose only a short prefix. Bot runtime uses a dedicated Edge Function.
+    // ---------------------------------------------------------------------
+    suspend fun createBot(session: SupabaseSession, name: String, username: String, description: String = ""): GatewayResult<CreatedBotUi> = withContext(Dispatchers.IO) {
+        if (name.trim().length !in 2..64 || !username.lowercase().matches(Regex("^[a-z][a-z0-9_]{4,27}_bot$")) || description.length > 300) return@withContext GatewayResult(error = "Проверьте название, username (формат name_bot) и описание бота.")
+        val response = request("POST", "rest/v1/rpc/pulse_create_bot", session = session, body = JSONObject().put("p_name", name.trim()).put("p_username", username.trim()).put("p_description", description.trim()))
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        val json = runCatching { JSONObject(response.second) }.getOrNull() ?: return@withContext GatewayResult(error = "Сервер вернул некорректный токен бота.")
+        val bot = CreatedBotUi(json.optString("id"), json.optString("name"), json.optString("username"), json.optString("token"), json.optString("created_at"))
+        if (!bot.id.matches(Regex("[0-9a-fA-F-]{36}")) || !bot.token.startsWith("pbot_") || bot.token.length < 60) GatewayResult(error = "Сервер не выдал одноразовый токен бота.") else GatewayResult(value = bot)
+    }
+
+    suspend fun loadMyBots(session: SupabaseSession): GatewayResult<List<BotUi>> = withContext(Dispatchers.IO) {
+        val response = request("POST", "rest/v1/rpc/pulse_list_my_bots", session = session, body = JSONObject())
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        val rows = runCatching { JSONArray(response.second) }.getOrNull() ?: return@withContext GatewayResult(error = "Некорректный список ботов.")
+        GatewayResult(value = (0 until rows.length()).mapNotNull { i -> rows.optJSONObject(i)?.let { row -> BotUi(
+            row.optString("id"), row.optString("name"), row.optString("username"), row.optString("description"), row.optString("start_message"), row.optBoolean("enabled"), row.optString("created_at"),
+            row.optString("token_prefix").takeIf { it.isNotBlank() && it != "null" }, row.optString("last_used_at").takeIf { it.isNotBlank() && it != "null" },
+            row.optString("access_role", "owner").ifBlank { "owner" }
+        ) } })
+    }
+
+    suspend fun revokeBot(session: SupabaseSession, botId: String): GatewayResult<Unit> = withContext(Dispatchers.IO) {
+        val response = request("POST", "rest/v1/rpc/pulse_revoke_bot", session = session, body = JSONObject().put("p_bot_id", botId))
+        if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second)) else if (response.second.trim() == "true") GatewayResult(value = Unit) else GatewayResult(error = "Бот уже отключён.")
+    }
+
+    suspend fun setBotStartMessage(session: SupabaseSession, botId: String, startMessage: String): GatewayResult<Unit> = withContext(Dispatchers.IO) {
+        if (!botId.matches(Regex("[0-9a-fA-F-]{36}")) || startMessage.length > 2000) return@withContext GatewayResult(error = "Некорректное приветствие бота.")
+        val response = request("POST", "rest/v1/rpc/pulse_set_bot_start_message", session = session,
+            body = JSONObject().put("p_bot_id", botId).put("p_start_message", startMessage))
+        if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second))
+        else if (response.second.trim() == "true") GatewayResult(value = Unit) else GatewayResult(error = "Бот не найден или отключён.")
+    }
+
+    suspend fun setBotCommands(session: SupabaseSession, botId: String, commands: List<Pair<String, String>>): GatewayResult<Unit> = withContext(Dispatchers.IO) {
+        if (!botId.matches(Regex("[0-9a-fA-F-]{36}")) || commands.size > 100 || commands.any { !it.first.matches(Regex("^[a-z0-9_]{1,32}$")) || it.second.isBlank() || it.second.length > 256 } || commands.map { it.first }.distinct().size != commands.size)
+            return@withContext GatewayResult(error = "Команды должны иметь уникальные имена из a-z, 0-9, _; не более 100 команд.")
+        val payload = JSONArray().apply { commands.forEachIndexed { index, item -> put(JSONObject().put("command", item.first).put("description", item.second).put("sort_order", index)) } }
+        val response = request("POST", "rest/v1/rpc/pulse_set_bot_commands", session = session,
+            body = JSONObject().put("p_bot_id", botId).put("p_commands", payload))
+        if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second))
+        else if (response.second.trim() == "true") GatewayResult(value = Unit) else GatewayResult(error = "Сервер не сохранил команды бота.")
+    }
+
+    suspend fun setBotChatPermission(session: SupabaseSession, botId: String, chatId: String, canRead: Boolean, canSend: Boolean): GatewayResult<Unit> = withContext(Dispatchers.IO) {
+        val response = request("POST", "rest/v1/rpc/pulse_set_bot_chat_permission", session = session, body = JSONObject()
+            .put("p_bot_id", botId).put("p_chat_id", chatId).put("p_can_read", canRead).put("p_can_send", canSend))
+        if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second)) else GatewayResult(value = Unit)
+    }
+
+    suspend fun setBotChannelPermission(session: SupabaseSession, botId: String, channelId: String, canRead: Boolean, canPost: Boolean): GatewayResult<Unit> = withContext(Dispatchers.IO) {
+        val response = request("POST", "rest/v1/rpc/pulse_set_bot_channel_permission", session = session, body = JSONObject()
+            .put("p_bot_id", botId).put("p_channel_id", channelId).put("p_can_read", canRead).put("p_can_post", canPost))
+        if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second)) else GatewayResult(value = Unit)
+    }
+
+    suspend fun setBotDeveloper(session: SupabaseSession, botId: String, username: String, role: String): GatewayResult<Unit> = withContext(Dispatchers.IO) {
+        if (!botId.matches(Regex("[0-9a-fA-F-]{36}")) || username.trim().length !in 3..64 || role !in setOf("manager", "developer", "analyst")) return@withContext GatewayResult(error = "Проверьте username и роль участника команды бота.")
+        val response = request("POST", "rest/v1/rpc/pulse_set_bot_developer", session = session, body = JSONObject().put("p_bot_id", botId).put("p_username", username.trim()).put("p_role", role))
+        if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second)) else if (response.second.trim() == "true") GatewayResult(value = Unit) else GatewayResult(error = "Участник команды не добавлен.")
+    }
+
+    suspend fun setBotInlineEnabled(session: SupabaseSession, botId: String, enabled: Boolean): GatewayResult<Unit> = withContext(Dispatchers.IO) {
+        val response = request("POST", "rest/v1/rpc/pulse_set_bot_inline_enabled", session = session, body = JSONObject().put("p_bot_id", botId).put("p_enabled", enabled))
+        if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second)) else if (response.second.trim() == "true") GatewayResult(value = Unit) else GatewayResult(error = "Режим inline не изменён.")
+    }
+
+    suspend fun removeBotDeveloper(session: SupabaseSession, botId: String, userId: String): GatewayResult<Unit> = withContext(Dispatchers.IO) {
+        val response = request("POST", "rest/v1/rpc/pulse_remove_bot_developer", session = session, body = JSONObject().put("p_bot_id", botId).put("p_user_id", userId))
+        if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second)) else if (response.second.trim() == "true") GatewayResult(value = Unit) else GatewayResult(error = "Участник команды не найден.")
+    }
+
+    suspend fun listBotTeam(session: SupabaseSession, botId: String): GatewayResult<List<BotTeamMemberUi>> = withContext(Dispatchers.IO) {
+        val response = request("POST", "rest/v1/rpc/pulse_list_bot_team", session = session, body = JSONObject().put("p_bot_id", botId))
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        val rows = runCatching { JSONArray(response.second) }.getOrNull() ?: return@withContext GatewayResult(error = "Некорректная команда бота.")
+        GatewayResult(value = (0 until rows.length()).mapNotNull { i -> rows.optJSONObject(i)?.let { BotTeamMemberUi(it.optString("user_id"),it.optString("username"),it.optString("display_name"),it.optString("role"),it.optString("created_at")) } })
+    }
+
+    suspend fun getBotInlineEnabled(session: SupabaseSession, botId: String): GatewayResult<Boolean> = withContext(Dispatchers.IO) {
+        val response = request("POST", "rest/v1/rpc/pulse_get_bot_platform_settings", session = session, body = JSONObject().put("p_bot_id", botId))
+        if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second))
+        else GatewayResult(value = runCatching { JSONObject(response.second).optBoolean("inline_enabled", true) }.getOrDefault(true))
+    }
+
+    suspend fun getBotAnalytics(session: SupabaseSession, botId: String, days: Int = 30): GatewayResult<BotAnalyticsUi> = withContext(Dispatchers.IO) {
+        val response = request("POST", "rest/v1/rpc/pulse_get_bot_analytics", session = session, body = JSONObject().put("p_bot_id", botId).put("p_days", days.coerceIn(1,90)))
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        val row = runCatching { JSONObject(response.second) }.getOrNull() ?: return@withContext GatewayResult(error = "Некорректная аналитика бота.")
+        GatewayResult(value = BotAnalyticsUi(row.optInt("days"),row.optInt("updates"),row.optInt("messages"),row.optInt("callbacks"),row.optInt("inline_queries"),row.optInt("memberships"),row.optInt("active_users")))
+    }
+
+    suspend fun submitBotInlineQuery(session: SupabaseSession, username: String, query: String): GatewayResult<String> = withContext(Dispatchers.IO) {
+        if (!username.matches(Regex("^[a-z][a-z0-9_]{4,27}_bot$")) || query.length > 256) return@withContext GatewayResult(error = "Некорректный inline-запрос.")
+        val response = request("POST", "rest/v1/rpc/pulse_submit_bot_inline_query", session = session, body = JSONObject().put("p_username", username).put("p_query", query))
+        if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second)) else response.second.trim().trim('"').takeIf { it.matches(Regex("[0-9a-fA-F-]{36}")) }?.let { GatewayResult(value = it) } ?: GatewayResult(error = "Inline-запрос не создан.")
+    }
+
+    suspend fun getBotInlineQueryResults(session: SupabaseSession, queryId: String): GatewayResult<JSONObject> = withContext(Dispatchers.IO) {
+        val response = request("POST", "rest/v1/rpc/pulse_get_bot_inline_query_results", session = session, body = JSONObject().put("p_inline_query_id", queryId))
+        if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second)) else GatewayResult(value = runCatching { JSONObject(response.second) }.getOrNull() ?: JSONObject())
+    }
+
+    suspend fun pressBotCallback(session: SupabaseSession, messageId: String, callbackData: String): GatewayResult<String> = withContext(Dispatchers.IO) {
+        if (!messageId.matches(Regex("[0-9a-fA-F-]{36}")) || callbackData.length !in 1..64) return@withContext GatewayResult(error = "Некорректная callback-кнопка.")
+        val response = request("POST", "rest/v1/rpc/pulse_press_bot_callback", session = session, body = JSONObject().put("p_message_id", messageId).put("p_callback_data", callbackData))
+        if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second)) else response.second.trim().trim('"').takeIf { it.matches(Regex("[0-9a-fA-F-]{36}")) }?.let { GatewayResult(value = it) } ?: GatewayResult(error = "Callback не создан.")
+    }
+
+    suspend fun getBotCallbackResult(session: SupabaseSession, callbackId: String): GatewayResult<JSONObject> = withContext(Dispatchers.IO) {
+        val response = request("POST", "rest/v1/rpc/pulse_get_bot_callback_result", session = session, body = JSONObject().put("p_callback_id", callbackId))
+        if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second)) else GatewayResult(value = runCatching { JSONObject(response.second) }.getOrNull() ?: JSONObject())
+    }
+
+    // ---------------------------------------------------------------------
+    // 4.5 Mini Apps. Grants are short-lived and scoped; app WebView never
+    // receives the full Supabase JWT pair.
+    // ---------------------------------------------------------------------
+    suspend fun registerMiniApp(
+        session: SupabaseSession, title: String, description: String, origin: String, launchPath: String,
+        permissions: List<String>, isPublic: Boolean, developerContact: String = "",
+        privacyPolicyUrl: String = "", termsUrl: String = "", iconUrl: String = ""
+    ): GatewayResult<String> = withContext(Dispatchers.IO) {
+        val cleanOrigin = origin.trim().lowercase()
+        val parsed = runCatching { android.net.Uri.parse(cleanOrigin) }.getOrNull()
+        fun validHttps(value: String) = value.isBlank() || runCatching { android.net.Uri.parse(value).let { it.scheme == "https" && !it.host.isNullOrBlank() && it.userInfo == null } }.getOrDefault(false)
+        if (title.trim().length !in 2..64 || parsed?.scheme != "https" || parsed.host.isNullOrBlank() || parsed.path.orEmpty() !in listOf("", "/") || parsed.userInfo != null ||
+            launchPath.length > 512 || !launchPath.startsWith("/") || ".." in launchPath || launchPath.contains('\\') ||
+            permissions.any { it !in setOf("basic_profile", "open_chat", "send_message") } || developerContact.length > 254 ||
+            !validHttps(privacyPolicyUrl) || !validHttps(termsUrl) || !validHttps(iconUrl)) return@withContext GatewayResult(error = "Проверьте HTTPS origin, путь, контакт и HTTPS-ссылки политики Mini App.")
+        val response = request("POST", "rest/v1/rpc/pulse_register_mini_app_v2", session = session, body = JSONObject()
+            .put("p_title", title.trim()).put("p_description", description.take(280)).put("p_origin", cleanOrigin).put("p_launch_path", launchPath)
+            .put("p_permissions", JSONArray(permissions.distinct())).put("p_is_public", isPublic).put("p_developer_contact", developerContact.trim())
+            .put("p_privacy_policy_url", privacyPolicyUrl.trim()).put("p_terms_url", termsUrl.trim()).put("p_icon_url", iconUrl.trim()))
+        if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second)) else response.second.trim().trim('"').takeIf { it.matches(Regex("[0-9a-fA-F-]{36}")) }?.let { GatewayResult(value = it) } ?: GatewayResult(error = "Сервер не вернул идентификатор Mini App.")
+    }
+
+    suspend fun loadMiniApps(session: SupabaseSession): GatewayResult<List<MiniAppUi>> = withContext(Dispatchers.IO) {
+        val response = request("POST", "rest/v1/rpc/pulse_list_mini_apps_v2", session = session, body = JSONObject())
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        val rows = runCatching { JSONArray(response.second) }.getOrNull() ?: return@withContext GatewayResult(error = "Некорректный список Mini Apps.")
+        GatewayResult(value = (0 until rows.length()).mapNotNull { i -> rows.optJSONObject(i)?.let { row -> MiniAppUi(
+            row.optString("id"), row.optString("title"), row.optString("description"), row.optString("origin"), row.optString("launch_path"),
+            row.optJSONArray("permissions")?.let { a -> (0 until a.length()).mapNotNull(a::optString) }.orEmpty(), row.optBoolean("is_public"), row.optString("owner_id"),
+            row.optString("developer_contact"), row.optString("privacy_policy_url"), row.optString("terms_url"), row.optString("icon_url")
+        ) } })
+    }
+
+    suspend fun discoverMiniApps(session: SupabaseSession, query: String = ""): GatewayResult<List<MiniAppUi>> = withContext(Dispatchers.IO) {
+        val response = request("POST", "rest/v1/rpc/pulse_discover_mini_apps", session = session, body = JSONObject().put("p_query", query.take(80)))
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        val rows = runCatching { JSONArray(response.second) }.getOrNull() ?: return@withContext GatewayResult(error = "Некорректный каталог Mini Apps.")
+        GatewayResult(value = (0 until rows.length()).mapNotNull { i -> rows.optJSONObject(i)?.let { row -> MiniAppUi(
+            row.optString("id"), row.optString("title"), row.optString("description"), row.optString("origin"), row.optString("launch_path"),
+            row.optJSONArray("permissions")?.let { a -> (0 until a.length()).mapNotNull(a::optString) }.orEmpty(), true, row.optString("owner_id"),
+            row.optString("developer_contact"), row.optString("privacy_policy_url"), row.optString("terms_url"), row.optString("icon_url")
+        ) } })
+    }
+
+    suspend fun createMiniAppLaunch(session: SupabaseSession, appId: String): GatewayResult<MiniAppLaunchUi> = withContext(Dispatchers.IO) {
+        val response = request("POST", "rest/v1/rpc/pulse_create_mini_app_launch", session = session, body = JSONObject().put("p_app_id", appId))
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        val row = runCatching { JSONObject(response.second) }.getOrNull() ?: return@withContext GatewayResult(error = "Некорректный launch grant Mini App.")
+        val grant = MiniAppLaunchUi(row.optString("launch_id"), row.optString("launch_token"), row.optString("origin"), row.optString("launch_path"), row.optInt("expires_in"),
+            row.optJSONArray("permissions")?.let { a -> (0 until a.length()).mapNotNull(a::optString) }.orEmpty())
+        if (grant.token.length != 64 || !grant.origin.startsWith("https://") || grant.expiresInSeconds !in 1..1800) GatewayResult(error = "Сервер вернул небезопасный Mini App grant.") else GatewayResult(value = grant)
+    }
+
+    suspend fun revokeMiniAppLaunch(session: SupabaseSession, launchId: String): GatewayResult<Unit> = withContext(Dispatchers.IO) {
+        if (!launchId.matches(Regex("[0-9a-fA-F-]{36}"))) return@withContext GatewayResult(error = "Некорректный запуск Mini App.")
+        val response = request("POST", "rest/v1/rpc/pulse_revoke_mini_app_launch", session = session, body = JSONObject().put("p_launch_id", launchId))
+        if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second)) else GatewayResult(value = Unit)
+    }
+
+    suspend fun miniAppDeveloperApi(session: SupabaseSession, body: JSONObject): GatewayResult<JSONObject> = withContext(Dispatchers.IO) {
+        val response = request("POST", "functions/v1/mini-app-developer-api", session, body)
+        if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second), statusCode = response.first)
+        else runCatching { JSONObject(response.second) }
+            .fold({ GatewayResult(value = it) }, { GatewayResult(error = "Некорректный ответ developer API Mini Apps.") })
+    }
+
+    suspend fun walletAccountApi(session: SupabaseSession, body: JSONObject): GatewayResult<JSONObject> = withContext(Dispatchers.IO) {
+        val response = request("POST", "functions/v1/wallet-account-api", session, body)
+        if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second), statusCode = response.first)
+        else runCatching { JSONObject(response.second) }
+            .fold({ GatewayResult(value = it) }, { GatewayResult(error = "Некорректный ответ wallet API.") })
+    }
+
+    suspend fun opsAdminApi(session: SupabaseSession, body: JSONObject): GatewayResult<JSONObject> = withContext(Dispatchers.IO) {
+        val response = request("POST", "functions/v1/ops-admin-api", session, body)
+        if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second), statusCode = response.first)
+        else runCatching { JSONObject(response.second) }
+            .fold({ GatewayResult(value = it) }, { GatewayResult(error = "Некорректный ответ operations API.") })
+    }
+
+    suspend fun removeMiniApp(session: SupabaseSession, appId: String): GatewayResult<Unit> = withContext(Dispatchers.IO) {
+        val response = request("POST", "rest/v1/rpc/pulse_remove_mini_app", session = session, body = JSONObject().put("p_app_id", appId))
+        if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second)) else if (response.second.trim() == "true") GatewayResult(value = Unit) else GatewayResult(error = "Mini App уже отключено.")
+    }
+
+    // ---------------------------------------------------------------------
+    // 4.6 Communities: aggregate multiple existing groups/channels.
+    // ---------------------------------------------------------------------
+    suspend fun createCommunity(session: SupabaseSession, title: String, description: String, isPrivate: Boolean): GatewayResult<Pair<String, String>> = withContext(Dispatchers.IO) {
+        val response = request("POST", "rest/v1/rpc/pulse_create_community", session = session, body = JSONObject()
+            .put("p_title", title.trim()).put("p_description", description.take(500)).put("p_is_private", isPrivate))
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        val row = runCatching { JSONObject(response.second) }.getOrNull() ?: return@withContext GatewayResult(error = "Некорректный ответ создания сообщества.")
+        val id = row.optString("id"); val code = row.optString("invite_code")
+        if (!id.matches(Regex("[0-9a-fA-F-]{36}")) || code.length != 32) GatewayResult(error = "Сообщество не подтверждено сервером.") else GatewayResult(value = id to code)
+    }
+
+    suspend fun loadCommunities(session: SupabaseSession): GatewayResult<List<CommunityUi>> = withContext(Dispatchers.IO) {
+        val response = request("POST", "rest/v1/rpc/pulse_list_communities", session = session, body = JSONObject())
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        val rows = runCatching { JSONArray(response.second) }.getOrNull() ?: return@withContext GatewayResult(error = "Некорректный список сообществ.")
+        GatewayResult(value = (0 until rows.length()).mapNotNull { i -> rows.optJSONObject(i)?.let { row -> CommunityUi(
+            row.optString("id"), row.optString("title"), row.optString("description"), row.optString("role"), row.optInt("members_count"),
+            row.optInt("groups_count"), row.optInt("channels_count"), row.optBoolean("is_private"), row.optString("invite_code").takeIf { it.isNotBlank() && it != "null" }
+        ) } })
+    }
+
+    suspend fun discoverPublicCommunities(session: SupabaseSession, query: String = ""): GatewayResult<List<PublicCommunityUi>> = withContext(Dispatchers.IO) {
+        val response = request("POST", "rest/v1/rpc/pulse_discover_public_communities", session = session, body = JSONObject().put("p_query", query.take(80)))
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        val rows = runCatching { JSONArray(response.second) }.getOrNull() ?: return@withContext GatewayResult(error = "Некорректный публичный каталог.")
+        GatewayResult(value = (0 until rows.length()).mapNotNull { i -> rows.optJSONObject(i)?.let { row -> PublicCommunityUi(row.optString("id"), row.optString("title"), row.optString("description"), row.optInt("members_count"), row.optInt("groups_count"), row.optInt("channels_count")) } })
+    }
+
+    suspend fun joinPublicCommunity(session: SupabaseSession, communityId: String): GatewayResult<String> = withContext(Dispatchers.IO) {
+        if (!communityId.matches(Regex("[0-9a-fA-F-]{36}"))) return@withContext GatewayResult(error = "Некорректное сообщество.")
+        val response = request("POST", "rest/v1/rpc/pulse_join_public_community", session = session, body = JSONObject().put("p_community_id", communityId))
+        if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second)) else response.second.trim().trim('"').takeIf { it.matches(Regex("[0-9a-fA-F-]{36}")) }?.let { GatewayResult(value = it) } ?: GatewayResult(error = "Сервер не подтвердил вступление.")
+    }
+
+    suspend fun loadCommunityChildren(session: SupabaseSession, communityId: String): GatewayResult<List<CommunityChildUi>> = withContext(Dispatchers.IO) {
+        if (!communityId.matches(Regex("[0-9a-fA-F-]{36}"))) return@withContext GatewayResult(error = "Некорректное сообщество.")
+        val response = request("POST", "rest/v1/rpc/pulse_list_community_children", session = session, body = JSONObject().put("p_community_id", communityId))
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        val rows = runCatching { JSONArray(response.second) }.getOrNull() ?: return@withContext GatewayResult(error = "Некорректная структура сообщества.")
+        GatewayResult(value = (0 until rows.length()).mapNotNull { i -> rows.optJSONObject(i)?.let { row -> CommunityChildUi(row.optString("kind"), row.optString("id"), row.optString("title"), row.optInt("display_order")) } })
+    }
+
+    suspend fun setCommunityParent(session: SupabaseSession, communityId: String, parentCommunityId: String?, order: Int = 0): GatewayResult<Unit> = withContext(Dispatchers.IO) {
+        if (!communityId.matches(Regex("[0-9a-fA-F-]{36}")) || (parentCommunityId != null && !parentCommunityId.matches(Regex("[0-9a-fA-F-]{36}")))) return@withContext GatewayResult(error = "Некорректный узел иерархии.")
+        val response = request("POST", "rest/v1/rpc/pulse_set_community_parent", session = session, body = JSONObject().put("p_community_id", communityId).put("p_parent_community_id", parentCommunityId ?: JSONObject.NULL).put("p_display_order", order.coerceIn(-10000,10000)))
+        if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second)) else if (response.second.trim() == "true") GatewayResult(value = Unit) else GatewayResult(error = "Иерархия не изменена.")
+    }
+
+    suspend fun loadCommunityHierarchy(session: SupabaseSession, rootId: String? = null): GatewayResult<List<CommunityHierarchyUi>> = withContext(Dispatchers.IO) {
+        val response = request("POST", "rest/v1/rpc/pulse_list_community_hierarchy", session = session, body = JSONObject().put("p_root_community_id", rootId ?: JSONObject.NULL))
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        val rows = runCatching { JSONArray(response.second) }.getOrNull() ?: return@withContext GatewayResult(error = "Некорректная иерархия сообществ.")
+        GatewayResult(value = (0 until rows.length()).mapNotNull { i -> rows.optJSONObject(i)?.let { row -> CommunityHierarchyUi(
+            row.optString("id"),row.optString("parent_community_id").takeIf { it.isNotBlank() && it != "null" },row.optString("title"),row.optString("role"),row.optInt("depth"),row.optInt("hierarchy_order"),row.optBoolean("is_private")
+        ) } })
+    }
+
+    suspend fun setCommunityMemberRole(session: SupabaseSession, communityId: String, userId: String, role: String): GatewayResult<Unit> = withContext(Dispatchers.IO) {
+        if (role !in setOf("admin","member")) return@withContext GatewayResult(error = "Недопустимая роль участника.")
+        val response = request("POST", "rest/v1/rpc/pulse_set_community_member_role", session = session, body = JSONObject().put("p_community_id", communityId).put("p_user_id", userId).put("p_role", role))
+        if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second)) else if (response.second.trim() == "true") GatewayResult(value = Unit) else GatewayResult(error = "Роль участника не изменена.")
+    }
+
+    suspend fun loadCommunityAudit(session: SupabaseSession, communityId: String): GatewayResult<List<CommunityAuditUi>> = withContext(Dispatchers.IO) {
+        val response = request("POST", "rest/v1/rpc/pulse_list_community_audit", session = session, body = JSONObject().put("p_community_id", communityId).put("p_limit", 100))
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        val rows = runCatching { JSONArray(response.second) }.getOrNull() ?: return@withContext GatewayResult(error = "Некорректный журнал сообщества.")
+        GatewayResult(value = (0 until rows.length()).mapNotNull { i -> rows.optJSONObject(i)?.let { row -> CommunityAuditUi(
+            row.optLong("id"),row.optString("actor_id").takeIf { it.isNotBlank() && it != "null" },row.optString("action"),row.optString("target_user_id").takeIf { it.isNotBlank() && it != "null" },row.optJSONObject("details") ?: JSONObject(),row.optString("created_at")
+        ) } })
+    }
+
+    suspend fun removeCommunityMember(session: SupabaseSession, communityId: String, userId: String): GatewayResult<Unit> = withContext(Dispatchers.IO) {
+        if (!communityId.matches(Regex("[0-9a-fA-F-]{36}")) || !userId.matches(Regex("[0-9a-fA-F-]{36}"))) return@withContext GatewayResult(error = "Некорректный участник сообщества.")
+        val response = request("POST", "rest/v1/rpc/pulse_remove_community_member", session = session, body = JSONObject().put("p_community_id", communityId).put("p_user_id", userId))
+        if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second)) else if (response.second.trim() == "true") GatewayResult(value = Unit) else GatewayResult(error = "Участник не удалён.")
+    }
+
+    suspend fun loadCommunityMembers(session: SupabaseSession, communityId: String): GatewayResult<List<CommunityMemberUi>> = withContext(Dispatchers.IO) {
+        if (!communityId.matches(Regex("[0-9a-fA-F-]{36}"))) return@withContext GatewayResult(error = "Некорректное сообщество.")
+        val response = request("POST", "rest/v1/rpc/pulse_list_community_members", session = session, body = JSONObject().put("p_community_id", communityId))
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        val rows = runCatching { JSONArray(response.second) }.getOrNull() ?: return@withContext GatewayResult(error = "Некорректный список участников.")
+        GatewayResult(value = (0 until rows.length()).mapNotNull { i -> rows.optJSONObject(i)?.let { row -> CommunityMemberUi(row.optString("user_id"), row.optString("username"), row.optString("display_name"), row.optString("role")) } })
+    }
+
+    suspend fun joinCommunity(session: SupabaseSession, inviteCode: String): GatewayResult<String> = withContext(Dispatchers.IO) {
+        if (!inviteCode.matches(Regex("[0-9a-fA-F]{32}"))) return@withContext GatewayResult(error = "Код приглашения сообщества некорректен.")
+        val response = request("POST", "rest/v1/rpc/pulse_join_community", session = session, body = JSONObject().put("p_invite_code", inviteCode.lowercase()))
+        if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second)) else response.second.trim().trim('"').takeIf { it.matches(Regex("[0-9a-fA-F-]{36}")) }?.let { GatewayResult(value = it) } ?: GatewayResult(error = "Сервер не подтвердил вступление.")
+    }
+
+    suspend fun linkCommunityChat(session: SupabaseSession, communityId: String, chatId: String): GatewayResult<Unit> = withContext(Dispatchers.IO) {
+        val response = request("POST", "rest/v1/rpc/pulse_link_community_chat", session = session, body = JSONObject()
+            .put("p_community_id", communityId).put("p_chat_id", chatId).put("p_display_order", 0))
+        if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second)) else GatewayResult(value = Unit)
+    }
+
+    suspend fun linkCommunityChannel(session: SupabaseSession, communityId: String, channelId: String, isAnnouncement: Boolean = false): GatewayResult<Unit> = withContext(Dispatchers.IO) {
+        val response = request("POST", "rest/v1/rpc/pulse_link_community_channel", session = session, body = JSONObject()
+            .put("p_community_id", communityId).put("p_channel_id", channelId).put("p_display_order", 0).put("p_is_announcement", isAnnouncement))
+        if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second)) else GatewayResult(value = Unit)
+    }
+
+    suspend fun unlinkCommunityChild(session: SupabaseSession, communityId: String, child: CommunityChildUi): GatewayResult<Unit> = withContext(Dispatchers.IO) {
+        if (!communityId.matches(Regex("[0-9a-fA-F-]{36}")) || !child.id.matches(Regex("[0-9a-fA-F-]{36}")) || child.kind !in setOf("group", "channel", "announcement", "community")) return@withContext GatewayResult(error = "Некорректная связь сообщества.")
+        if (child.kind == "community") return@withContext setCommunityParent(session, child.id, null)
+        val function = if (child.kind == "group") "pulse_unlink_community_chat" else "pulse_unlink_community_channel"
+        val key = if (child.kind == "group") "p_chat_id" else "p_channel_id"
+        val response = request("POST", "rest/v1/rpc/$function", session = session, body = JSONObject().put("p_community_id", communityId).put(key, child.id))
+        if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second)) else if (response.second.trim() == "true") GatewayResult(value = Unit) else GatewayResult(error = "Связь уже удалена.")
+    }
+
+    suspend fun leaveCommunity(session: SupabaseSession, communityId: String): GatewayResult<Unit> = withContext(Dispatchers.IO) {
+        val response = request("POST", "rest/v1/rpc/pulse_leave_community", session = session, body = JSONObject().put("p_community_id", communityId))
+        if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second)) else if (response.second.trim() == "true") GatewayResult(value = Unit) else GatewayResult(error = "Не удалось выйти из сообщества.")
+    }
+
+    suspend fun deleteCommunity(session: SupabaseSession, communityId: String): GatewayResult<Unit> = withContext(Dispatchers.IO) {
+        val response = request("POST", "rest/v1/rpc/pulse_delete_community", session = session, body = JSONObject().put("p_community_id", communityId))
+        if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second)) else if (response.second.trim() == "true") GatewayResult(value = Unit) else GatewayResult(error = "Сообщество не удалено.")
+    }
+
+    // ---------------------------------------------------------------------
+    // 4.7 Live location. API stores only the latest point and a fixed expiry.
+    // ---------------------------------------------------------------------
+    suspend fun startLiveLocation(session: SupabaseSession, chatId: String, durationMinutes: Int, label: String = "Геопозиция", recordRoute: Boolean = false): GatewayResult<String> = withContext(Dispatchers.IO) {
+        if (durationMinutes !in setOf(15,30,60,120,240,480,720,1440)) return@withContext GatewayResult(error = "Недопустимый срок трансляции.")
+        val guard = guardPlaintextMessageMutation(session, chatId)
+        if (guard.error != null) return@withContext GatewayResult(error = guard.error, statusCode = guard.statusCode)
+        val response = request("POST", "rest/v1/rpc/pulse_start_live_location", session = session, body = JSONObject()
+            .put("p_chat_id", chatId).put("p_duration_minutes", durationMinutes).put("p_label", label.take(80)).put("p_record_route", recordRoute))
+        if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second)) else response.second.trim().trim('"').takeIf { it.matches(Regex("[0-9a-fA-F-]{36}")) }?.let { GatewayResult(value = it) } ?: GatewayResult(error = "Сервер не создал сеанс геолокации.")
+    }
+
+    suspend fun updateLiveLocation(session: SupabaseSession, sessionId: String, latitude: Double, longitude: Double, accuracyMeters: Double?, recordRoute: Boolean = false): GatewayResult<Unit> = withContext(Dispatchers.IO) {
+        if (!latitude.isFinite() || latitude !in -90.0..90.0 || !longitude.isFinite() || longitude !in -180.0..180.0 || (accuracyMeters != null && (!accuracyMeters.isFinite() || accuracyMeters !in 0.0..100000.0))) return@withContext GatewayResult(error = "Некорректные координаты.")
+        val body = JSONObject().put("p_session_id", sessionId).put("p_latitude", latitude).put("p_longitude", longitude)
+            .put("p_accuracy_m", accuracyMeters ?: JSONObject.NULL).put("p_record_route", recordRoute)
+        val response = request("POST", "rest/v1/rpc/pulse_update_live_location", session = session, body = body)
+        if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second)) else GatewayResult(value = Unit)
+    }
+
+    suspend fun stopLiveLocation(session: SupabaseSession, sessionId: String): GatewayResult<Unit> = withContext(Dispatchers.IO) {
+        val response = request("POST", "rest/v1/rpc/pulse_stop_live_location", session = session, body = JSONObject().put("p_session_id", sessionId))
+        if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second)) else if (response.second.trim() == "true") GatewayResult(value = Unit) else GatewayResult(error = "Трансляция уже завершена.")
+    }
+
+    suspend fun listLiveLocations(session: SupabaseSession, chatId: String): GatewayResult<List<LiveLocationUi>> = withContext(Dispatchers.IO) {
+        val guard = guardPlaintextMessageMutation(session, chatId)
+        if (guard.error != null) return@withContext GatewayResult(error = guard.error, statusCode = guard.statusCode)
+        val response = request("POST", "rest/v1/rpc/pulse_list_live_locations", session = session, body = JSONObject().put("p_chat_id", chatId))
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        val rows = runCatching { JSONArray(response.second) }.getOrNull() ?: return@withContext GatewayResult(error = "Некорректный список геопозиций.")
+        GatewayResult(value = (0 until rows.length()).mapNotNull { i -> rows.optJSONObject(i)?.let { row -> LiveLocationUi(
+            row.optString("session_id"), row.optString("user_id"), row.optString("display_name"), row.optDouble("latitude"), row.optDouble("longitude"),
+            row.optDouble("accuracy_m").takeUnless { row.isNull("accuracy_m") }, row.optString("updated_at"), row.optString("expires_at"), row.optString("label")
+        ) } })
+    }
+
+    suspend fun listLiveLocationRoute(session: SupabaseSession, sessionId: String): GatewayResult<List<LiveLocationRoutePointUi>> = withContext(Dispatchers.IO) {
+        if (!sessionId.matches(Regex("[0-9a-fA-F-]{36}"))) return@withContext GatewayResult(error = "Некорректный сеанс геопозиции.")
+        val response = request("POST", "rest/v1/rpc/pulse_list_live_location_route", session = session,
+            body = JSONObject().put("p_session_id", sessionId).put("p_limit", 6000))
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        val rows = runCatching { JSONArray(response.second) }.getOrNull()
+            ?: return@withContext GatewayResult(error = "Некорректная история маршрута.")
+        GatewayResult(value = (0 until rows.length()).mapNotNull { i -> rows.optJSONObject(i)?.let { row ->
+            val lat = row.optDouble("latitude", Double.NaN); val lon = row.optDouble("longitude", Double.NaN)
+            if (!lat.isFinite() || lat !in -90.0..90.0 || !lon.isFinite() || lon !in -180.0..180.0) null
+            else LiveLocationRoutePointUi(row.optString("session_id"), lat, lon,
+                row.optDouble("accuracy_m").takeUnless { row.isNull("accuracy_m") }, row.optString("recorded_at"))
+        } }.sortedBy { it.recordedAt })
+    }
+
+    suspend fun completeViewOnceMessage(session: SupabaseSession, messageId: String, leaseToken: String): GatewayResult<Unit> = withContext(Dispatchers.IO) {
+        if (!leaseToken.matches(Regex("^[0-9a-fA-F-]{36}$"))) return@withContext GatewayResult(error = "Токен просмотра недействителен.")
+        val guard = guardMessageMutationById(session, messageId)
+        if (guard.error != null) return@withContext guard
+        val response = request("POST", "rest/v1/rpc/complete_view_once_message", session = session,
+            body = JSONObject().put("p_message_id", messageId).put("p_lease_token", leaseToken))
+        if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second))
+        else if (response.second.trim() == "true") GatewayResult(value = Unit)
+        else GatewayResult(error = "Сеанс одноразового просмотра уже завершён или заменён.")
+    }
+
+    suspend fun releaseViewOnceClaim(session: SupabaseSession, messageId: String, leaseToken: String): GatewayResult<Unit> = withContext(Dispatchers.IO) {
+        if (!messageId.matches(Regex("^[0-9a-fA-F-]{36}$")) || !leaseToken.matches(Regex("^[0-9a-fA-F-]{36}$"))) {
+            return@withContext GatewayResult(error = "Некорректный сеанс просмотра.")
+        }
+        val response = request("POST", "rest/v1/rpc/release_view_once_message", session = session,
+            body = JSONObject().put("p_message_id", messageId).put("p_lease_token", leaseToken))
+        if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second))
+        else GatewayResult(value = Unit)
     }
 
     /** Streams one authenticated private Storage object into a caller-owned sink. */
@@ -905,6 +1773,15 @@ class SupabaseGateway(
             ?: return@withContext GatewayResult(error = "Сервер вернул некорректный ответ полного восстановления."))
     }
 
+    /** Removes only a pre-restore upload folder. Server refuses cleanup after restore processing starts. */
+    suspend fun abortFullAccountRestoreStaging(session: SupabaseSession, restoreId: String): GatewayResult<Unit> = withContext(Dispatchers.IO) {
+        if (!restoreId.matches(Regex("[0-9a-fA-F-]{36}"))) return@withContext GatewayResult(error = "Некорректный идентификатор восстановления.")
+        val response = request("POST", "functions/v1/account-management", session = session,
+            body = JSONObject().put("action", "abort_restore_staging").put("restore_id", restoreId))
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second), statusCode = response.first)
+        GatewayResult(value = Unit)
+    }
+
     /** Deletes the authenticated Supabase user. The Edge Function enforces recent re-authentication. */
     suspend fun deleteAccount(session: SupabaseSession): GatewayResult<Unit> = withContext(Dispatchers.IO) {
         val response = request(
@@ -1025,7 +1902,7 @@ class SupabaseGateway(
 
     suspend fun loadGroupPolls(session: SupabaseSession, chatId: String): GatewayResult<List<GroupPollUi>> = withContext(Dispatchers.IO) {
         val response = request("POST", "rest/v1/rpc/list_group_polls", session = session, body = JSONObject().put("p_chat_id", chatId))
-        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second), statusCode = response.first)
         val array = runCatching { JSONArray(response.second) }.getOrElse { return@withContext GatewayResult(error = "Не удалось прочитать опросы.") }
         GatewayResult(value = (0 until array.length()).mapNotNull { i ->
             val row = array.optJSONObject(i) ?: return@mapNotNull null
@@ -1287,13 +2164,17 @@ class SupabaseGateway(
             GroupReportUi(row.optString("id"), row.optString("message_id").takeIf { it.isNotBlank() && it != "null" },
                 row.optString("reported_user_id").takeIf { it.isNotBlank() && it != "null" }, row.optString("reporter_name"),
                 row.optString("reported_user_name").takeIf { it.isNotBlank() && it != "null" },
-                row.optString("reason"), row.optString("details"), row.optString("status"), row.optString("created_at"))
+                row.optString("reason"), row.optString("details"), row.optString("status"), row.optString("created_at"),
+                row.optString("review_note"))
         } })
     }
 
-    suspend fun reviewGroupReport(session: SupabaseSession, chatId: String, reportId: String, status: String): GatewayResult<Boolean> = withContext(Dispatchers.IO) {
+    suspend fun reviewGroupReport(
+        session: SupabaseSession, chatId: String, reportId: String, status: String, reviewNote: String = ""
+    ): GatewayResult<Boolean> = withContext(Dispatchers.IO) {
         val response = request("POST", "rest/v1/rpc/review_group_report", session = session,
-            body = JSONObject().put("p_chat_id", chatId).put("p_report_id", reportId).put("p_status", status))
+            body = JSONObject().put("p_chat_id", chatId).put("p_report_id", reportId)
+                .put("p_status", status).put("p_review_note", reviewNote.take(1000)))
         if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
         GatewayResult(value = true)
     }
@@ -1321,7 +2202,8 @@ class SupabaseGateway(
         GatewayResult(value = (0 until arr.length()).mapNotNull { i -> arr.optJSONObject(i)?.let { row ->
             GroupTopicUi(row.optString("id"), row.optString("title"), row.optString("description"), row.optString("created_by"),
                 row.optString("created_at"), row.optBoolean("is_closed"), row.optLong("message_count"),
-                row.optString("last_message_at").takeIf { it.isNotBlank() && it != "null" })
+                row.optString("last_message_at").takeIf { it.isNotBlank() && it != "null" },
+                row.optString("notification_mode", "all"), row.optBoolean("is_pinned"), row.optLong("unread_count"))
         } })
     }
 
@@ -1330,6 +2212,35 @@ class SupabaseGateway(
             body = JSONObject().put("p_chat_id", chatId).put("p_title", title.trim()).put("p_description", description.trim()))
         if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
         GatewayResult(value = runCatching { JSONArray(response.second).optString(0) }.getOrNull()?.takeIf { it.isNotBlank() })
+    }
+
+    suspend fun setGroupTopicPreferences(
+        session: SupabaseSession, chatId: String, topicId: String,
+        notificationMode: String? = null, pinned: Boolean? = null
+    ): GatewayResult<Boolean> = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("p_chat_id", chatId).put("p_topic_id", topicId)
+        body.put("p_notification_mode", notificationMode ?: JSONObject.NULL)
+        body.put("p_is_pinned", pinned ?: JSONObject.NULL)
+        val response = request("POST", "rest/v1/rpc/set_group_topic_preferences", session = session, body = body)
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        GatewayResult(value = true)
+    }
+
+    suspend fun markGroupTopicRead(session: SupabaseSession, chatId: String, topicId: String): GatewayResult<Boolean> = withContext(Dispatchers.IO) {
+        val response = request("POST", "rest/v1/rpc/mark_group_topic_read", session = session,
+            body = JSONObject().put("p_chat_id", chatId).put("p_topic_id", topicId))
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        GatewayResult(value = true)
+    }
+
+    suspend fun updateGroupTopic(
+        session: SupabaseSession, chatId: String, topicId: String, title: String, description: String
+    ): GatewayResult<Boolean> = withContext(Dispatchers.IO) {
+        val response = request("POST", "rest/v1/rpc/update_group_topic", session = session,
+            body = JSONObject().put("p_chat_id", chatId).put("p_topic_id", topicId)
+                .put("p_title", title.trim()).put("p_description", description.trim()))
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        GatewayResult(value = true)
     }
 
     suspend fun setGroupTopicClosed(session: SupabaseSession, chatId: String, topicId: String, closed: Boolean): GatewayResult<Boolean> = withContext(Dispatchers.IO) {
@@ -1346,12 +2257,23 @@ class SupabaseGateway(
         GatewayResult(value = true)
     }
 
-    suspend fun loadGroupTopicMessages(session: SupabaseSession, chatId: String, topicId: String, threadRootId: String? = null): GatewayResult<List<MessageUi>> = withContext(Dispatchers.IO) {
+    suspend fun loadGroupTopicMessages(
+        session: SupabaseSession, chatId: String, topicId: String, threadRootId: String? = null,
+        beforeCreatedAt: String? = null
+    ): GatewayResult<List<MessageUi>> = withContext(Dispatchers.IO) {
+        val e2eState = isE2EChatActive(session, chatId)
+        if (e2eState.error != null) return@withContext GatewayResult(error = e2eState.error, statusCode = e2eState.statusCode)
+        if (e2eState.value == true) return@withContext GatewayResult(
+            error = "Сообщения темы защищены E2E и недоступны этому клиенту для расшифровки.", statusCode = 409
+        )
         val threadFilter = if (threadRootId.isNullOrBlank()) "thread_root_id=is.null" else "thread_root_id=eq.${enc(threadRootId)}"
-        val response = request("GET", "rest/v1/messages?select=id,body,sender_id,created_at,message_type,reply_to,edited_at,deleted_at,client_message_id,topic_id,thread_root_id,view_once,revision,expires_at,archived_sender_name,archived_reactions,is_archive_import,message_attachments(id,storage_path,file_name,mime_type,size_bytes),message_receipts(user_id,delivered_at,read_at),message_reactions(user_id,reaction),pinned_messages(id),message_locations(latitude,longitude,accuracy_m,label)&chat_id=eq.${enc(chatId)}&topic_id=eq.${enc(topicId)}&$threadFilter&order=created_at.asc&limit=100", session = session)
+        val beforeFilter = beforeCreatedAt?.takeIf { it.isNotBlank() }?.let { "&created_at=lt.${enc(it)}" }.orEmpty()
+        // Fetch newest-first, then reverse for chronological Compose rendering. A timestamp cursor
+        // avoids offset pagination shifting when new messages arrive while the user is scrolling.
+        val response = request("GET", "rest/v1/messages?select=id,body,sender_id,created_at,message_type,reply_to,edited_at,deleted_at,client_message_id,topic_id,thread_root_id,view_once,revision,expires_at,archived_sender_name,archived_reactions,is_archive_import,message_attachments(id,storage_path,file_name,mime_type,size_bytes),message_receipts(user_id,delivered_at,read_at),message_reactions(user_id,reaction),pinned_messages(id),message_locations(latitude,longitude,accuracy_m,label),pulse_bot_message_markup(reply_markup)&chat_id=eq.${enc(chatId)}&topic_id=eq.${enc(topicId)}&$threadFilter$beforeFilter&order=created_at.desc&limit=100", session = session)
         if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
         val arr = runCatching { JSONArray(response.second) }.getOrElse { return@withContext GatewayResult(error = "Не удалось прочитать сообщения темы.") }
-        GatewayResult(value = (0 until arr.length()).mapNotNull { i -> arr.optJSONObject(i)?.toCloudMessage(session.userId, messageSequence.getAndIncrement()) })
+        GatewayResult(value = (0 until arr.length()).mapNotNull { i -> arr.optJSONObject(i)?.toCloudMessage(session.userId, messageSequence.getAndIncrement()) }.asReversed())
     }
 
 
@@ -1429,13 +2351,43 @@ class SupabaseGateway(
         val array = runCatching { JSONArray(response.second) }.getOrElse {
             return@withContext GatewayResult(error = "Не удалось разобрать результаты поиска.")
         }
+        val candidateParentIds = (0 until array.length()).mapNotNull { index ->
+            array.optJSONObject(index)?.optString("parent_id")?.takeIf { it.isNotBlank() && it != "null" }
+        }.toSet()
+        val activeE2e = activeE2EChatIds(session, candidateParentIds)
+        val protectedChats = activeE2e.value ?: return@withContext GatewayResult(error = activeE2e.error ?: "Не удалось проверить E2E-чаты.", statusCode = activeE2e.statusCode)
+        // Hidden state is per-user metadata. Do not return hidden chat names/previews from
+        // global search while the caller has not completed that chat's separate PIN gate.
+        val hiddenChats = linkedSetOf<String>()
+        var hiddenOffset = 0
+        while (true) {
+            val hiddenResponse = request("GET", "rest/v1/chat_user_settings?select=chat_id&user_id=eq.${enc(session.userId)}&is_hidden=eq.true&order=chat_id.asc&limit=500&offset=$hiddenOffset", session)
+            if (hiddenResponse.first !in 200..299) return@withContext GatewayResult(
+                error = "Не удалось проверить список скрытых чатов; глобальный поиск временно закрыт для защиты приватности.",
+                statusCode = hiddenResponse.first
+            )
+            val hiddenRows = runCatching { JSONArray(hiddenResponse.second) }.getOrElse {
+                return@withContext GatewayResult(error = "Не удалось проверить настройки скрытых чатов.")
+            }
+            for (rowIndex in 0 until hiddenRows.length()) {
+                hiddenRows.optJSONObject(rowIndex)?.optString("chat_id")?.takeIf { id -> id.isNotBlank() && id != "null" }?.let(hiddenChats::add)
+            }
+            if (hiddenRows.length() < 500) break
+            hiddenOffset += 500
+            if (hiddenOffset > 50_000) return@withContext GatewayResult(error = "Слишком много скрытых чатов; глобальный поиск закрыт для защиты приватности.")
+        }
         GatewayResult(value = (0 until array.length()).mapNotNull { i ->
             val row = array.optJSONObject(i) ?: return@mapNotNull null
+            val parentId = row.optString("parent_id").takeIf { it.isNotBlank() && it != "null" }
+            val resultId = row.optString("result_id")
+            val resultType = row.optString("result_type")
+            if ((parentId != null && parentId in protectedChats) || (parentId != null && parentId in hiddenChats) ||
+                (resultType == "chat" && resultId in hiddenChats)) return@mapNotNull null
             GlobalSearchResultUi(
                 type = row.optString("result_type"), id = row.optString("result_id"),
                 title = row.optString("title"), subtitle = row.optString("subtitle"),
                 preview = row.optString("preview"), createdAt = row.optString("created_at"),
-                parentId = row.optString("parent_id").takeIf { it.isNotBlank() && it != "null" }
+                parentId = parentId
             )
         })
     }
@@ -1596,13 +2548,43 @@ class SupabaseGateway(
         val array = runCatching { JSONArray(response.second) }.getOrElse {
             return@withContext GatewayResult(error = "Не удалось разобрать результаты поиска.")
         }
+        val candidateParentIds = (0 until array.length()).mapNotNull { index ->
+            array.optJSONObject(index)?.optString("parent_id")?.takeIf { it.isNotBlank() && it != "null" }
+        }.toSet()
+        val activeE2e = activeE2EChatIds(session, candidateParentIds)
+        val protectedChats = activeE2e.value ?: return@withContext GatewayResult(error = activeE2e.error ?: "Не удалось проверить E2E-чаты.", statusCode = activeE2e.statusCode)
+        // Hidden state is per-user metadata. Do not return hidden chat names/previews from
+        // global search while the caller has not completed that chat's separate PIN gate.
+        val hiddenChats = linkedSetOf<String>()
+        var hiddenOffset = 0
+        while (true) {
+            val hiddenResponse = request("GET", "rest/v1/chat_user_settings?select=chat_id&user_id=eq.${enc(session.userId)}&is_hidden=eq.true&order=chat_id.asc&limit=500&offset=$hiddenOffset", session)
+            if (hiddenResponse.first !in 200..299) return@withContext GatewayResult(
+                error = "Не удалось проверить список скрытых чатов; глобальный поиск временно закрыт для защиты приватности.",
+                statusCode = hiddenResponse.first
+            )
+            val hiddenRows = runCatching { JSONArray(hiddenResponse.second) }.getOrElse {
+                return@withContext GatewayResult(error = "Не удалось проверить настройки скрытых чатов.")
+            }
+            for (rowIndex in 0 until hiddenRows.length()) {
+                hiddenRows.optJSONObject(rowIndex)?.optString("chat_id")?.takeIf { id -> id.isNotBlank() && id != "null" }?.let(hiddenChats::add)
+            }
+            if (hiddenRows.length() < 500) break
+            hiddenOffset += 500
+            if (hiddenOffset > 50_000) return@withContext GatewayResult(error = "Слишком много скрытых чатов; глобальный поиск закрыт для защиты приватности.")
+        }
         GatewayResult(value = (0 until array.length()).mapNotNull { i ->
             val row = array.optJSONObject(i) ?: return@mapNotNull null
+            val parentId = row.optString("parent_id").takeIf { it.isNotBlank() && it != "null" }
+            val resultId = row.optString("result_id")
+            val resultType = row.optString("result_type")
+            if ((parentId != null && parentId in protectedChats) || (parentId != null && parentId in hiddenChats) ||
+                (resultType == "chat" && resultId in hiddenChats)) return@mapNotNull null
             GlobalSearchResultUi(
                 type = row.optString("result_type"), id = row.optString("result_id"),
                 title = row.optString("title"), subtitle = row.optString("subtitle"),
                 preview = row.optString("preview"), createdAt = row.optString("created_at"),
-                parentId = row.optString("parent_id").takeIf { it.isNotBlank() && it != "null" }
+                parentId = parentId
             )
         })
     }
@@ -1676,7 +2658,18 @@ class SupabaseGateway(
             !chatId.matches(Regex("[0-9a-fA-F-]{36}")) || payload.toString().length > 16384) {
             return@withContext GatewayResult(error = "Некорректная офлайн-операция.")
         }
-        val response = request("POST", "rest/v1/rpc/apply_offline_chat_operation", session = session,
+        if (kind in setOf("edit", "delete", "reaction", "pin")) {
+            val e2eState = isE2EChatActive(session, chatId)
+            if (e2eState.error != null) return@withContext GatewayResult(error = e2eState.error, statusCode = e2eState.statusCode)
+            if (e2eState.value == true) return@withContext GatewayResult(
+                error = "Изменение заблокировано: этот клиент пока не поддерживает MLS-операции для E2E-чата.", statusCode = 409
+            )
+        }
+        val response = if (kind == "chat_settings") {
+            request("POST", "rest/v1/rpc/apply_chat_settings_v2", session = session,
+                body = JSONObject().put("p_operation_id", operationId).put("p_chat_id", chatId)
+                    .put("p_payload", payload).put("p_base_revision", baseRevision ?: JSONObject.NULL))
+        } else request("POST", "rest/v1/rpc/apply_offline_chat_operation", session = session,
             body = JSONObject().put("p_operation_id", operationId).put("p_chat_id", chatId)
                 .put("p_kind", kind).put("p_payload", payload).put("p_base_revision", baseRevision ?: JSONObject.NULL))
         if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second), statusCode = response.first)
@@ -1742,6 +2735,105 @@ class SupabaseGateway(
         val response = request("POST", "rest/v1/rpc/delete_own_chat_draft", session = session,
             body = JSONObject().put("p_chat_id", chatId))
         if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second)) else GatewayResult(value = Unit)
+    }
+
+    /** Server-side schedule for ordinary cloud chats. The UI must disclose that this text
+     * is stored server-side and must never offer this path for an active MLS conversation. */
+    suspend fun scheduleCloudMessage(
+        session: SupabaseSession, chatId: String, body: String, scheduledAtEpochMs: Long,
+        clientMessageId: String = java.util.UUID.randomUUID().toString()
+    ): GatewayResult<String> = withContext(Dispatchers.IO) {
+        val clean = body.trim()
+        if (clean.isBlank() || clean.length > 20_000 ||
+            !ScheduledMessagePolicy.validate(scheduledAtEpochMs, System.currentTimeMillis()) ||
+            !clientMessageId.matches(Regex("[0-9a-fA-F-]{36}"))) {
+            return@withContext GatewayResult(error = "Проверьте текст и время отправки (от 1 минуты до 365 дней).")
+        }
+        val e2e = isE2EChatActive(session, chatId)
+        if (e2e.error != null) return@withContext GatewayResult(error = e2e.error, statusCode = e2e.statusCode)
+        if (e2e.value == true) return@withContext GatewayResult(error = "Облачное расписание недоступно для E2E-чатов. Для защиты переписки текст не будет отправлен на сервер открытым.")
+        val scheduledAt = java.time.Instant.ofEpochMilli(scheduledAtEpochMs).toString()
+        val response = request("POST", "rest/v1/rpc/pulse_schedule_plaintext_message", session = session,
+            body = JSONObject().put("p_chat_id", chatId).put("p_body", clean)
+                .put("p_scheduled_for", scheduledAt).put("p_client_message_id", clientMessageId))
+        if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second), statusCode = response.first)
+        else GatewayResult(value = response.second.trim().trim('"').takeIf { it.matches(Regex("[0-9a-fA-F-]{36}")) }
+            ?: return@withContext GatewayResult(error = "Сервер не вернул идентификатор запланированного сообщения."))
+    }
+
+    suspend fun listCloudScheduledMessages(session: SupabaseSession, chatId: String): GatewayResult<List<CloudScheduledMessageUi>> = withContext(Dispatchers.IO) {
+        val response = request("GET", "rest/v1/scheduled_messages?select=id,message_body,scheduled_for,status,last_error,client_message_id&user_id=eq.${enc(session.userId)}&chat_id=eq.${enc(chatId)}&crypto_protocol=eq.SERVER_STORED&status=in.(pending,processing,failed)&order=scheduled_for.asc&limit=100", session = session)
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second), statusCode = response.first)
+        val rows = runCatching { JSONArray(response.second) }.getOrElse { return@withContext GatewayResult(error = "Не удалось прочитать облачную очередь.") }
+        GatewayResult(value = (0 until rows.length()).mapNotNull { i ->
+            val row = rows.optJSONObject(i) ?: return@mapNotNull null
+            val id = row.optString("id"); val clientId = row.optString("client_message_id")
+            val scheduled = runCatching { java.time.Instant.parse(row.optString("scheduled_for")).toEpochMilli() }.getOrDefault(0L)
+            if (!id.matches(Regex("[0-9a-fA-F-]{36}")) || scheduled <= 0L) null else CloudScheduledMessageUi(
+                id, row.optString("message_body").takeUnless { it.isBlank() || it == "null" } ?: "", scheduled, row.optString("status"),
+                row.optString("last_error").takeIf { it.isNotBlank() && it != "null" }, clientId)
+        })
+    }
+
+    suspend fun rescheduleCloudMessage(
+        session: SupabaseSession, scheduledId: String, body: String, scheduledAtEpochMs: Long
+    ): GatewayResult<Unit> = withContext(Dispatchers.IO) {
+        val clean = body.trim()
+        if (!scheduledId.matches(Regex("[0-9a-fA-F-]{36}")) || clean.isBlank() || clean.length > 20_000 ||
+            !ScheduledMessagePolicy.validate(scheduledAtEpochMs, System.currentTimeMillis())) {
+            return@withContext GatewayResult(error = "Проверьте текст и время отправки.")
+        }
+        val response = request("POST", "rest/v1/rpc/pulse_reschedule_cloud_scheduled_message", session = session,
+            body = JSONObject().put("p_schedule_id", scheduledId).put("p_body", clean)
+                .put("p_scheduled_for", java.time.Instant.ofEpochMilli(scheduledAtEpochMs).toString()))
+        if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second), statusCode = response.first)
+        else if (response.second.trim().trim('"') == "true") GatewayResult(value = Unit)
+        else GatewayResult(error = "Сообщение уже отправлено или не может быть изменено.")
+    }
+
+    suspend fun cancelCloudScheduledMessage(session: SupabaseSession, scheduledId: String): GatewayResult<Unit> = withContext(Dispatchers.IO) {
+        if (!scheduledId.matches(Regex("[0-9a-fA-F-]{36}"))) return@withContext GatewayResult(error = "Некорректный идентификатор сообщения.")
+        val response = request("POST", "rest/v1/rpc/pulse_cancel_cloud_scheduled_message", session = session,
+            body = JSONObject().put("p_schedule_id", scheduledId))
+        if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second), statusCode = response.first)
+        else if (response.second.trim().trim('"') == "true") GatewayResult(value = Unit)
+        else GatewayResult(error = "Сообщение уже отправлено или не может быть отменено.")
+    }
+
+    /** Records a bounded watch interval; recommendation signals are aggregated per user/day. */
+    suspend fun loadSocialClipCreatorInsights(session: SupabaseSession, days: Int = 30): GatewayResult<List<SocialClipCreatorInsightUi>> = withContext(Dispatchers.IO) {
+        val response = request("POST", "rest/v1/rpc/list_social_clip_creator_insights", session = session,
+            body = JSONObject().put("p_days", days.coerceIn(1, 90)))
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second), statusCode = response.first)
+        val rows = runCatching { JSONArray(response.second) }.getOrElse { return@withContext GatewayResult(error = "Не удалось разобрать аналитику клипов.") }
+        GatewayResult(value = (0 until rows.length()).mapNotNull { i -> rows.optJSONObject(i)?.let { row ->
+            SocialClipCreatorInsightUi(row.optString("clip_id"), row.optString("body"), row.optLong("views"),
+                row.optLong("unique_viewers"), row.optLong("watch_time_ms"), row.optDouble("average_completion"),
+                row.optLong("completions"), row.optLong("skips"))
+        } })
+    }
+
+    suspend fun updateOwnSocialClip(session: SupabaseSession, postId: String, body: String): GatewayResult<Boolean> = withContext(Dispatchers.IO) {
+        val clean = body.trim()
+        if (!postId.matches(Regex("[0-9a-fA-F-]{36}")) || clean.length > 2000) return@withContext GatewayResult(error = "Некорректное описание клипа.")
+        val response = request("POST", "rest/v1/rpc/update_own_social_clip", session = session,
+            body = JSONObject().put("p_post_id", postId).put("p_body", clean))
+        if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second), statusCode = response.first)
+        else GatewayResult(value = response.second.trim().trim('"') == "true")
+    }
+
+    suspend fun recordSocialClipWatch(
+        session: SupabaseSession, postId: String, watchSessionId: String, watchedMs: Long, durationMs: Long,
+        completed: Boolean, skipped: Boolean
+    ): GatewayResult<Boolean> = withContext(Dispatchers.IO) {
+        if (!postId.matches(Regex("[0-9a-fA-F-]{36}")) || !watchSessionId.matches(Regex("[0-9a-fA-F-]{36}")) || watchedMs !in 0L..90_000L || durationMs !in 1L..90_000L) {
+            return@withContext GatewayResult(error = "Некорректные данные просмотра клипа.")
+        }
+        val response = request("POST", "rest/v1/rpc/record_social_clip_watch", session = session,
+            body = JSONObject().put("p_post_id", postId).put("p_watch_session_id", watchSessionId).put("p_watched_ms", watchedMs)
+                .put("p_duration_ms", durationMs).put("p_completed", completed).put("p_skipped", skipped))
+        if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second), statusCode = response.first)
+        else GatewayResult(value = response.second.trim().trim('"') == "true")
     }
 
     /**
@@ -1883,41 +2975,90 @@ class SupabaseGateway(
         if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second)) else GatewayResult(value = Unit)
     }
 
-    suspend fun claimViewOnceMessage(session: SupabaseSession, messageId: String): GatewayResult<String> = withContext(Dispatchers.IO) {
-        if (!messageId.matches(Regex("[0-9a-fA-F-]{36}"))) return@withContext GatewayResult(error = "Некорректное сообщение.")
+    suspend fun claimViewOnceMessage(session: SupabaseSession, messageId: String): GatewayResult<ViewOnceClaimUi> = withContext(Dispatchers.IO) {
+        if (!messageId.matches(Regex("^[0-9a-fA-F-]{36}$"))) return@withContext GatewayResult(error = "Некорректное сообщение.")
+        val guard = guardMessageMutationById(session, messageId)
+        if (guard.error != null) return@withContext GatewayResult(error = guard.error, statusCode = guard.statusCode)
         val response = request("POST", "rest/v1/rpc/claim_view_once_message", session = session,
             body = JSONObject().put("p_message_id", messageId))
         if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
-        val status = runCatching { JSONObject(response.second).optString("status") }.getOrNull()
-        if (status !in setOf("sender", "claimed")) GatewayResult(error = "Медиа уже просмотрено или недоступно.") else GatewayResult(value = status!!)
+        val json = runCatching { JSONObject(response.second) }.getOrNull()
+            ?: return@withContext GatewayResult(error = "Сервер вернул некорректный сеанс просмотра.")
+        val status = json.optString("status")
+        val token = json.optString("lease_token").takeIf { it.matches(Regex("^[0-9a-fA-F-]{36}$")) }
+        if (status == "claimed" && token == null) GatewayResult(error = "Сервер не выдал токен просмотра.")
+        else if (status !in setOf("sender", "claimed")) GatewayResult(error = "Медиа уже просмотрено или недоступно.")
+        else GatewayResult(value = ViewOnceClaimUi(status, token))
     }
 
-    /** Download a view-once asset to an ephemeral cache file, bypassing persistent media cache. */
-    suspend fun downloadViewOnceToTempFile(session: SupabaseSession, storagePath: String, fileName: String, tempDirectory: File): GatewayResult<File> = withContext(Dispatchers.IO) {
-        if (storagePath.isBlank() || storagePath.startsWith("/") || storagePath.split('/').any { it.isBlank() || it == "." || it == ".." })
-            return@withContext GatewayResult(error = "Недопустимый путь медиафайла.")
-        val encoded = storagePath.split('/').joinToString("/") { enc(it) }
-        val response = request("POST", "storage/v1/object/sign/pulse-media/$encoded", session = session,
-            body = JSONObject().put("expiresIn", 90))
-        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
-        val signedPath = runCatching { JSONObject(response.second).optString("signedURL") }.getOrNull().orEmpty()
-        if (signedPath.isBlank()) return@withContext GatewayResult(error = "Storage не выдал временную ссылку.")
-        val signedUrl = if (signedPath.startsWith("http")) signedPath else projectUrl.trimEnd('/') + "/storage/v1" + signedPath
-        val safeName = fileName.substringAfterLast('/').substringAfterLast('\\').replace(Regex("[^\\p{L}\\p{N}._-]"), "_").take(100).ifBlank { "view-once.bin" }
+    /**
+     * Streams View-once bytes through the authenticated Edge Function. Unlike a signed Storage
+     * URL, this does not create a reusable bearer URL that remains valid after the viewing lease.
+     */
+    suspend fun downloadViewOnceToTempFile(
+        session: SupabaseSession,
+        messageId: String,
+        leaseToken: String?,
+        storagePath: String,
+        fileName: String,
+        tempDirectory: File
+    ): GatewayResult<File> = withContext(Dispatchers.IO) {
+        if (!messageId.matches(Regex("^[0-9a-fA-F-]{36}$")) ||
+            (!leaseToken.isNullOrBlank() && !leaseToken.matches(Regex("^[0-9a-fA-F-]{36}$"))) ||
+            storagePath.isBlank() || storagePath.startsWith("/") ||
+            storagePath.split('/').any { it.isBlank() || it == "." || it == ".." || '\\' in it }) {
+            return@withContext GatewayResult(error = "Недопустимый одноразовый файл.")
+        }
+        val safeName = fileName.substringAfterLast('/').substringAfterLast('\\')
+            .replace(Regex("[^\\p{L}\\p{N}._-]"), "_").take(100).ifBlank { "view-once.bin" }
+        if (!tempDirectory.exists() && !tempDirectory.mkdirs()) {
+            return@withContext GatewayResult(error = "Не удалось подготовить временное хранилище.")
+        }
         val file = File.createTempFile("pulse-view-once-", "-$safeName", tempDirectory)
         try {
-            val req = Request.Builder().url(signedUrl).get().build()
+            val body = JSONObject()
+                .put("message_id", messageId)
+                .put("lease_token", leaseToken ?: JSONObject.NULL)
+                .put("storage_path", storagePath)
+            val req = Request.Builder()
+                .url(projectUrl.trimEnd('/') + "/functions/v1/view-once-media")
+                .header("apikey", publishableKey)
+                .header("Authorization", "Bearer ${session.accessToken}")
+                .header("Cache-Control", "no-store")
+                .post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .build()
             client.newCall(req).execute().use { result ->
-                if (!result.isSuccessful) return@withContext GatewayResult(error = "Не удалось загрузить одноразовое медиа (HTTP ${result.code}).")
-                val body = result.body ?: return@withContext GatewayResult(error = "Storage вернул пустой файл.")
-                if (body.contentLength() > 30L * 1024L * 1024L) return@withContext GatewayResult(error = "Одноразовый файл превышает 30 МБ.")
-                file.outputStream().use { out -> body.byteStream().use { input ->
-                    val buffer = ByteArray(32 * 1024); var total = 0L
-                    while (true) { val n = input.read(buffer); if (n < 0) break; total += n; if (total > 30L * 1024L * 1024L) error("Файл превышает лимит 30 МБ."); out.write(buffer,0,n) }
+                if (!result.isSuccessful) {
+                    val message = result.body?.string()?.take(400).orEmpty()
+                    error("Не удалось открыть одноразовый файл (HTTP ${result.code}): ${message.ifBlank { result.message }}")
+                }
+                val responseBody = result.body ?: error("Сервер вернул пустой одноразовый файл.")
+                val expectedLength = responseBody.contentLength()
+                if (expectedLength > 30L * 1024L * 1024L) {
+                    error("Одноразовый файл превышает 30 МБ.")
+                }
+                var total = 0L
+                responseBody.byteStream().use { input -> file.outputStream().buffered().use { output ->
+                    val buffer = ByteArray(32 * 1024)
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        if (count == 0) continue
+                        total = Math.addExact(total, count.toLong())
+                        if (total > 30L * 1024L * 1024L) error("Одноразовый файл превышает 30 МБ.")
+                        output.write(buffer, 0, count)
+                    }
+                    output.flush()
                 } }
+                if (total <= 0L || file.length() != total || (expectedLength >= 0L && total != expectedLength)) {
+                    error("Одноразовый файл пуст или загружен не полностью.")
+                }
             }
             GatewayResult(value = file)
-        } catch (error: Exception) { file.delete(); GatewayResult(error = error.message ?: "Ошибка загрузки одноразового медиа.") }
+        } catch (error: Exception) {
+            file.delete()
+            GatewayResult(error = error.message ?: "Ошибка загрузки одноразового медиа.")
+        }
     }
 
     suspend fun listStickerCatalog(session: SupabaseSession, query: String = ""): GatewayResult<List<StickerPackUi>> = withContext(Dispatchers.IO) {
@@ -1983,6 +3124,203 @@ class SupabaseGateway(
         GatewayResult(value=register.second.trim().trim('"'))
     }
 
+    suspend fun listMusicTracks(session: SupabaseSession, query: String = ""): GatewayResult<List<MusicTrackUi>> = withContext(Dispatchers.IO) {
+        val q = query.trim().take(80)
+        // PostgREST accepts one top-level `or` parameter. Combine visibility and
+        // title/artist search in `and` so one filter cannot overwrite the other.
+        val visibility = "or(is_public.eq.true,owner_id.eq.${enc(session.userId)})"
+        val search = if (q.isBlank()) null else "or(title.ilike.*${enc(q)}*,artist.ilike.*${enc(q)}*,album.ilike.*${enc(q)}*)"
+        val filter = if (search == null) "&$visibility" else "&and=($visibility,$search)"
+        val response = request("GET", "rest/v1/music_tracks?select=id,owner_id,title,artist,album,mime_type,duration_ms,storage_path,is_public&is_deleted=eq.false$filter&order=created_at.desc&limit=200", session=session)
+        if (response.first !in 200..299) return@withContext GatewayResult(error=errorMessage(response.second))
+        val rows = runCatching { JSONArray(response.second) }.getOrElse { return@withContext GatewayResult(error="Не удалось разобрать музыкальную библиотеку.") }
+        val parsed = (0 until rows.length()).mapNotNull { rows.optJSONObject(it) }.mapNotNull { row ->
+            val id=row.optString("id"); val path=row.optString("storage_path")
+            if(id.isBlank()||path.isBlank()) null else row to path
+        }
+        // Long-form tracks can exceed the normal 15-minute social-media URL TTL.
+        val signed = createSocialMediaSignedUrls(session, "pulse-music", parsed.map { it.second }, expiresInSeconds = 6 * 60 * 60)
+        val favoriteResponse=request("GET","rest/v1/music_favorites?select=track_id&user_id=eq.${enc(session.userId)}",session=session)
+        val favorites=if(favoriteResponse.first in 200..299) runCatching { JSONArray(favoriteResponse.second) }.getOrNull()?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it)?.optString("track_id") }.toSet() } ?: emptySet() else emptySet()
+        GatewayResult(value=parsed.mapNotNull { (row,path) -> signed[path]?.let { url -> MusicTrackUi(row.optString("id"),row.optString("owner_id"),row.optString("title"),row.optString("artist"),row.optString("album").takeIf { it.isNotBlank()&&it!="null" },row.optString("mime_type"),row.optLong("duration_ms"),url,row.optString("id") in favorites,row.optBoolean("is_public")) } })
+    }
+
+    /** Downloads a signed pulse-music object into the app-private offline cache without buffering it in RAM. */
+    suspend fun downloadMusicTrackToFile(
+        session: SupabaseSession, trackId: String, signedUrl: String, target: File
+    ): GatewayResult<File> = withContext(Dispatchers.IO) {
+        if (!trackId.matches(Regex("[0-9a-fA-F-]{36}"))) return@withContext GatewayResult(error = "Некорректный трек.")
+        val base = runCatching { java.net.URI(projectUrl) }.getOrNull()
+        val media = runCatching { java.net.URI(signedUrl) }.getOrNull()
+        if (base == null || media == null || media.scheme != "https" || media.host != base.host ||
+            !media.rawPath.orEmpty().contains("/storage/v1/object/sign/pulse-music/")) {
+            return@withContext GatewayResult(error = "Ссылка на офлайн-файл не принадлежит хранилищу Pulse Music.")
+        }
+        val parent = target.parentFile ?: return@withContext GatewayResult(error = "Не удалось определить каталог офлайн-хранилища.")
+        if (!parent.exists() && !parent.mkdirs()) return@withContext GatewayResult(error = "Не удалось создать каталог офлайн-хранилища.")
+        val part = File(parent, target.name + ".part")
+        val callRequest = Request.Builder().url(signedUrl).header("apikey", publishableKey)
+            .header("Authorization", "Bearer ${session.accessToken}").get().build()
+        try {
+            mediaUploadClient.newCall(callRequest).execute().use { response ->
+                if (!response.isSuccessful) return@withContext GatewayResult(error = "Не удалось скачать трек (${response.code}).", statusCode = response.code)
+                val body = response.body ?: return@withContext GatewayResult(error = "Storage вернул пустой файл.")
+                val maxBytes = 100L * 1024L * 1024L
+                if (body.contentLength() > maxBytes) return@withContext GatewayResult(error = "Офлайн-трек превышает лимит 100 МБ.")
+                var total = 0L
+                body.byteStream().use { input -> part.outputStream().buffered().use { output ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        total += count
+                        if (total > maxBytes) throw IllegalStateException("Офлайн-трек превышает лимит 100 МБ.")
+                        output.write(buffer, 0, count)
+                    }
+                    output.flush()
+                } }
+                if (total <= 0L) throw IllegalStateException("Storage вернул пустой файл.")
+                if (target.exists() && !target.delete()) throw IllegalStateException("Не удалось заменить старую офлайн-копию.")
+                if (!part.renameTo(target)) throw IllegalStateException("Не удалось завершить сохранение офлайн-файла.")
+            }
+            GatewayResult(value = target)
+        } catch (e: Exception) {
+            part.delete()
+            GatewayResult(error = e.message ?: "Ошибка загрузки офлайн-трека.")
+        }
+    }
+
+    suspend fun uploadMusicTrack(session: SupabaseSession,title:String,artist:String,album:String?,mimeType:String,durationMs:Long,bytes:ByteArray):GatewayResult<String> = withContext(Dispatchers.IO) {
+        val allowed=setOf("audio/mpeg","audio/mp4","audio/aac","audio/flac","audio/ogg","audio/opus","audio/wav","audio/x-wav","audio/webm")
+        if(mimeType.lowercase(Locale.ROOT) !in allowed) return@withContext GatewayResult(error="Неподдерживаемый аудиоформат.")
+        if(bytes.isEmpty()||bytes.size>100*1024*1024) return@withContext GatewayResult(error="Размер аудиофайла должен быть от 1 байта до 100 МБ.")
+        val safeTitle=title.trim().take(120); val safeArtist=artist.trim().take(120)
+        if(safeTitle.isBlank()||safeArtist.isBlank()) return@withContext GatewayResult(error="Укажите название и исполнителя.")
+        val extension=when(mimeType.lowercase(Locale.ROOT)){"audio/mpeg"->"mp3";"audio/mp4"->"m4a";"audio/aac"->"aac";"audio/flac"->"flac";"audio/ogg","audio/opus"->"ogg";"audio/wav","audio/x-wav"->"wav";else->"webm"}
+        val path="${session.userId}/${java.util.UUID.randomUUID()}.$extension"
+        val upload=Request.Builder().url(projectUrl.trimEnd("/")+"/storage/v1/object/pulse-music/"+path.split('/').joinToString("/"){enc(it)})
+            .header("apikey",publishableKey).header("Authorization","Bearer ${session.accessToken}")
+            .header("Content-Type",mimeType).header("x-upsert","false").post(bytes.toRequestBody(mimeType.toMediaType())).build()
+        val result=try{mediaUploadClient.newCall(upload).execute().use{it.code to it.body?.string().orEmpty()}}catch(e:Exception){0 to (e.message?:"Ошибка загрузки аудио")}
+        if(result.first !in 200..299) return@withContext GatewayResult(error=errorMessage(result.second))
+        val register=request("POST","rest/v1/music_tracks?select=id",session=session,body=JSONObject()
+            .put("owner_id",session.userId).put("title",safeTitle).put("artist",safeArtist).put("album",album?.trim()?.take(120)?.takeIf{it.isNotBlank()}?:JSONObject.NULL)
+            .put("mime_type",mimeType).put("duration_ms",durationMs.coerceAtLeast(0L)).put("storage_path",path).put("is_public",false).put("is_deleted",false),prefer="return=representation")
+        val id=if(register.first in 200..299) runCatching{JSONArray(register.second).optJSONObject(0)?.optString("id")}.getOrNull() else null
+        if(id.isNullOrBlank()){
+            request("DELETE","storage/v1/object/pulse-music/"+path.split('/').joinToString("/"){enc(it)},session=session)
+            return@withContext GatewayResult(error=errorMessage(register.second))
+        }
+        GatewayResult(value=id)
+    }
+
+    suspend fun setMusicFavorite(session:SupabaseSession,trackId:String,favorite:Boolean):GatewayResult<Unit> = withContext(Dispatchers.IO) {
+        if(!trackId.matches(Regex("[0-9a-fA-F-]{36}"))) return@withContext GatewayResult(error="Некорректный трек.")
+        val filter="user_id=eq.${enc(session.userId)}&track_id=eq.${enc(trackId)}"
+        val response=if(favorite) request("POST","rest/v1/music_favorites?on_conflict=user_id,track_id",session=session,body=JSONObject().put("user_id",session.userId).put("track_id",trackId),prefer="resolution=merge-duplicates,return=minimal") else request("DELETE","rest/v1/music_favorites?$filter",session=session)
+        if(response.first !in 200..299) GatewayResult(error=errorMessage(response.second)) else GatewayResult(value=Unit)
+    }
+
+    suspend fun createMusicPlaylist(session:SupabaseSession,title:String):GatewayResult<String> = withContext(Dispatchers.IO) {
+        val safe=title.trim().take(80); if(safe.isBlank()) return@withContext GatewayResult(error="Укажите название плейлиста.")
+        val response=request("POST","rest/v1/music_playlists?select=id",session=session,body=JSONObject().put("owner_id",session.userId).put("title",safe),prefer="return=representation")
+        if(response.first !in 200..299) return@withContext GatewayResult(error=errorMessage(response.second))
+        GatewayResult(value=runCatching{JSONArray(response.second).optJSONObject(0)?.optString("id")}.getOrNull())
+    }
+
+    suspend fun addMusicTrackToPlaylist(session:SupabaseSession,playlistId:String,trackId:String):GatewayResult<Unit> = withContext(Dispatchers.IO) {
+        if(!playlistId.matches(Regex("[0-9a-fA-F-]{36}"))||!trackId.matches(Regex("[0-9a-fA-F-]{36}"))) return@withContext GatewayResult(error="Некорректный плейлист или трек.")
+        val response=request("POST","rest/v1/music_playlist_tracks?on_conflict=playlist_id,track_id",session=session,body=JSONObject().put("playlist_id",playlistId).put("track_id",trackId),prefer="resolution=ignore-duplicates,return=minimal")
+        if(response.first !in 200..299) GatewayResult(error=errorMessage(response.second)) else GatewayResult(value=Unit)
+    }
+
+
+    suspend fun listMusicPlaylists(session:SupabaseSession):GatewayResult<List<MusicPlaylistUi>> = withContext(Dispatchers.IO) {
+        val response=request("GET","rest/v1/music_playlists?select=id,title,is_public,music_playlist_tracks(count)&owner_id=eq.${enc(session.userId)}&order=updated_at.desc&limit=100",session=session)
+        if(response.first !in 200..299) return@withContext GatewayResult(error=errorMessage(response.second))
+        val rows=runCatching{JSONArray(response.second)}.getOrElse{return@withContext GatewayResult(error="Не удалось разобрать плейлисты.")}
+        GatewayResult(value=(0 until rows.length()).mapNotNull{rows.optJSONObject(it)?.let{row->
+            val id=row.optString("id"); if(id.isBlank()) null else {
+                val nested=row.optJSONArray("music_playlist_tracks")
+                val count=nested?.optJSONObject(0)?.optInt("count") ?: 0
+                MusicPlaylistUi(id,row.optString("title"),row.optBoolean("is_public"),count)
+            }
+        }})
+    }
+
+    suspend fun listMusicPlaylistTracks(session:SupabaseSession,playlistId:String):GatewayResult<List<MusicTrackUi>> = withContext(Dispatchers.IO) {
+        if(!playlistId.matches(Regex("[0-9a-fA-F-]{36}"))) return@withContext GatewayResult(error="Некорректный плейлист.")
+        val response=request("GET","rest/v1/music_playlist_tracks?select=position,track:music_tracks(id,owner_id,title,artist,album,mime_type,duration_ms,storage_path,is_public)&playlist_id=eq.${enc(playlistId)}&order=position.asc&limit=500",session=session)
+        if(response.first !in 200..299) return@withContext GatewayResult(error=errorMessage(response.second))
+        val rows=runCatching{JSONArray(response.second)}.getOrElse{return@withContext GatewayResult(error="Не удалось загрузить содержимое плейлиста.")}
+        val parsed=(0 until rows.length()).mapNotNull{rows.optJSONObject(it)?.optJSONObject("track")}.mapNotNull{row->
+            val id=row.optString("id"); val path=row.optString("storage_path"); if(id.isBlank()||path.isBlank()) null else row to path
+        }
+        val signed=createSocialMediaSignedUrls(session,"pulse-music",parsed.map{it.second},expiresInSeconds=6*60*60)
+        val favoriteResponse=request("GET","rest/v1/music_favorites?select=track_id&user_id=eq.${enc(session.userId)}",session=session)
+        val favorites=if(favoriteResponse.first in 200..299) runCatching{JSONArray(favoriteResponse.second)}.getOrNull()?.let{a->(0 until a.length()).mapNotNull{a.optJSONObject(it)?.optString("track_id")}.toSet()}?:emptySet() else emptySet()
+        GatewayResult(value=parsed.mapNotNull{(row,path)->signed[path]?.let{url->MusicTrackUi(row.optString("id"),row.optString("owner_id"),row.optString("title"),row.optString("artist"),row.optString("album").takeIf{it.isNotBlank()&&it!="null"},row.optString("mime_type"),row.optLong("duration_ms"),url,row.optString("id") in favorites,row.optBoolean("is_public"))}})
+    }
+
+    suspend fun setMusicTrackPublic(session:SupabaseSession,trackId:String,isPublic:Boolean):GatewayResult<Unit> = withContext(Dispatchers.IO) {
+        if(!trackId.matches(Regex("[0-9a-fA-F-]{36}"))) return@withContext GatewayResult(error="Некорректный трек.")
+        val response=request("PATCH","rest/v1/music_tracks?id=eq.${enc(trackId)}&owner_id=eq.${enc(session.userId)}",session=session,body=JSONObject().put("is_public",isPublic).put("updated_at",java.time.Instant.now().toString()),prefer="return=minimal")
+        if(response.first !in 200..299) GatewayResult(error=errorMessage(response.second)) else GatewayResult(value=Unit)
+    }
+
+    suspend fun removeMusicTrackFromPlaylist(session:SupabaseSession,playlistId:String,trackId:String):GatewayResult<Unit> = withContext(Dispatchers.IO) {
+        if(!playlistId.matches(Regex("[0-9a-fA-F-]{36}"))||!trackId.matches(Regex("[0-9a-fA-F-]{36}"))) return@withContext GatewayResult(error="Некорректный плейлист или трек.")
+        val response=request("DELETE","rest/v1/music_playlist_tracks?playlist_id=eq.${enc(playlistId)}&track_id=eq.${enc(trackId)}",session=session)
+        if(response.first !in 200..299) GatewayResult(error=errorMessage(response.second)) else GatewayResult(value=Unit)
+    }
+
+    suspend fun searchGifs(session:SupabaseSession, query:String):GatewayResult<List<GifSearchItem>> = withContext(Dispatchers.IO) {
+        val safe=query.trim().take(80)
+        if(safe.length<2) return@withContext GatewayResult(value=emptyList())
+        val response=request("POST","functions/v1/gif-search",session=session,body=JSONObject().put("query",safe).put("limit",24))
+        if(response.first !in 200..299) return@withContext GatewayResult(error=errorMessage(response.second))
+        val array=runCatching{JSONArray(JSONObject(response.second).optJSONArray("items").toString())}.getOrElse{return@withContext GatewayResult(error="Не удалось разобрать GIF-поиск.")}
+        GatewayResult(value=(0 until array.length()).mapNotNull{array.optJSONObject(it)?.let{row->
+            val url=row.optString("url");val id=row.optString("id")
+            if(id.isBlank()||url.isBlank()) null else GifSearchItem(id,row.optString("title"),url,row.optString("mime_type","image/gif"))
+        }})
+    }
+
+    suspend fun sendGifFromUrl(session:SupabaseSession,chatId:String,url:String):GatewayResult<MessageUi> = withContext(Dispatchers.IO) {
+        val parsed=runCatching{url.toHttpUrl()}.getOrNull() ?: return@withContext GatewayResult(error="Некорректная ссылка GIF.")
+        val host=parsed.host.lowercase(Locale.ROOT)
+        if(!(host=="media.tenor.com"||host.endsWith(".tenor.com"))) return@withContext GatewayResult(error="GIF разрешено загружать только с домена Tenor.")
+        val result=try{client.newCall(Request.Builder().url(parsed).get().build()).execute().use{r->
+            val finalHost=r.request.url.host.lowercase(Locale.ROOT)
+            if(!(finalHost=="media.tenor.com"||finalHost.endsWith(".tenor.com"))) return@use 403 to ByteArray(0)
+            if(r.code !in 200..299) return@use r.code to ByteArray(0)
+            val body=r.body ?: return@use r.code to ByteArray(0)
+            if(body.contentLength()>20L*1024*1024) return@use 413 to ByteArray(0)
+            r.code to body.bytes().takeIf{it.size<=20*1024*1024}.orEmptyBytes()
+        }}catch(e:Exception){0 to ByteArray(0)}
+        if(result.first !in 200..299 || result.second.isEmpty()) return@withContext GatewayResult(error="Не удалось загрузить GIF (HTTP ${result.first}).")
+        val ext=if(parsed.encodedPath.lowercase(Locale.ROOT).endsWith(".mp4")) "mp4" else "gif"
+        val mime=if(ext=="mp4") "video/mp4" else "image/gif"
+        sendAttachment(session,chatId,"pulse-gif-${java.util.UUID.randomUUID()}.$ext",mime,result.second,if(ext=="mp4")"video" else "image")
+    }
+
+    private fun ByteArray?.orEmptyBytes():ByteArray = this ?: ByteArray(0)
+
+    suspend fun renameStickerPack(session:SupabaseSession,packId:String,title:String,description:String):GatewayResult<Unit> = withContext(Dispatchers.IO) {
+        val response=request("POST","rest/v1/rpc/rename_sticker_pack",session=session,body=JSONObject().put("p_pack_id",packId).put("p_title",title.trim().take(80)).put("p_description",description.trim().take(300)))
+        if(response.first !in 200..299) GatewayResult(error=errorMessage(response.second)) else GatewayResult(value=Unit)
+    }
+
+    suspend fun deleteSticker(session:SupabaseSession,stickerId:String):GatewayResult<Unit> = withContext(Dispatchers.IO) {
+        val media=request("POST","rest/v1/rpc/get_sticker_media",session=session,body=JSONObject().put("p_sticker_id",stickerId))
+        if(media.first !in 200..299) return@withContext GatewayResult(error=errorMessage(media.second))
+        val path=runCatching{JSONArray(media.second).optJSONObject(0)?.optString("storage_path")}.getOrNull().orEmpty()
+        val deleted=request("POST","rest/v1/rpc/delete_sticker",session=session,body=JSONObject().put("p_sticker_id",stickerId))
+        if(deleted.first !in 200..299) return@withContext GatewayResult(error=errorMessage(deleted.second))
+        if(path.isNotBlank()) request("DELETE","storage/v1/object/pulse-stickers/"+path.split('/').joinToString("/"){enc(it)},session=session)
+        GatewayResult(value=Unit)
+    }
+
     suspend fun setStickerPackInstalled(session:SupabaseSession,packId:String,installed:Boolean):GatewayResult<Boolean> = withContext(Dispatchers.IO) {
         val r=request("POST","rest/v1/rpc/set_sticker_pack_installed",session=session,body=JSONObject().put("p_pack_id",packId).put("p_installed",installed))
         if(r.first !in 200..299) GatewayResult(error=errorMessage(r.second)) else GatewayResult(value=true)
@@ -2028,9 +3366,8 @@ class SupabaseGateway(
             if (permitted.first !in 200..299 || !permitted.second.trim().equals("true",true))
                 return@withContext GatewayResult(error = "Этот стикер нельзя отправить: используйте публичный пак.")
         }
-        val e2eState = isE2EChatActive(session, chatId)
-        if (e2eState.error != null) return@withContext GatewayResult(error = e2eState.error)
-        if (e2eState.value == true) return@withContext GatewayResult(error = "Отправка стикеров в E2E-чате заблокирована до подключения MLS-шифрования.")
+        val e2eState = guardPlaintextMessageMutation(session, chatId)
+        if (e2eState.error != null) return@withContext GatewayResult(error = "Отправка стикеров заблокирована: ${e2eState.error}", statusCode = e2eState.statusCode)
         val safeClientId = clientMessageId.replace(Regex("[^A-Za-z0-9-]"), "")
         if (safeClientId.length < 20) return@withContext GatewayResult(error = "Некорректный идентификатор сообщения.")
         val body = JSONObject().put("chat_id", chatId).put("sender_id", session.userId)
@@ -2039,7 +3376,7 @@ class SupabaseGateway(
             "POST", "rest/v1/messages?on_conflict=chat_id,sender_id,client_message_id&select=id,body,sender_id,created_at,message_type,client_message_id",
             session = session, body = body, prefer = "resolution=ignore-duplicates,return=representation"
         )
-        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second), statusCode = response.first)
         var row = runCatching { JSONArray(response.second).optJSONObject(0) }.getOrNull()
         if (row == null) {
             val existing = request(
@@ -2067,9 +3404,8 @@ class SupabaseGateway(
             (accuracyMeters != null && (!accuracyMeters.isFinite() || accuracyMeters !in 0.0..100_000.0))) {
             return@withContext GatewayResult(error = "Координаты или точность геолокации некорректны.")
         }
-        val e2eState = isE2EChatActive(session, chatId)
-        if (e2eState.error != null) return@withContext GatewayResult(error = e2eState.error)
-        if (e2eState.value == true) return@withContext GatewayResult(error = "Отправка геолокации в E2E-чате заблокирована до подключения MLS-шифрования координат.")
+        val e2eState = guardPlaintextMessageMutation(session, chatId)
+        if (e2eState.error != null) return@withContext GatewayResult(error = "Отправка геолокации заблокирована: ${e2eState.error}", statusCode = e2eState.statusCode)
         val safeClientId = clientMessageId.replace(Regex("[^A-Za-z0-9-]"), "")
         if (safeClientId.length < 20) return@withContext GatewayResult(error = "Некорректный идентификатор сообщения.")
         val messageBody = JSONObject()
@@ -2081,7 +3417,7 @@ class SupabaseGateway(
             session = session, body = messageBody,
             prefer = "resolution=ignore-duplicates,return=representation"
         )
-        if (inserted.first !in 200..299) return@withContext GatewayResult(error = errorMessage(inserted.second))
+        if (inserted.first !in 200..299) return@withContext GatewayResult(error = errorMessage(inserted.second), statusCode = inserted.first)
         var row = runCatching { JSONArray(inserted.second).optJSONObject(0) }.getOrNull()
         if (row == null) {
             val existing = request(
@@ -2116,13 +3452,22 @@ class SupabaseGateway(
         ))
     }
 
+    suspend fun shouldMaskChatNotification(session:SupabaseSession,chatId:String):Boolean = withContext(Dispatchers.IO) {
+        val response=request("GET","rest/v1/chat_user_settings?select=is_hidden,hide_notification_content&user_id=eq.${enc(session.userId)}&chat_id=eq.${enc(chatId)}&limit=1",session=session)
+        if(response.first !in 200..299) return@withContext true // fail closed: do not leak private chat content.
+        val row=runCatching{JSONArray(response.second).optJSONObject(0)}.getOrNull() ?: return@withContext false
+        row.optBoolean("is_hidden") || row.optBoolean("hide_notification_content")
+    }
+
     suspend fun updateChatUserSettings(
         session: SupabaseSession,
         chatId: String,
         archived: Boolean,
         favorite: Boolean,
         folderName: String?,
-        pinned: Boolean
+        pinned: Boolean,
+        hidden: Boolean = false,
+        hideNotificationContent: Boolean = hidden
     ): GatewayResult<Unit> = withContext(Dispatchers.IO) {
         val folder = folderName?.trim()?.take(32)?.takeIf { it.isNotBlank() }
         val body = JSONObject()
@@ -2132,6 +3477,8 @@ class SupabaseGateway(
             .put("is_favorite", favorite)
             .put("folder_name", folder ?: JSONObject.NULL)
             .put("is_pinned", pinned)
+            .put("is_hidden", hidden)
+            .put("hide_notification_content", hideNotificationContent)
             .put("updated_at", java.time.Instant.now().toString())
         val response = request(
             "POST", "rest/v1/chat_user_settings?on_conflict=user_id,chat_id",
@@ -2144,11 +3491,47 @@ class SupabaseGateway(
     }
 
     suspend fun loadChats(session: SupabaseSession): GatewayResult<List<ChatUi>> = withContext(Dispatchers.IO) {
-        val path = "rest/v1/chats?select=id,type,title,created_at,is_backup_archive,sync_revision,chat_members(user_id,role),messages(id,body,sender_id,created_at,message_type,client_message_id,topic_id,thread_root_id,message_receipts(user_id,delivered_at,read_at))" +
-            "&order=created_at.desc&messages.order=created_at.desc&messages.limit=1"
+        // Fetch chat metadata first. Message previews are loaded only after the E2E state is
+        // known, through a server RPC that excludes active protected conversations in SQL.
+        val path = "rest/v1/chats?select=id,type,title,created_at,is_backup_archive,sync_revision,chat_members(user_id,role)&order=created_at.desc"
         val chatsResponse = request("GET", path, session = session)
         if (chatsResponse.first !in 200..299) {
-            return@withContext GatewayResult(error = errorMessage(chatsResponse.second))
+            return@withContext GatewayResult(error = errorMessage(chatsResponse.second), statusCode = chatsResponse.first)
+        }
+        val array = runCatching { JSONArray(chatsResponse.second) }.getOrElse {
+            return@withContext GatewayResult(error = "Не удалось разобрать список чатов.")
+        }
+        val inboxChatIds = (0 until array.length()).mapNotNull { index ->
+            array.optJSONObject(index)?.optString("id")?.takeIf { it.isNotBlank() && it != "null" }
+        }.toSet()
+        val activeE2eResult = activeE2EChatIds(session, inboxChatIds)
+        val activeE2eChats = activeE2eResult.value
+            ?: return@withContext GatewayResult(error = activeE2eResult.error ?: "Не удалось проверить режим E2E.", statusCode = activeE2eResult.statusCode)
+        val unprotectedIds = inboxChatIds.filterNot { it in activeE2eChats }
+        val previewsByChat = mutableMapOf<String, JSONObject>()
+        for (batch in unprotectedIds.chunked(100)) {
+            if (batch.isEmpty()) continue
+            val previewResponse = request(
+                "POST", "rest/v1/rpc/pulse_chat_inbox_previews", session = session,
+                body = JSONObject().put("p_chat_ids", JSONArray().apply { batch.forEach { id -> put(id) } })
+            )
+            if (previewResponse.first in 200..299) {
+                val previewRows = runCatching { JSONArray(previewResponse.second) }.getOrNull()
+                    ?: return@withContext GatewayResult(error = "Не удалось разобрать предварительные сообщения чатов.")
+                for (index in 0 until previewRows.length()) {
+                    val preview = previewRows.optJSONObject(index) ?: continue
+                    val chatId = preview.optString("chat_id").takeIf { it.isNotBlank() && it != "null" } ?: continue
+                    previewsByChat[chatId] = preview
+                }
+            } else {
+                val detail = previewResponse.second.lowercase()
+                // Older staged databases may not have this privacy RPC yet. Do not fall back
+                // to a nested messages select, because that would fetch E2E plaintext previews.
+                if (previewResponse.first != 404 || !("pulse_chat_inbox_previews" in detail || "schema cache" in detail)) {
+                    return@withContext GatewayResult(error = "Не удалось безопасно загрузить предпросмотр чатов: ${errorMessage(previewResponse.second)}", statusCode = previewResponse.first)
+                }
+                break
+            }
         }
         val profilesResponse = request("GET", "rest/v1/profiles?select=id,display_name,username", session = session)
         val profiles = if (profilesResponse.first in 200..299) runCatching { JSONArray(profilesResponse.second) }.getOrNull() else null
@@ -2158,9 +3541,6 @@ class SupabaseGateway(
                 val profile = profiles.optJSONObject(i) ?: continue
                 names[profile.optString("id")] = profile.optString("display_name").ifBlank { profile.optString("username") }
             }
-        }
-        val array = runCatching { JSONArray(chatsResponse.second) }.getOrElse {
-            return@withContext GatewayResult(error = "Не удалось разобрать список чатов.")
         }
         val result = mutableListOf<ChatUi>()
         for (i in 0 until array.length()) {
@@ -2179,22 +3559,24 @@ class SupabaseGateway(
             val title = row.optString("title").takeIf { it.isNotBlank() }
                 ?: otherUserId?.let { names[it] }?.takeIf { it.isNotBlank() }
                 ?: "Личный чат"
-            val latest = row.optJSONArray("messages")?.optJSONObject(0)
+            val chatId = row.optString("id")
+            val latest = previewsByChat[chatId]
+            val protectedByE2e = chatId in activeE2eChats
             val latestBody = latest?.optString("body")?.takeIf { it.isNotBlank() && it != "null" }
-            val latestText = latestBody ?: when (latest?.optString("message_type")) {
+            val latestText = if (protectedByE2e) "Сообщения защищены E2E — обновите Pulse" else latestBody ?: when (latest?.optString("message_type")) {
                 "image" -> "Фотография"
                 "video" -> "Видео"
                 "audio" -> "Аудио"
                 "voice" -> "Голосовое сообщение"
                 "file" -> "Файл"
-                "location" -> locationRow?.optString("label")?.takeIf { it.isNotBlank() && it != "null" } ?: "Местоположение"
+                "location" -> "Местоположение"
                 "sticker" -> "Стикер"
                 else -> "Нет сообщений"
             }
             val latestTime = latest?.optString("created_at")?.let(::formatCloudTime) ?: formatCloudTime(row.optString("created_at"))
-            val latestMessage = latest?.toCloudMessage(session.userId, messageSequence.getAndIncrement())
+            val latestMessage = if (protectedByE2e) null else latest?.toCloudMessage(session.userId, messageSequence.getAndIncrement())
             result += ChatUi(
-                id = row.optString("id"),
+                id = chatId,
                 title = title,
                 initials = title.split(" ").take(2).mapNotNull { it.firstOrNull()?.toString() }.joinToString("").uppercase().ifBlank { "Ч" },
                 subtitle = if (kind == ChatKind.PERSONAL) "Личный чат" else if (kind == ChatKind.GROUP) "Группа" else "Канал",
@@ -2204,13 +3586,14 @@ class SupabaseGateway(
                 messages = latestMessage?.let(::listOf) ?: emptyList(),
                 otherUserId = otherUserId,
                 isBackupArchive = row.optBoolean("is_backup_archive", false),
-                syncRevision = row.optLong("sync_revision", 0L)
+                syncRevision = row.optLong("sync_revision", 0L),
+                isE2EProtected = protectedByE2e
             )
         }
         // Per-user chat organization is stored separately from shared chat metadata.
         // If the migration is not installed yet, keep the inbox usable with default settings.
         val settingsResponse = request(
-            "GET", "rest/v1/chat_user_settings?select=chat_id,is_archived,is_favorite,folder_name,is_pinned&user_id=eq.${enc(session.userId)}",
+            "GET", "rest/v1/chat_user_settings?select=chat_id,is_archived,is_favorite,folder_name,is_pinned,is_hidden,hide_notification_content&user_id=eq.${enc(session.userId)}",
             session = session
         )
         if (settingsResponse.first in 200..299) {
@@ -2228,7 +3611,9 @@ class SupabaseGateway(
                         archived = settings.optBoolean("is_archived"),
                         favorite = settings.optBoolean("is_favorite"),
                         folderName = settings.optString("folder_name").takeIf { it.isNotBlank() && it != "null" },
-                        pinned = settings.optBoolean("is_pinned")
+                        pinned = settings.optBoolean("is_pinned"),
+                        hidden = settings.optBoolean("is_hidden"),
+                        hideNotificationContent = settings.optBoolean("hide_notification_content")
                     )
                 }
             }
@@ -2274,8 +3659,12 @@ class SupabaseGateway(
         GatewayResult(value = result)
     }
 
-    suspend fun loadMessages(session: SupabaseSession, chatId: String): GatewayResult<List<MessageUi>> =
-        loadMessagePage(session, chatId, beforeCreatedAt = null, pageSize = 50)
+    suspend fun loadMessages(
+        session: SupabaseSession,
+        chatId: String,
+        pageSize: Int = 50
+    ): GatewayResult<List<MessageUi>> =
+        loadMessagePage(session, chatId, beforeCreatedAt = null, beforeMessageId = null, pageSize = pageSize.coerceIn(10, 100))
 
     /**
      * Searches message bodies across the full accessible history of one chat.
@@ -2291,10 +3680,13 @@ class SupabaseGateway(
         if (normalized.length < 2) {
             return@withContext GatewayResult(error = "Введите минимум два символа для поиска.")
         }
+        val e2eState = isE2EChatActive(session, chatId)
+        if (e2eState.error != null) return@withContext GatewayResult(error = e2eState.error, statusCode = e2eState.statusCode)
+        if (e2eState.value == true) return@withContext GatewayResult(error = "Поиск по этому чату недоступен: сообщения защищены E2E и этот клиент пока не поддерживает их расшифровку.", statusCode = 409)
         val escaped = normalized.replace("%", "\\%").replace("_", "\\_")
         val response = request(
             "GET",
-            "rest/v1/messages?select=id,body,sender_id,created_at,message_type,reply_to,edited_at,deleted_at,client_message_id,topic_id,thread_root_id,view_once,revision,expires_at,archived_sender_name,archived_reactions,is_archive_import,message_attachments(id,storage_path,file_name,mime_type,size_bytes),message_receipts(user_id,delivered_at,read_at),message_reactions(user_id,reaction),pinned_messages(id),message_locations(latitude,longitude,accuracy_m,label)&chat_id=eq.${enc(chatId)}&body=ilike.*${enc(escaped)}*&order=created_at.desc&limit=${limit.coerceIn(1, 200)}",
+            "rest/v1/messages?select=id,body,sender_id,created_at,message_type,reply_to,edited_at,deleted_at,client_message_id,topic_id,thread_root_id,view_once,revision,expires_at,archived_sender_name,archived_reactions,is_archive_import,message_attachments(id,storage_path,file_name,mime_type,size_bytes),message_receipts(user_id,delivered_at,read_at),message_reactions(user_id,reaction),pinned_messages(id),message_locations(latitude,longitude,accuracy_m,label),pulse_bot_message_markup(reply_markup)&chat_id=eq.${enc(chatId)}&body=ilike.*${enc(escaped)}*&order=created_at.desc&limit=${limit.coerceIn(1, 200)}",
             session = session
         )
         if (response.first !in 200..299) {
@@ -2318,9 +3710,12 @@ class SupabaseGateway(
         chatId: String,
         messageId: String
     ): GatewayResult<MessageUi> = withContext(Dispatchers.IO) {
+        val e2eState = isE2EChatActive(session, chatId)
+        if (e2eState.error != null) return@withContext GatewayResult(error = e2eState.error, statusCode = e2eState.statusCode)
+        if (e2eState.value == true) return@withContext GatewayResult(error = "Сообщение защищено E2E и недоступно этому клиенту для расшифровки.", statusCode = 409)
         val response = request(
             "GET",
-            "rest/v1/messages?select=id,body,sender_id,created_at,message_type,reply_to,edited_at,deleted_at,client_message_id,topic_id,thread_root_id,view_once,revision,expires_at,archived_sender_name,archived_reactions,is_archive_import,message_attachments(id,storage_path,file_name,mime_type,size_bytes),message_receipts(user_id,delivered_at,read_at),message_reactions(user_id,reaction),pinned_messages(id),message_locations(latitude,longitude,accuracy_m,label)&chat_id=eq.${enc(chatId)}&id=eq.${enc(messageId)}&limit=1",
+            "rest/v1/messages?select=id,body,sender_id,created_at,message_type,reply_to,edited_at,deleted_at,client_message_id,topic_id,thread_root_id,view_once,revision,expires_at,archived_sender_name,archived_reactions,is_archive_import,message_attachments(id,storage_path,file_name,mime_type,size_bytes),message_receipts(user_id,delivered_at,read_at),message_reactions(user_id,reaction),pinned_messages(id),message_locations(latitude,longitude,accuracy_m,label),pulse_bot_message_markup(reply_markup)&chat_id=eq.${enc(chatId)}&id=eq.${enc(messageId)}&limit=1",
             session = session
         )
         if (response.first !in 200..299) {
@@ -2356,21 +3751,38 @@ class SupabaseGateway(
         beforeCreatedAt: String,
         pageSize: Int = 50
     ): GatewayResult<List<MessageUi>> =
-        loadMessagePage(session, chatId, beforeCreatedAt, pageSize.coerceIn(10, 100))
+        loadMessagePage(session, chatId, beforeCreatedAt, null, pageSize.coerceIn(10, 100))
+
+    /** Stable keyset cursor; the UUID tie-breaker prevents skipping messages with equal timestamps. */
+    suspend fun loadOlderMessages(
+        session: SupabaseSession,
+        chatId: String,
+        cursor: MessageHistoryCursor,
+        pageSize: Int = 50
+    ): GatewayResult<List<MessageUi>> =
+        loadMessagePage(session, chatId, cursor.createdAt, cursor.messageId, pageSize.coerceIn(10, 100))
 
     private suspend fun loadMessagePage(
         session: SupabaseSession,
         chatId: String,
         beforeCreatedAt: String?,
+        beforeMessageId: String?,
         pageSize: Int
     ): GatewayResult<List<MessageUi>> = withContext(Dispatchers.IO) {
-        val cursorFilter = beforeCreatedAt?.let { "&created_at=lt.${enc(it)}" } ?: ""
+        val e2eState = isE2EChatActive(session, chatId)
+        if (e2eState.error != null) return@withContext GatewayResult(error = e2eState.error, statusCode = e2eState.statusCode)
+        if (e2eState.value == true) return@withContext GatewayResult(error = "История этого чата защищена E2E. Установите совместимую версию Pulse с проверенным MLS-клиентом.", statusCode = 409)
+        val cursorFilter = when {
+            beforeCreatedAt.isNullOrBlank() -> ""
+            !beforeMessageId.isNullOrBlank() -> "&or=(created_at.lt.${enc(beforeCreatedAt)},and(created_at.eq.${enc(beforeCreatedAt)},id.lt.${enc(beforeMessageId)}))"
+            else -> "&created_at=lt.${enc(beforeCreatedAt)}"
+        }
         val response = request(
             "GET",
-            "rest/v1/messages?select=id,body,sender_id,created_at,message_type,reply_to,edited_at,deleted_at,client_message_id,topic_id,thread_root_id,view_once,revision,expires_at,archived_sender_name,archived_reactions,is_archive_import,message_attachments(id,storage_path,file_name,mime_type,size_bytes),message_receipts(user_id,delivered_at,read_at),message_reactions(user_id,reaction),pinned_messages(id),message_locations(latitude,longitude,accuracy_m,label)&chat_id=eq.${enc(chatId)}$cursorFilter&order=created_at.desc&limit=$pageSize",
+            "rest/v1/messages?select=id,body,sender_id,created_at,message_type,reply_to,edited_at,deleted_at,client_message_id,topic_id,thread_root_id,view_once,revision,expires_at,archived_sender_name,archived_reactions,is_archive_import,message_attachments(id,storage_path,file_name,mime_type,size_bytes),message_receipts(user_id,delivered_at,read_at),message_reactions(user_id,reaction),pinned_messages(id),message_locations(latitude,longitude,accuracy_m,label),pulse_bot_message_markup(reply_markup)&chat_id=eq.${enc(chatId)}$cursorFilter&order=created_at.desc,id.desc&limit=$pageSize",
             session = session
         )
-        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second), statusCode = response.first)
         val array = runCatching { JSONArray(response.second) }.getOrElse {
             return@withContext GatewayResult(error = "Не удалось разобрать историю сообщений.")
         }
@@ -2497,6 +3909,74 @@ class SupabaseGateway(
         request("DELETE", "rest/v1/push_tokens?token=eq.${enc(token)}&user_id=eq.${enc(session.userId)}", session = session)
     }
 
+    private suspend fun activeE2EChatIds(
+        session: SupabaseSession,
+        candidateChatIds: Set<String>
+    ): GatewayResult<Set<String>> {
+        // Query only IDs the current UI operation can expose. This avoids an arbitrary global
+        // max_rows cap and keeps the security check bounded even for large accounts.
+        val ids = candidateChatIds.filter { it.matches(Regex("[0-9a-fA-F-]{36}")) }.distinct()
+        if (ids.isEmpty()) return GatewayResult(value = emptySet())
+        val active = linkedSetOf<String>()
+        for (batch in ids.chunked(100)) {
+            val filter = batch.joinToString(",") { enc(it) }
+            val response = request(
+                "GET", "rest/v1/pulse_e2e_conversations?select=chat_id&chat_id=in.($filter)&state=eq.active&limit=${batch.size}",
+                session = session
+            )
+            if (response.first in 200..299) {
+                val rows = runCatching { JSONArray(response.second) }.getOrNull()
+                    ?: return GatewayResult(error = "Не удалось проверить защищённые E2E-чаты.")
+                for (index in 0 until rows.length()) {
+                    rows.optJSONObject(index)?.optString("chat_id")
+                        ?.takeIf { it.isNotBlank() && it != "null" }?.let(active::add)
+                }
+                continue
+            }
+            // A missing relation means the additive migration has not been applied; no active row
+            // can exist in this database yet. Any other error must fail closed for plaintext reads.
+            val detail = response.second.lowercase()
+            if (response.first == 404 && ("pulse_e2e_conversations" in detail || "schema cache" in detail)) {
+                return GatewayResult(value = emptySet())
+            }
+            return GatewayResult(error = "Не удалось безопасно проверить режим E2E чатов: ${errorMessage(response.second)}", statusCode = response.first)
+        }
+        return GatewayResult(value = active)
+    }
+
+    /** Refuse legacy plaintext message mutations unless the chat is known to be non-E2E. */
+    private suspend fun guardPlaintextMessageMutation(
+        session: SupabaseSession,
+        chatId: String
+    ): GatewayResult<Unit> {
+        val state = isE2EChatActive(session, chatId)
+        if (state.error != null) return GatewayResult(error = state.error, statusCode = state.statusCode)
+        if (state.value == true) return GatewayResult(
+            error = "Операция заблокирована: этот клиент пока не поддерживает MLS-операции для E2E-чата.",
+            statusCode = 409
+        )
+        return GatewayResult(value = Unit)
+    }
+
+    /** Resolve the owning chat under RLS before allowing a message-ID-only mutation. */
+    private suspend fun guardMessageMutationById(
+        session: SupabaseSession,
+        messageServerId: String
+    ): GatewayResult<Unit> {
+        val lookup = request(
+            "GET", "rest/v1/messages?select=chat_id&id=eq.${enc(messageServerId)}&limit=1",
+            session = session
+        )
+        if (lookup.first !in 200..299) {
+            return GatewayResult(error = errorMessage(lookup.second), statusCode = lookup.first)
+        }
+        val row = runCatching { JSONArray(lookup.second).optJSONObject(0) }.getOrNull()
+            ?: return GatewayResult(error = "Сообщение недоступно.")
+        val chatId = row.optString("chat_id").takeIf { it.isNotBlank() && it != "null" }
+            ?: return GatewayResult(error = "Не удалось определить чат сообщения.")
+        return guardPlaintextMessageMutation(session, chatId)
+    }
+
     private suspend fun isE2EChatActive(session: SupabaseSession, chatId: String): GatewayResult<Boolean> {
         val response = request(
             "GET", "rest/v1/pulse_e2e_conversations?select=state&chat_id=eq.${enc(chatId)}&limit=1",
@@ -2506,13 +3986,11 @@ class SupabaseGateway(
             val row = runCatching { JSONArray(response.second).optJSONObject(0) }.getOrNull()
             return GatewayResult(value = row?.optString("state") == "active")
         }
-        // A missing relation means the additive migration has not been applied;
-        // no server-side E2E conversation can exist in that database yet.
         val detail = response.second.lowercase()
         if (response.first == 404 && ("pulse_e2e_conversations" in detail || "schema cache" in detail)) {
             return GatewayResult(value = false)
         }
-        return GatewayResult(error = "Не удалось безопасно проверить режим E2E чата: ${errorMessage(response.second)}")
+        return GatewayResult(error = "Не удалось безопасно проверить режим E2E чата: ${errorMessage(response.second)}", statusCode = response.first)
     }
 
     suspend fun sendMessage(
@@ -2525,8 +4003,8 @@ class SupabaseGateway(
         threadRootId: String? = null
     ): GatewayResult<MessageUi> = withContext(Dispatchers.IO) {
         val e2eState = isE2EChatActive(session, chatId)
-        if (e2eState.error != null) return@withContext GatewayResult(error = e2eState.error)
-        if (e2eState.value == true) return@withContext GatewayResult(error = "В этом чате включено E2E. Отправка обычного текста заблокирована до подключения криптографического клиента.")
+        if (e2eState.error != null) return@withContext GatewayResult(error = e2eState.error, statusCode = e2eState.statusCode)
+        if (e2eState.value == true) return@withContext GatewayResult(error = "В этом чате включено E2E. Отправка обычного текста заблокирована до подключения криптографического клиента.", statusCode = 409)
         val stableClientId = clientMessageId ?: java.util.UUID.randomUUID().toString()
         val body = JSONObject()
             .put("chat_id", chatId)
@@ -2544,7 +4022,7 @@ class SupabaseGateway(
             body = body,
             prefer = "resolution=ignore-duplicates,return=representation"
         )
-        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second), statusCode = response.first)
         var row = runCatching { JSONArray(response.second).optJSONObject(0) }.getOrNull()
         if (row == null) {
             val existing = request("GET", "rest/v1/messages?select=id,body,sender_id,created_at,message_type,reply_to,client_message_id,topic_id,thread_root_id&chat_id=eq.${enc(chatId)}&sender_id=eq.${enc(session.userId)}&client_message_id=eq.${enc(stableClientId)}&limit=1", session = session)
@@ -2555,6 +4033,8 @@ class SupabaseGateway(
     }
 
     suspend fun editMessage(session: SupabaseSession, messageServerId: String, text: String): GatewayResult<Unit> = withContext(Dispatchers.IO) {
+        val guard = guardMessageMutationById(session, messageServerId)
+        if (guard.error != null) return@withContext guard
         val editedAt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)
             .apply { timeZone = TimeZone.getTimeZone("UTC") }.format(Date())
         val response = request(
@@ -2569,6 +4049,8 @@ class SupabaseGateway(
     suspend fun moderateDeleteGroupMessage(
         session: SupabaseSession, chatId: String, messageServerId: String
     ): GatewayResult<Unit> = withContext(Dispatchers.IO) {
+        val guard = guardPlaintextMessageMutation(session, chatId)
+        if (guard.error != null) return@withContext guard
         val response = request(
             "POST", "rest/v1/rpc/moderate_delete_group_message", session = session,
             body = JSONObject().put("p_chat_id", chatId).put("p_message_id", messageServerId)
@@ -2578,6 +4060,8 @@ class SupabaseGateway(
     }
 
     suspend fun deleteMessage(session: SupabaseSession, messageServerId: String): GatewayResult<Unit> = withContext(Dispatchers.IO) {
+        val guard = guardMessageMutationById(session, messageServerId)
+        if (guard.error != null) return@withContext guard
         val deletedAt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)
             .apply { timeZone = TimeZone.getTimeZone("UTC") }.format(Date())
         val response = request(
@@ -2590,6 +4074,8 @@ class SupabaseGateway(
     }
 
     suspend fun toggleReaction(session: SupabaseSession, messageServerId: String, emoji: String): GatewayResult<Unit> = withContext(Dispatchers.IO) {
+        val guard = guardMessageMutationById(session, messageServerId)
+        if (guard.error != null) return@withContext guard
         val filter = "message_id=eq.${enc(messageServerId)}&user_id=eq.${enc(session.userId)}&reaction=eq.${enc(emoji)}"
         val existing = request("GET", "rest/v1/message_reactions?$filter&select=message_id", session = session)
         if (existing.first !in 200..299) return@withContext GatewayResult(error = errorMessage(existing.second))
@@ -2608,6 +4094,8 @@ class SupabaseGateway(
 
     /** Sets a reaction to an explicit state; safe to retry after an ambiguous network timeout. */
     suspend fun setReactionState(session: SupabaseSession, messageServerId: String, emoji: String, reacted: Boolean): GatewayResult<Unit> = withContext(Dispatchers.IO) {
+        val guard = guardMessageMutationById(session, messageServerId)
+        if (guard.error != null) return@withContext guard
         if (emoji.length !in 1..16) return@withContext GatewayResult(error = "Некорректная реакция.")
         val filter = "message_id=eq.${enc(messageServerId)}&user_id=eq.${enc(session.userId)}&reaction=eq.${enc(emoji)}"
         val response = if (reacted) {
@@ -2622,6 +4110,8 @@ class SupabaseGateway(
     }
 
     suspend fun setPinned(session: SupabaseSession, chatId: String, messageServerId: String, pinned: Boolean): GatewayResult<Unit> = withContext(Dispatchers.IO) {
+        val guard = guardPlaintextMessageMutation(session, chatId)
+        if (guard.error != null) return@withContext guard
         val chatResponse = request("GET", "rest/v1/chats?id=eq.${enc(chatId)}&select=type", session = session)
         if (chatResponse.first !in 200..299) return@withContext GatewayResult(error = errorMessage(chatResponse.second))
         val isGroup = runCatching { JSONArray(chatResponse.second).optJSONObject(0)?.optString("type") == "group" }.getOrDefault(false)
@@ -2661,8 +4151,8 @@ class SupabaseGateway(
         onUploadProgress: (suspend (String?, Long) -> Unit)? = null
     ): GatewayResult<MessageUi> = withContext(Dispatchers.IO) {
         val e2eState = isE2EChatActive(session, chatId)
-        if (e2eState.error != null) return@withContext GatewayResult(error = e2eState.error)
-        if (e2eState.value == true) return@withContext GatewayResult(error = "Загрузка открытого файла заблокирована: в чате включено E2E, но клиентское шифрование медиа ещё не подключено.")
+        if (e2eState.error != null) return@withContext GatewayResult(error = e2eState.error, statusCode = e2eState.statusCode)
+        if (e2eState.value == true) return@withContext GatewayResult(error = "Загрузка открытого файла заблокирована: в чате включено E2E, но клиентское шифрование медиа ещё не подключено.", statusCode = 409)
         if (bytes.isEmpty()) return@withContext GatewayResult(error = "Файл пустой.")
         if (bytes.size > 30 * 1024 * 1024) return@withContext GatewayResult(error = "Максимальный размер файла — 30 МБ.")
         if (messageType !in setOf("image", "video", "audio", "file", "voice")) {
@@ -2710,7 +4200,7 @@ class SupabaseGateway(
                     val appearedAfterRace = try {
                         client.newCall(storageRequest("HEAD")).execute().use { it.code in 200..299 }
                     } catch (_: Exception) { false }
-                    if (!appearedAfterRace) return@withContext GatewayResult(error = errorMessage(uploadResult.second))
+                    if (!appearedAfterRace) return@withContext GatewayResult(error = errorMessage(uploadResult.second), statusCode = uploadResult.first)
                 }
             }
         }
@@ -2733,7 +4223,7 @@ class SupabaseGateway(
             prefer = "resolution=ignore-duplicates,return=representation"
         )
         if (messageResponse.first !in 200..299) {
-            return@withContext GatewayResult(error = errorMessage(messageResponse.second))
+            return@withContext GatewayResult(error = errorMessage(messageResponse.second), statusCode = messageResponse.first)
         }
         var messageRow = runCatching { JSONArray(messageResponse.second).optJSONObject(0) }.getOrNull()
         if (messageRow == null) {
@@ -2755,7 +4245,7 @@ class SupabaseGateway(
             prefer = "resolution=merge-duplicates,return=minimal"
         )
         if (attachmentResponse.first !in 200..299) {
-            return@withContext GatewayResult(error = "Файл загружен, но не удалось сохранить его связь с сообщением: ${errorMessage(attachmentResponse.second)}")
+            return@withContext GatewayResult(error = "Файл загружен, но не удалось сохранить его связь с сообщением: ${errorMessage(attachmentResponse.second)}", statusCode = attachmentResponse.first)
         }
         val attachment = AttachmentUi(
             id = "", storagePath = storagePath, fileName = safeName,
@@ -2774,8 +4264,8 @@ class SupabaseGateway(
         onUploadProgress: (suspend (String, String?, Long) -> Unit)? = null
     ): GatewayResult<MessageUi> = withContext(Dispatchers.IO) {
         val e2eState = isE2EChatActive(session, chatId)
-        if (e2eState.error != null) return@withContext GatewayResult(error = e2eState.error)
-        if (e2eState.value == true) return@withContext GatewayResult(error = "Загрузка альбома заблокирована: клиентское E2E-шифрование медиа ещё не подключено.")
+        if (e2eState.error != null) return@withContext GatewayResult(error = e2eState.error, statusCode = e2eState.statusCode)
+        if (e2eState.value == true) return@withContext GatewayResult(error = "Загрузка альбома заблокирована: клиентское E2E-шифрование медиа ещё не подключено.", statusCode = 409)
         if (zipBytes.isEmpty() || zipBytes.size > 30 * 1024 * 1024) return@withContext GatewayResult(error = "Альбом должен занимать не более 30 МБ.")
         val safeClientId = clientMessageId.replace(Regex("[^A-Za-z0-9-]"), "")
         if (safeClientId.length < 20) return@withContext GatewayResult(error = "Некорректный идентификатор альбома.")
@@ -2846,7 +4336,7 @@ class SupabaseGateway(
             .put("message_type", "album").put("client_message_id", safeClientId)
         val inserted = request("POST", "rest/v1/messages?on_conflict=chat_id,sender_id,client_message_id&select=id,body,sender_id,created_at,message_type,client_message_id",
             session = session, body = body, prefer = "resolution=ignore-duplicates,return=representation")
-        if (inserted.first !in 200..299) return@withContext GatewayResult(error = errorMessage(inserted.second))
+        if (inserted.first !in 200..299) return@withContext GatewayResult(error = errorMessage(inserted.second), statusCode = inserted.first)
         var row = runCatching { JSONArray(inserted.second).optJSONObject(0) }.getOrNull()
         if (row == null) {
             val existing = request("GET", "rest/v1/messages?select=id,body,sender_id,created_at,message_type,client_message_id&chat_id=eq.${enc(chatId)}&sender_id=eq.${enc(session.userId)}&client_message_id=eq.${enc(safeClientId)}&limit=1", session = session)
@@ -2864,7 +4354,7 @@ class SupabaseGateway(
                 .put("size_bytes", attachment.sizeBytes)
             val attached = request("POST", "rest/v1/message_attachments?on_conflict=message_id,storage_path", session = session,
                 body = rowBody, prefer = "resolution=merge-duplicates,return=minimal")
-            if (attached.first !in 200..299) return@withContext GatewayResult(error = "Альбом загружен, но не удалось сохранить его состав: ${errorMessage(attached.second)}")
+            if (attached.first !in 200..299) return@withContext GatewayResult(error = "Альбом загружен, но не удалось сохранить его состав: ${errorMessage(attached.second)}", statusCode = attached.first)
         }
         val message = resolved.toCloudMessage(session.userId, messageSequence.getAndIncrement()).copy(
             text = "Альбом · ${attachmentUi.size} файла", attachment = attachmentUi.firstOrNull(), attachments = attachmentUi
@@ -3389,8 +4879,11 @@ class SupabaseGateway(
         hashtag: String? = null,
         clipsOnly: Boolean = false
     ): GatewayResult<List<SocialPostUi>> = withContext(Dispatchers.IO) {
-        val response = request("POST", "rest/v1/rpc/list_social_feed_v2", session = session,
-            body = JSONObject().put("p_sort", sort).put("p_hashtag", hashtag ?: JSONObject.NULL)
+        val feedRpc = if (clipsOnly && sort == "recommended" && hashtag.isNullOrBlank())
+            "list_social_recommended_clips_v3" else "list_social_feed_v2"
+        val response = request("POST", "rest/v1/rpc/$feedRpc", session = session,
+            body = if (feedRpc == "list_social_recommended_clips_v3") JSONObject().put("p_limit", 40)
+            else JSONObject().put("p_sort", sort).put("p_hashtag", hashtag ?: JSONObject.NULL)
                 .put("p_clips_only", clipsOnly).put("p_limit", 40).put("p_before", JSONObject.NULL))
         if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second), statusCode = response.first)
         val array = runCatching { JSONArray(response.second) }.getOrElse { return@withContext GatewayResult(error = "Не удалось разобрать социальную ленту.") }
@@ -3411,6 +4904,14 @@ class SupabaseGateway(
         // Batch-sign each bucket: one Storage request instead of a request per attachment.
         val signedByBucket = pathsByBucket.mapValues { (bucket, paths) ->
             createSocialMediaSignedUrls(session, bucket, paths.distinct())
+        }
+        val authorIds = pending.map { it.row.optString("author_id") }.filter { it.matches(Regex("[0-9a-fA-F-]{36}")) && it != session.userId }.distinct()
+        val following = if (authorIds.isEmpty()) emptySet() else {
+            val filter = authorIds.joinToString(",", "(", ")")
+            val followResponse = request("GET", "rest/v1/social_creator_follows?select=creator_id&follower_id=eq.${enc(session.userId)}&creator_id=in.$filter", session)
+            if (followResponse.first in 200..299) runCatching { JSONArray(followResponse.second) }.getOrNull()?.let { rows ->
+                (0 until rows.length()).mapNotNull { rows.optJSONObject(it)?.optString("creator_id") }.toSet()
+            }.orEmpty() else emptySet()
         }
         val posts = pending.map { pendingPost ->
             val row = pendingPost.row
@@ -3436,19 +4937,71 @@ class SupabaseGateway(
                 originalBody = row.optString("original_body").takeIf { it.isNotBlank() && it != "null" },
                 comments = row.optInt("comments_count"), shares = row.optInt("shares_count"),
                 views = row.optInt("views_count"),
-                hashtags = (0 until hashtagArray.length()).mapNotNull { hashtagArray.optString(it).takeIf(String::isNotBlank) }
+                hashtags = (0 until hashtagArray.length()).mapNotNull { hashtagArray.optString(it).takeIf(String::isNotBlank) },
+                isFollowing = row.optString("author_id") in following
             )
         }
         GatewayResult(value = posts)
     }
 
-    private fun createSocialMediaSignedUrls(session: SupabaseSession, bucket: String, paths: List<String>): Map<String, String> {
+    /** Privacy-filtered creator page: the server applies the same audience gate as the main feed. */
+    suspend fun loadSocialAuthorClips(
+        session: SupabaseSession, authorId: String, before: String? = null, beforeId: String? = null, limit: Int = 100
+    ): GatewayResult<List<SocialPostUi>> = withContext(Dispatchers.IO) {
+        if (!authorId.matches(Regex("[0-9a-fA-F-]{36}"))) return@withContext GatewayResult(error = "Некорректный автор.")
+        val response = request("POST", "rest/v1/rpc/list_social_author_clips_v2", session = session,
+            body = JSONObject().put("p_author_id", authorId).put("p_limit", limit.coerceIn(1, 100)).put("p_before", before ?: JSONObject.NULL).put("p_before_id", beforeId ?: JSONObject.NULL))
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second), statusCode = response.first)
+        val array = runCatching { JSONArray(response.second) }.getOrElse { return@withContext GatewayResult(error = "Не удалось разобрать страницу автора.") }
+        val pending = (0 until array.length()).mapNotNull { i ->
+            val row = array.optJSONObject(i) ?: return@mapNotNull null
+            val media = row.optJSONArray("media_items") ?: JSONArray()
+            row to (0 until media.length()).mapNotNull { media.optJSONObject(it) }
+        }
+        val pathsByBucket = linkedMapOf<String, MutableList<String>>()
+        pending.forEach { (_, media) -> media.forEach { item ->
+            val path = item.optString("storage_path").takeIf { it.isNotBlank() && it != "null" } ?: return@forEach
+            val bucket = if (path.count { it == '/' } >= 2) "pulse-social-media-v2" else "pulse-social-media"
+            pathsByBucket.getOrPut(bucket) { mutableListOf() }.add(path)
+        } }
+        val signed = pathsByBucket.mapValues { (bucket, paths) -> createSocialMediaSignedUrls(session, bucket, paths.distinct()) }
+        GatewayResult(value = pending.map { (row, mediaRows) ->
+            val media = mediaRows.mapNotNull { item ->
+                val path = item.optString("storage_path").takeIf { it.isNotBlank() && it != "null" } ?: return@mapNotNull null
+                val bucket = if (path.count { it == '/' } >= 2) "pulse-social-media-v2" else "pulse-social-media"
+                val url = signed[bucket]?.get(path) ?: return@mapNotNull null
+                SocialMediaUi(url, item.optString("mime_type", "application/octet-stream"), item.optInt("position"),
+                    item.optLong("duration_ms"), item.optInt("width").takeIf { it > 0 }, item.optInt("height").takeIf { it > 0 })
+            }
+            val hashtags = row.optJSONArray("hashtags") ?: JSONArray()
+            SocialPostUi(
+                id = row.optString("post_id"), authorId = row.optString("author_id"),
+                authorName = row.optString("author_name", "Пользователь"),
+                username = row.optString("username").takeIf { it.isNotBlank() && it != "null" },
+                body = row.optString("body"), createdAt = row.optString("created_at"),
+                likes = row.optInt("likes_count"), likedByMe = row.optBoolean("liked_by_me"),
+                mediaItems = media, audience = row.optString("audience", "public"), postKind = row.optString("post_kind", "clip"),
+                repostOfId = row.optString("repost_of").takeIf { it.isNotBlank() && it != "null" },
+                originalAuthorName = row.optString("original_author_name").takeIf { it.isNotBlank() && it != "null" },
+                originalBody = row.optString("original_body").takeIf { it.isNotBlank() && it != "null" },
+                comments = row.optInt("comments_count"), shares = row.optInt("shares_count"), views = row.optInt("views_count"),
+                hashtags = (0 until hashtags.length()).mapNotNull { hashtags.optString(it).takeIf(String::isNotBlank) }
+            )
+        })
+    }
+
+    private fun createSocialMediaSignedUrls(
+        session: SupabaseSession,
+        bucket: String,
+        paths: List<String>,
+        expiresInSeconds: Int = 900
+    ): Map<String, String> {
         if (paths.isEmpty()) return emptyMap()
         val signedUrls = linkedMapOf<String, String>()
         // Keep each Storage request small; the feed may contain up to 400 media objects.
         paths.distinct().chunked(100).forEach { batch ->
             val response = request("POST", "storage/v1/object/sign/$bucket", session = session,
-                body = JSONObject().put("expiresIn", 900).put("paths", JSONArray(batch)))
+                body = JSONObject().put("expiresIn", expiresInSeconds.coerceIn(60, 86_400)).put("paths", JSONArray(batch)))
             if (response.first !in 200..299) return@forEach
             val array = runCatching { JSONArray(response.second) }.getOrNull() ?: return@forEach
             for (i in 0 until array.length()) {
@@ -3492,6 +5045,15 @@ class SupabaseGateway(
         GatewayResult(value = response.second.trim().equals("true", true))
     }
 
+    suspend fun setSocialFeedFeedback(session: SupabaseSession, postId: String, feedbackType: String, enabled: Boolean = true): GatewayResult<Boolean> = withContext(Dispatchers.IO) {
+        if (!postId.matches(Regex("[0-9a-fA-F-]{36}")) || feedbackType !in setOf("not_interested", "hide_author"))
+            return@withContext GatewayResult(error = "Некорректная настройка ленты.")
+        val response = request("POST", "rest/v1/rpc/set_social_feed_feedback", session,
+            JSONObject().put("p_post_id", postId).put("p_feedback_type", feedbackType).put("p_enabled", enabled))
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second), statusCode = response.first)
+        GatewayResult(value = response.second.trim().equals("true", true))
+    }
+
     suspend fun reportSocialPost(session: SupabaseSession, postId: String, reason: String, details: String = ""): GatewayResult<String> = withContext(Dispatchers.IO) {
         val response = request("POST", "rest/v1/rpc/report_social_post", session = session,
             body = JSONObject().put("p_post_id", postId).put("p_reason", reason).put("p_details", details.take(1000)))
@@ -3499,16 +5061,26 @@ class SupabaseGateway(
         GatewayResult(value = response.second.trim().trim('"').takeIf { it.isNotBlank() })
     }
 
-    suspend fun loadMySocialAnalytics(session: SupabaseSession): GatewayResult<SocialAnalyticsUi> = withContext(Dispatchers.IO) {
-        val response = request("POST", "rest/v1/rpc/get_my_social_analytics", session = session, body = JSONObject())
+    suspend fun loadMySocialAnalytics(session: SupabaseSession, days: Int = 30): GatewayResult<SocialAnalyticsUi> = withContext(Dispatchers.IO) {
+        val period = days.coerceIn(7, 365)
+        val response = request("POST", "rest/v1/rpc/get_my_social_analytics_period", session = session, body = JSONObject().put("p_days", period))
         if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
         val json = runCatching { JSONObject(response.second) }.getOrElse { return@withContext GatewayResult(error = "Не удалось разобрать аналитику.") }
         val dailyJson = json.optJSONArray("daily") ?: JSONArray()
         val topJson = json.optJSONArray("top_posts") ?: JSONArray()
         val daily = (0 until dailyJson.length()).mapNotNull { i -> dailyJson.optJSONObject(i)?.let { SocialDailyAnalyticsUi(it.optString("day"),it.optInt("views"),it.optInt("reach")) } }
         val top = (0 until topJson.length()).mapNotNull { i -> topJson.optJSONObject(i)?.let { SocialTopPostAnalyticsUi(it.optString("id"),it.optString("body"),it.optInt("views"),it.optInt("likes")) } }
+        val creatorRaw = request("POST", "rest/v1/rpc/get_creator_funnel_analytics", session = session, body = JSONObject().put("p_days", period))
+        val creator = if (creatorRaw.first in 200..299) runCatching { JSONObject(creatorRaw.second) }.getOrNull() else null
+        val sourceRows = creator?.optJSONArray("follower_sources") ?: JSONArray()
+        val sourceValues = (0 until sourceRows.length()).mapNotNull { i -> sourceRows.optJSONObject(i)?.let { it.optString("source") to it.optInt("count") } }
         GatewayResult(value = SocialAnalyticsUi(json.optInt("posts_count"),json.optInt("views_count"),json.optInt("reach_count"),
-            json.optInt("likes_count"),json.optInt("comments_count"),json.optInt("shares_count"),daily,top))
+            json.optInt("likes_count"),json.optInt("comments_count"),json.optInt("shares_count"),daily,top,
+            creator?.optInt("followers_total") ?: 0, creator?.optInt("paid_subscribers") ?: 0,
+            creator?.optLong("tip_revenue_minor") ?: 0L, creator?.optString("tip_currency", "EUR") ?: "EUR", sourceValues,
+            creator?.optDouble("engagement_rate") ?: 0.0, creator?.optDouble("clip_avg_watch_ratio") ?: 0.0,
+            creator?.optDouble("clip_completion_rate") ?: 0.0, creator?.optLong("clip_watch_time_ms") ?: 0L,
+            ((creator?.optInt("follows_period") ?: 0) - (creator?.optInt("unfollows_period") ?: 0)), period))
     }
 
     suspend fun loadSocialModerationQueue(session: SupabaseSession): GatewayResult<List<SocialModerationReportUi>> = withContext(Dispatchers.IO) {
@@ -3699,7 +5271,7 @@ class SupabaseGateway(
         val array = runCatching { JSONArray(response.second) }.getOrElse { return@withContext GatewayResult(error = "Не удалось разобрать список каналов.") }
         GatewayResult(value = (0 until array.length()).mapNotNull { i ->
             val row = array.optJSONObject(i) ?: return@mapNotNull null
-            ChannelUi(row.optString("channel_id"), row.optString("title"), row.optString("description"), row.optString("owner_name", "Автор"), row.optBoolean("is_member"), row.optInt("members_count"), row.optBoolean("can_post"))
+            ChannelUi(row.optString("channel_id"), row.optString("title"), row.optString("description"), row.optString("owner_name", "Автор"), row.optBoolean("is_member"), row.optInt("members_count"), row.optBoolean("can_post"), subscriptionRequired = row.optBoolean("subscription_required"))
         })
     }
 
@@ -3709,7 +5281,7 @@ class SupabaseGateway(
         val array = runCatching { JSONArray(response.second) }.getOrElse { return@withContext GatewayResult(error = "Не удалось разобрать ваши каналы.") }
         GatewayResult(value = (0 until array.length()).mapNotNull { i ->
             val row = array.optJSONObject(i) ?: return@mapNotNull null
-            ChannelUi(row.optString("channel_id"), row.optString("title"), row.optString("description"), row.optString("owner_name", "Автор"), row.optBoolean("is_member", true), row.optInt("members_count"), row.optBoolean("can_post"), row.optBoolean("is_private"))
+            ChannelUi(row.optString("channel_id"), row.optString("title"), row.optString("description"), row.optString("owner_name", "Автор"), row.optBoolean("is_member", true), row.optInt("members_count"), row.optBoolean("can_post"), row.optBoolean("is_private"), row.optBoolean("subscription_required"))
         })
     }
 
@@ -3728,6 +5300,17 @@ class SupabaseGateway(
         GatewayResult(value = response.second.trim().trim('"').takeIf { it.isNotBlank() })
     }
 
+
+    suspend fun resolveChannelInvite(session: SupabaseSession, code: String): GatewayResult<ChannelInviteResolutionUi> = withContext(Dispatchers.IO) {
+        val clean = code.trim().uppercase(Locale.ROOT)
+        if (clean.length !in 8..20) return@withContext GatewayResult(error = "Введите корректный код приглашения.")
+        val response = request("POST", "rest/v1/rpc/resolve_channel_invite", session, JSONObject().put("p_code", clean))
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second), statusCode = response.first)
+        val row = runCatching { JSONArray(response.second).optJSONObject(0) }.getOrNull()
+            ?: return@withContext GatewayResult(error = "Приглашение не вернуло данные канала.")
+        GatewayResult(value = ChannelInviteResolutionUi(row.optString("channel_id"), row.optString("title"), row.optString("description"), row.optBoolean("subscription_required"), row.optBoolean("is_member")))
+    }
+
     suspend fun joinChannelByInvite(session: SupabaseSession, code: String): GatewayResult<String> = withContext(Dispatchers.IO) {
         val clean = code.trim().uppercase()
         if (clean.length !in 8..20) return@withContext GatewayResult(error = "Введите корректный код приглашения.")
@@ -3736,6 +5319,51 @@ class SupabaseGateway(
         GatewayResult(value = response.second.trim().trim('"').takeIf { it.isNotBlank() })
     }
 
+
+
+    suspend fun setChannelSubscriptionRequired(session: SupabaseSession, channelId: String, required: Boolean): GatewayResult<Boolean> = withContext(Dispatchers.IO) {
+        if (!channelId.matches(Regex("[0-9a-fA-F-]{36}"))) return@withContext GatewayResult(error = "Некорректный канал.")
+        val response = request("POST", "rest/v1/rpc/set_channel_subscription_required", session,
+            JSONObject().put("p_channel_id", channelId).put("p_required", required))
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second), statusCode = response.first)
+        GatewayResult(value = response.second.trim().equals("true", true))
+    }
+
+    suspend fun loadChannelSubscriptionTiers(session: SupabaseSession, channelId: String): GatewayResult<List<ChannelSubscriptionTierUi>> = withContext(Dispatchers.IO) {
+        if (!channelId.matches(Regex("[0-9a-fA-F-]{36}"))) return@withContext GatewayResult(error = "Некорректный канал.")
+        val response = request("GET", "rest/v1/channel_subscription_tiers?select=id,channel_id,title,description,amount_minor,currency,billing_interval,is_active&channel_id=eq.${enc(channelId)}&is_active=eq.true&order=amount_minor.asc", session)
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second), statusCode = response.first)
+        val rows = runCatching { JSONArray(response.second) }.getOrNull() ?: return@withContext GatewayResult(error = "Не удалось прочитать тарифы канала.")
+        GatewayResult(value = (0 until rows.length()).mapNotNull { i -> rows.optJSONObject(i)?.let { ChannelSubscriptionTierUi(
+            it.optString("id"), it.optString("channel_id"), it.optString("title"), it.optString("description"),
+            it.optLong("amount_minor"), it.optString("currency"), it.optString("billing_interval"), it.optBoolean("is_active")) } })
+    }
+
+    suspend fun createChannelSubscriptionTier(session: SupabaseSession, channelId: String, title: String, description: String, amountMinor: Long, currency: String, interval: String): GatewayResult<String> = withContext(Dispatchers.IO) {
+        if (!channelId.matches(Regex("[0-9a-fA-F-]{36}")) || title.trim().length !in 1..80 || description.length > 500 ||
+            amountMinor !in 100..100_000_000L || currency !in setOf("EUR", "USD", "GBP", "RUB") || interval !in setOf("month", "year"))
+            return@withContext GatewayResult(error = "Проверьте название, сумму, валюту и период тарифа.")
+        val response = request("POST", "rest/v1/channel_subscription_tiers", session,
+            JSONObject().put("channel_id", channelId).put("title", title.trim()).put("description", description.take(500))
+                .put("amount_minor", amountMinor).put("currency", currency).put("billing_interval", interval).put("is_active", true), "return=representation")
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second), statusCode = response.first)
+        val id = runCatching { JSONArray(response.second).optJSONObject(0)?.optString("id") }.getOrNull()
+            ?.takeIf { it.matches(Regex("[0-9a-fA-F-]{36}")) }
+            ?: return@withContext GatewayResult(error = "Не удалось получить ID тарифа.")
+        GatewayResult(value = id)
+    }
+
+    suspend fun createChannelSubscriptionCheckout(session: SupabaseSession, tierId: String, currency: String, idempotencyKey: String): GatewayResult<String> = withContext(Dispatchers.IO) {
+        if (!tierId.matches(Regex("[0-9a-fA-F-]{36}")) || !idempotencyKey.matches(Regex("[0-9a-fA-F-]{36}")) || currency !in setOf("EUR", "USD", "GBP", "RUB"))
+            return@withContext GatewayResult(error = "Некорректный платный тариф канала.")
+        val response = request("POST", "functions/v1/commerce-checkout", session,
+            JSONObject().put("action", "channel_subscription").put("channel_tier_id", tierId).put("currency", currency).put("idempotency_key", idempotencyKey))
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second), statusCode = response.first)
+        val link = runCatching { JSONObject(response.second).optString("checkout_url") }.getOrNull()
+            ?.takeIf { it.startsWith("https://checkout.stripe.com/") }
+            ?: return@withContext GatewayResult(error = "Stripe не вернул безопасную ссылку оплаты.")
+        GatewayResult(value = link)
+    }
 
     suspend fun updateChannelDetails(session: SupabaseSession, channelId: String, title: String, description: String, isPrivate: Boolean): GatewayResult<Boolean> = withContext(Dispatchers.IO) {
         val cleanTitle = title.trim()
@@ -3995,21 +5623,24 @@ class SupabaseGateway(
     }
 
     suspend fun loadChannelStatistics(session: SupabaseSession, channelId: String, days: Int = 30): GatewayResult<ChannelStatisticsUi> = withContext(Dispatchers.IO) {
-        val response = request("POST", "rest/v1/rpc/get_channel_statistics", session = session,
+        val response = request("POST", "rest/v1/rpc/get_channel_analytics_detailed", session = session,
             body = JSONObject().put("p_channel_id", channelId).put("p_days", days))
         if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
         val json = runCatching { JSONObject(response.second) }.getOrElse { return@withContext GatewayResult(error = "Не удалось разобрать статистику канала.") }
         val dailyJson = json.optJSONArray("daily") ?: JSONArray()
         val daily = (0 until dailyJson.length()).mapNotNull { index ->
             val row = dailyJson.optJSONObject(index) ?: return@mapNotNull null
-            ChannelDailyStatUi(row.optString("day"), row.optInt("followers"), row.optInt("views"), row.optInt("forwards"))
+            ChannelDailyStatUi(row.optString("day"), row.optInt("joins", row.optInt("followers")), row.optInt("views"), row.optInt("forwards"), row.optInt("joins"), row.optInt("leaves"))
         }
         val topJson = json.optJSONArray("top_posts") ?: JSONArray()
         val top = (0 until topJson.length()).mapNotNull { index ->
             val row = topJson.optJSONObject(index) ?: return@mapNotNull null
             ChannelTopPostStatUi(row.optString("message_id"), row.optString("body"), row.optInt("views"), row.optInt("forwards"))
         }
-        GatewayResult(value = ChannelStatisticsUi(json.optInt("followers_count"), json.optInt("posts_count"), json.optInt("views_total"), json.optInt("forwards_total"), daily, top))
+        val sourcesJson = json.optJSONArray("join_sources") ?: JSONArray()
+        val sources = (0 until sourcesJson.length()).mapNotNull { i -> sourcesJson.optJSONObject(i)?.let { ChannelJoinSourceUi(it.optString("source"), it.optInt("count")) } }
+        GatewayResult(value = ChannelStatisticsUi(json.optInt("followers_count"), json.optInt("posts_count"), json.optInt("views_total"), json.optInt("forwards_total"), daily, top,
+            json.optInt("unique_reach"), json.optInt("active_members_7d"), json.optDouble("retention_7d"), sources))
     }
 
     fun publicChannelUrl(channelId: String): String = projectUrl.trimEnd('/') + "/functions/v1/public-channel?id=" + enc(channelId)
@@ -4217,6 +5848,14 @@ class SupabaseGateway(
         GatewayResult(value = GroupCallManagementData(json.optBoolean("can_manage"), json.optBoolean("can_promote"), participants))
     }
 
+    suspend fun heartbeatGroupCall(session: SupabaseSession, roomId: String): GatewayResult<Unit> = withContext(Dispatchers.IO) {
+        if (!roomId.matches(Regex("^[0-9a-fA-F-]{36}$"))) return@withContext GatewayResult(error = "Некорректная конференция.")
+        val response = request("POST", "rest/v1/rpc/pulse_group_call_heartbeat", session = session, body = JSONObject().put("p_room_id", roomId))
+        if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second))
+        else if (response.second.trim() == "true") GatewayResult(value = Unit)
+        else GatewayResult(error = "Участие в конференции завершено или недоступно.")
+    }
+
     suspend fun leaveGroupCall(session: SupabaseSession, roomId: String): GatewayResult<Boolean> = withContext(Dispatchers.IO) {
         val response = request("POST", "functions/v1/manage-group-call", session = session,
             body = JSONObject().put("room_id", roomId).put("action", "leave"))
@@ -4419,6 +6058,14 @@ class SupabaseGateway(
         GatewayResult(value = row.toCallSessionData())
     }
 
+    suspend fun heartbeatCallSession(session: SupabaseSession, callId: String): GatewayResult<Unit> = withContext(Dispatchers.IO) {
+        if (!callId.matches(Regex("^[0-9a-fA-F-]{36}$"))) return@withContext GatewayResult(error = "Некорректный вызов.")
+        val response = request("POST", "rest/v1/rpc/pulse_call_heartbeat", session = session, body = JSONObject().put("p_call_id", callId))
+        if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second))
+        else if (response.second.trim() == "true") GatewayResult(value = Unit)
+        else GatewayResult(error = "Сеанс звонка завершён или потерял участника.")
+    }
+
     suspend fun updateCallSession(
         session: SupabaseSession,
         callId: String,
@@ -4614,6 +6261,16 @@ class SupabaseGateway(
                         return
                     }
                     val record = data.optJSONObject("record") ?: payload.optJSONObject("record") ?: return
+                    // Realtime postgres_changes contains only the inserted row, not PostgREST relations.
+                    // Fetch the keyboard via a membership-checked RPC only for bot-authored messages.
+                    val messageId = record.optString("id")
+                    if (!record.isNull("bot_id") && messageId.matches(Regex("[0-9a-fA-F-]{36}"))) {
+                        val markupResponse = request("POST", "rest/v1/rpc/pulse_get_message_bot_markup", session = session, body = JSONObject().put("p_message_id", messageId))
+                        if (markupResponse.first in 200..299) {
+                            val markup = runCatching { JSONObject(markupResponse.second) }.getOrNull()
+                            if (markup != null && markup.length() > 0) record.put("pulse_bot_message_markup", JSONArray().put(JSONObject().put("reply_markup", markup)))
+                        }
+                    }
                     val message = record.toCloudMessage(session.userId, messageSequence.getAndIncrement())
                     if (!message.isMine) onIncoming(message)
                 }
@@ -4638,6 +6295,532 @@ class SupabaseGateway(
             .put("payload", JSONObject().put("user_id", userId).put("typing", typing))
         val frame = JSONArray().put("1").put(ref).put(joinedTopic).put("broadcast").put(payload)
         socket.send(frame.toString())
+    }
+
+    // ---------------------------------------------------------------------
+    // Business workspace / commerce / analytics / history import (4.54.0).
+    // All privileged operations remain behind authenticated Edge Functions.
+    // ---------------------------------------------------------------------
+    suspend fun loadBusinessWorkspace(session: SupabaseSession): GatewayResult<BusinessProfileUi?> = withContext(Dispatchers.IO) {
+        val response = request("GET", "rest/v1/business_profiles?select=id,public_name,description,email,phone,website,timezone,currency,is_published&owner_id=eq.${enc(session.userId)}&limit=1", session)
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second), statusCode = response.first)
+        val row = runCatching { JSONArray(response.second).optJSONObject(0) }.getOrNull()
+        if (row == null) GatewayResult(value = null) else GatewayResult(value = BusinessProfileUi(
+            row.optString("id"), row.optString("public_name"), row.optString("description"), row.optString("email"),
+            row.optString("phone"), row.optString("website"), row.optString("timezone", "UTC"),
+            row.optString("currency", "EUR"), row.optBoolean("is_published")
+        ))
+    }
+
+    suspend fun createBusinessWorkspace(session: SupabaseSession, publicName: String, description: String): GatewayResult<BusinessProfileUi> = withContext(Dispatchers.IO) {
+        val name = publicName.trim().take(100)
+        if (name.length < 2) return@withContext GatewayResult(error = "Название бизнеса должно содержать минимум два символа.")
+        val body = JSONObject().put("owner_id", session.userId).put("public_name", name)
+            .put("description", description.trim().take(2000)).put("currency", "EUR")
+        val response = request("POST", "rest/v1/business_profiles", session, body, "return=representation")
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second), statusCode = response.first)
+        val row = runCatching { JSONArray(response.second).optJSONObject(0) }.getOrNull()
+            ?: return@withContext GatewayResult(error = "Сервер не вернул созданный бизнес-профиль.")
+        GatewayResult(value = BusinessProfileUi(row.optString("id"), row.optString("public_name"), row.optString("description"),
+            row.optString("email"), row.optString("phone"), row.optString("website"), row.optString("timezone", "UTC"), row.optString("currency", "EUR"), row.optBoolean("is_published")))
+    }
+
+    suspend fun updateBusinessWorkspace(
+        session: SupabaseSession, businessId: String, publicName: String, description: String,
+        email: String, phone: String, website: String, timezone: String, currency: String, isPublished: Boolean
+    ): GatewayResult<BusinessProfileUi> = withContext(Dispatchers.IO) {
+        if (!businessId.matches(Regex("[0-9a-fA-F-]{36}"))) return@withContext GatewayResult(error = "Некорректный ID бизнес-профиля.")
+        val name = publicName.trim().take(100)
+        if (name.length < 2 || email.length > 254 || phone.length > 40 || website.length > 500 || description.length > 2000 || currency !in setOf("EUR","USD","RUB","GBP")) {
+            return@withContext GatewayResult(error = "Проверьте название, контакты, описание и валюту бизнеса.")
+        }
+        val body = JSONObject().put("public_name", name).put("description", description.trim()).put("email", email.trim())
+            .put("phone", phone.trim()).put("website", website.trim()).put("timezone", timezone.take(80))
+            .put("currency", currency).put("is_published", isPublished).put("updated_at", java.time.Instant.now().toString())
+        val response = request("PATCH", "rest/v1/business_profiles?id=eq.${enc(businessId)}", session, body, "return=representation")
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second), statusCode = response.first)
+        val row = runCatching { JSONArray(response.second).optJSONObject(0) }.getOrNull()
+            ?: return@withContext GatewayResult(error = "Не удалось сохранить бизнес-профиль.")
+        GatewayResult(value = BusinessProfileUi(row.optString("id"), row.optString("public_name"), row.optString("description"), row.optString("email"),
+            row.optString("phone"), row.optString("website"), row.optString("timezone"), row.optString("currency"), row.optBoolean("is_published")))
+    }
+
+    suspend fun listBusinessProducts(session: SupabaseSession, businessId: String): GatewayResult<List<BusinessProductUi>> = withContext(Dispatchers.IO) {
+        val response = request("GET", "rest/v1/business_products?select=id,title,description,product_type,price_minor,currency,billing_interval,is_active,is_public&business_id=eq.${enc(businessId)}&order=sort_order.asc,created_at.desc&limit=200", session)
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second), statusCode = response.first)
+        val rows = runCatching { JSONArray(response.second) }.getOrNull() ?: JSONArray()
+        GatewayResult(value = (0 until rows.length()).mapNotNull { rows.optJSONObject(it)?.let { row -> BusinessProductUi(
+            row.optString("id"), row.optString("title"), row.optString("description"), row.optString("product_type"),
+            row.optLong("price_minor"), row.optString("currency"), row.optString("billing_interval").takeIf { it.isNotBlank() && it != "null" },
+            row.optBoolean("is_active"), row.optBoolean("is_public")) } })
+    }
+
+    suspend fun listPublicCommerceProducts(session:SupabaseSession):GatewayResult<List<BusinessProductUi>> = withContext(Dispatchers.IO) {
+        val response=request("GET","rest/v1/business_products?select=id,business_id,title,description,product_type,price_minor,currency,billing_interval,is_active,is_public&is_public=eq.true&is_active=eq.true&order=created_at.desc&limit=100",session)
+        if(response.first !in 200..299) return@withContext GatewayResult(error=errorMessage(response.second),statusCode=response.first)
+        val rows=runCatching{JSONArray(response.second)}.getOrNull()?:JSONArray()
+        GatewayResult(value=(0 until rows.length()).mapNotNull{rows.optJSONObject(it)?.let{r->BusinessProductUi(r.optString("id"),r.optString("title"),r.optString("description"),r.optString("product_type"),r.optLong("price_minor"),r.optString("currency"),r.optString("billing_interval").takeIf{it.isNotBlank()&&it!="null"},r.optBoolean("is_active"),r.optBoolean("is_public"),r.optString("business_id").takeIf{it.isNotBlank()&&it!="null"})}})
+    }
+
+    suspend fun createBusinessProduct(
+        session: SupabaseSession, businessId: String, title: String, description: String,
+        productType: String, priceMinor: Long, currency: String, billingInterval: String?, isPublic: Boolean
+    ): GatewayResult<BusinessProductUi> = withContext(Dispatchers.IO) {
+        if (!businessId.matches(Regex("[0-9a-fA-F-]{36}")) || title.trim().isEmpty() || title.length > 120 || description.length > 4000 ||
+            productType !in setOf("physical","digital","subscription","service") || priceMinor !in 0..1_000_000_000L ||
+            currency !in setOf("EUR","USD","RUB","GBP") || (productType == "subscription") != (billingInterval in setOf("week","month","year"))) {
+            return@withContext GatewayResult(error = "Проверьте параметры товара, цену и период подписки.")
+        }
+        val body = JSONObject().put("business_id",businessId).put("title",title.trim()).put("description",description.trim())
+            .put("product_type",productType).put("price_minor",priceMinor).put("currency",currency)
+            .put("billing_interval",billingInterval ?: JSONObject.NULL).put("is_public",isPublic).put("is_active",true)
+        val response=request("POST","rest/v1/business_products",session,body,"return=representation")
+        if(response.first !in 200..299) return@withContext GatewayResult(error=errorMessage(response.second),statusCode=response.first)
+        val row=runCatching{JSONArray(response.second).optJSONObject(0)}.getOrNull() ?: return@withContext GatewayResult(error="Сервер не вернул товар.")
+        GatewayResult(value=BusinessProductUi(row.optString("id"),row.optString("title"),row.optString("description"),row.optString("product_type"),row.optLong("price_minor"),row.optString("currency"),row.optString("billing_interval").takeIf{it!="null"&&it.isNotBlank()},row.optBoolean("is_active"),row.optBoolean("is_public")))
+    }
+
+    suspend fun saveBusinessHours(session:SupabaseSession,businessId:String,hours:List<Triple<Int,String?,String?>>):GatewayResult<Boolean> = withContext(Dispatchers.IO) {
+        if(!businessId.matches(Regex("[0-9a-fA-F-]{36}"))||hours.size!=7||hours.map{it.first}.toSet()!= (0..6).toSet()) return@withContext GatewayResult(error="Нужно указать расписание для всех семи дней.")
+        val rows=JSONArray()
+        for((day,open,close) in hours){
+            val closed=open.isNullOrBlank()&&close.isNullOrBlank()
+            if(!closed && (open==null||close==null||!open.matches(Regex("([01]\\d|2[0-3]):[0-5]\\d"))||!close.matches(Regex("([01]\\d|2[0-3]):[0-5]\\d"))||open==close))
+                return@withContext GatewayResult(error="Неверное время работы для дня ${day+1}.")
+            rows.put(JSONObject().put("business_id",businessId).put("weekday",day).put("opens_at",open?:JSONObject.NULL).put("closes_at",close?:JSONObject.NULL).put("is_closed",closed))
+        }
+        val response=request("POST","rest/v1/rpc/save_business_hours",session,JSONObject().put("p_business_id",businessId).put("p_rows",rows))
+        if(response.first !in 200..299) GatewayResult(error=errorMessage(response.second),statusCode=response.first) else GatewayResult(value=true)
+    }
+
+    suspend fun listBusinessAutoReplies(session: SupabaseSession, businessId: String): GatewayResult<List<BusinessAutoReplyUi>> = withContext(Dispatchers.IO) {
+        if (!businessId.matches(Regex("[0-9a-fA-F-]{36}"))) return@withContext GatewayResult(error = "Некорректный бизнес-профиль.")
+        val response = request("GET", "rest/v1/business_auto_replies?select=id,trigger_type,keyword,body,enabled,active_from,active_until,weekdays&business_id=eq.${enc(businessId)}&order=updated_at.desc&limit=100", session)
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second), statusCode = response.first)
+        val rows = runCatching { JSONArray(response.second) }.getOrNull() ?: JSONArray()
+        GatewayResult(value = (0 until rows.length()).mapNotNull { i -> rows.optJSONObject(i)?.let { row ->
+            val days = row.optJSONArray("weekdays") ?: JSONArray()
+            BusinessAutoReplyUi(row.optString("id"), row.optString("trigger_type"), row.optString("keyword"), row.optString("body"),
+                row.optBoolean("enabled"), row.optString("active_from").takeIf { it.isNotBlank() && it != "null" },
+                row.optString("active_until").takeIf { it.isNotBlank() && it != "null" },
+                (0 until days.length()).mapNotNull { days.optInt(it, -1).takeIf { d -> d in 0..6 } })
+        } })
+    }
+
+    suspend fun setBusinessAutoReplyEnabled(session: SupabaseSession, businessId: String, ruleId: String, enabled: Boolean): GatewayResult<Boolean> = withContext(Dispatchers.IO) {
+        if (!businessId.matches(Regex("[0-9a-fA-F-]{36}")) || !ruleId.matches(Regex("[0-9a-fA-F-]{36}"))) return@withContext GatewayResult(error = "Некорректное правило автоответа.")
+        val response = request("PATCH", "rest/v1/business_auto_replies?id=eq.${enc(ruleId)}&business_id=eq.${enc(businessId)}", session,
+            JSONObject().put("enabled", enabled).put("updated_at", java.time.Instant.now().toString()), "return=minimal")
+        if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second), statusCode = response.first) else GatewayResult(value = true)
+    }
+
+    suspend fun deleteBusinessAutoReply(session: SupabaseSession, businessId: String, ruleId: String): GatewayResult<Boolean> = withContext(Dispatchers.IO) {
+        if (!businessId.matches(Regex("[0-9a-fA-F-]{36}")) || !ruleId.matches(Regex("[0-9a-fA-F-]{36}"))) return@withContext GatewayResult(error = "Некорректное правило автоответа.")
+        val response = request("DELETE", "rest/v1/business_auto_replies?id=eq.${enc(ruleId)}&business_id=eq.${enc(businessId)}", session)
+        if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second), statusCode = response.first) else GatewayResult(value = true)
+    }
+
+    suspend fun createBusinessAutoReply(
+        session: SupabaseSession, businessId: String, trigger: String, keyword: String,
+        bodyText: String, enabled: Boolean, activeFrom: String? = null, activeUntil: String? = null,
+        weekdays: List<Int> = (0..6).toList()
+    ): GatewayResult<Boolean> = withContext(Dispatchers.IO) {
+        val timePattern = Regex("([01]\\d|2[0-3]):[0-5]\\d")
+        if (!businessId.matches(Regex("[0-9a-fA-F-]{36}")) || trigger !in setOf("welcome", "away", "keyword") ||
+            bodyText.isBlank() || bodyText.length > 4000 || (trigger == "keyword" && keyword.isBlank()) || keyword.length > 100 ||
+            (activeFrom != null && !timePattern.matches(activeFrom)) || (activeUntil != null && !timePattern.matches(activeUntil)) ||
+            (activeFrom != null && activeUntil != null && activeFrom == activeUntil) ||
+            weekdays.isEmpty() || weekdays.size > 7 || weekdays.any { it !in 0..6 } || weekdays.distinct().size != weekdays.size)
+            return@withContext GatewayResult(error = "Проверьте тип, текст, дни недели и временное окно автоответа.")
+        val dayArray = JSONArray().apply { weekdays.sorted().forEach { put(it) } }
+        val body = JSONObject().put("business_id", businessId).put("trigger_type", trigger)
+            .put("keyword", keyword.take(100)).put("body", bodyText.trim()).put("enabled", enabled)
+            .put("active_from", activeFrom ?: JSONObject.NULL).put("active_until", activeUntil ?: JSONObject.NULL)
+            .put("weekdays", dayArray)
+        val response = request("POST", "rest/v1/business_auto_replies", session, body, "return=minimal")
+        if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second), statusCode = response.first) else GatewayResult(value = true)
+    }
+
+    suspend fun createBusinessCrmConnection(session:SupabaseSession,businessId:String,name:String,endpoint:String):GatewayResult<String> = withContext(Dispatchers.IO) {
+        val parsed=runCatching{endpoint.trim().toHttpUrl()}.getOrNull()
+        if(!businessId.matches(Regex("[0-9a-fA-F-]{36}"))||name.trim().isEmpty()||name.length>100||parsed==null||parsed.scheme!="https"||parsed.port!=443||parsed.host.isBlank()||parsed.host in setOf("localhost","127.0.0.1","0.0.0.0","::1"))
+            return@withContext GatewayResult(error="CRM webhook должен использовать публичный HTTPS endpoint на стандартном порту.")
+        val response=request("POST","rest/v1/business_crm_connections",session,JSONObject().put("business_id",businessId).put("name",name.trim()).put("endpoint_url",parsed.toString()).put("enabled",false).put("created_by",session.userId),"return=representation")
+        if(response.first !in 200..299) return@withContext GatewayResult(error=errorMessage(response.second),statusCode=response.first)
+        val id=runCatching{JSONArray(response.second).optJSONObject(0)?.optString("id")}.getOrNull()?.takeIf{it.matches(Regex("[0-9a-fA-F-]{36}"))}
+            ?: return@withContext GatewayResult(error="CRM connection was not returned by the server.")
+        GatewayResult(value=id)
+    }
+
+    suspend fun setBusinessCrmConnectionEnabled(session:SupabaseSession,businessId:String,connectionId:String,enabled:Boolean):GatewayResult<Boolean> = withContext(Dispatchers.IO) {
+        if(!businessId.matches(Regex("[0-9a-fA-F-]{36}"))||!connectionId.matches(Regex("[0-9a-fA-F-]{36}"))) return@withContext GatewayResult(error="Некорректный CRM connection.")
+        val response=request("PATCH","rest/v1/business_crm_connections?id=eq.${enc(connectionId)}&business_id=eq.${enc(businessId)}",session,JSONObject().put("enabled",enabled).put("updated_at",java.time.Instant.now().toString()),"return=minimal")
+        if(response.first !in 200..299) GatewayResult(error=errorMessage(response.second),statusCode=response.first) else GatewayResult(value=true)
+    }
+
+    suspend fun linkBusinessChat(session:SupabaseSession,businessId:String,chatId:String,customerId:String):GatewayResult<Boolean> = withContext(Dispatchers.IO) {
+        if(!businessId.matches(Regex("[0-9a-fA-F-]{36}"))||!chatId.matches(Regex("[0-9a-fA-F-]{36}"))||!customerId.matches(Regex("[0-9a-fA-F-]{36}"))||customerId==session.userId)
+            return@withContext GatewayResult(error="Проверьте ID бизнеса, чата и клиента.")
+        val body=JSONObject().put("business_id",businessId).put("chat_id",chatId).put("customer_id",customerId).put("linked_by",session.userId)
+        val response=request("POST","rest/v1/business_chat_links",session,body,"resolution=merge-duplicates,return=minimal")
+        if(response.first !in 200..299) GatewayResult(error=errorMessage(response.second),statusCode=response.first) else GatewayResult(value=true)
+    }
+
+    suspend fun loadBusinessSlaPolicy(session:SupabaseSession,businessId:String):GatewayResult<BusinessSlaPolicyUi> = withContext(Dispatchers.IO) {
+        if(!businessId.matches(Regex("[0-9a-fA-F-]{36}"))) return@withContext GatewayResult(error="Некорректный бизнес-профиль.")
+        val response=request("POST","rest/v1/rpc/get_business_sla_policy",session,JSONObject().put("p_business_id",businessId))
+        if(response.first !in 200..299) return@withContext GatewayResult(error=errorMessage(response.second),statusCode=response.first)
+        val raw=runCatching{JSONObject(response.second)}.getOrNull()?:return@withContext GatewayResult(error="Некорректный ответ SLA.")
+        GatewayResult(value=BusinessSlaPolicyUi(raw.optInt("first_response_minutes",15),raw.optInt("resolution_minutes",480)))
+    }
+
+    suspend fun saveBusinessSlaPolicy(session:SupabaseSession,businessId:String,firstResponseMinutes:Int,resolutionMinutes:Int):GatewayResult<Boolean> = withContext(Dispatchers.IO) {
+        if(!businessId.matches(Regex("[0-9a-fA-F-]{36}"))||firstResponseMinutes !in 1..10080||resolutionMinutes !in firstResponseMinutes..43200)
+            return@withContext GatewayResult(error="Первый ответ — 1–10080 минут, решение — не меньше времени ответа и не больше 43200 минут.")
+        val response=request("POST","rest/v1/rpc/save_business_sla_policy",session,JSONObject().put("p_business_id",businessId).put("p_first_response_minutes",firstResponseMinutes).put("p_resolution_minutes",resolutionMinutes))
+        if(response.first !in 200..299) return@withContext GatewayResult(error=errorMessage(response.second),statusCode=response.first)
+        GatewayResult(value=response.second.trim().equals("true",true))
+    }
+
+    suspend fun recordBusinessCrmTestEvent(session:SupabaseSession,businessId:String,connectionId:String):GatewayResult<String> = withContext(Dispatchers.IO) {
+        if(!businessId.matches(Regex("[0-9a-fA-F-]{36}"))||!connectionId.matches(Regex("[0-9a-fA-F-]{36}"))) return@withContext GatewayResult(error="Некорректное CRM connection.")
+        val response=request("POST","rest/v1/rpc/record_business_crm_test_event",session,JSONObject().put("p_business_id",businessId).put("p_connection_id",connectionId))
+        if(response.first !in 200..299) return@withContext GatewayResult(error=errorMessage(response.second),statusCode=response.first)
+        val eventId=response.second.trim().trim('"').takeIf{it.matches(Regex("[0-9a-fA-F-]{36}"))}
+        GatewayResult(value=eventId,error=if(eventId==null) "CRM test event did not return an ID." else null)
+    }
+
+    suspend fun loadBusinessCrmHealth(session:SupabaseSession,businessId:String):GatewayResult<List<BusinessCrmHealthUi>> = withContext(Dispatchers.IO) {
+        if(!businessId.matches(Regex("[0-9a-fA-F-]{36}"))) return@withContext GatewayResult(error="Некорректный бизнес-профиль.")
+        val response=request("POST","rest/v1/rpc/get_business_crm_health",session,JSONObject().put("p_business_id",businessId))
+        if(response.first !in 200..299) return@withContext GatewayResult(error=errorMessage(response.second),statusCode=response.first)
+        val rows=runCatching{JSONArray(response.second)}.getOrNull()?:JSONArray()
+        GatewayResult(value=(0 until rows.length()).mapNotNull{rows.optJSONObject(it)?.let{r->BusinessCrmHealthUi(r.optString("connection_id"),r.optString("connection_name"),r.optBoolean("enabled"),r.optLong("pending_jobs"),r.optLong("failed_jobs"),r.optLong("sent_jobs"),r.optString("last_sent_at").takeIf{it.isNotBlank()&&it!="null"})}})
+    }
+
+    suspend fun retryBusinessCrmFailedJobs(session:SupabaseSession,businessId:String,limit:Int=20):GatewayResult<Int> = withContext(Dispatchers.IO) {
+        if(!businessId.matches(Regex("[0-9a-fA-F-]{36}"))) return@withContext GatewayResult(error="Некорректный бизнес-профиль.")
+        val response=request("POST","rest/v1/rpc/retry_business_crm_failed_jobs",session,JSONObject().put("p_business_id",businessId).put("p_limit",limit.coerceIn(1,100)))
+        if(response.first !in 200..299) GatewayResult(error=errorMessage(response.second),statusCode=response.first) else GatewayResult(value=response.second.trim().toIntOrNull()?:0)
+    }
+
+    suspend fun setBusinessOperatorProfile(session:SupabaseSession,businessId:String,skills:List<String>,capacity:Int,isAvailable:Boolean):GatewayResult<Boolean> = withContext(Dispatchers.IO) {
+        if(!businessId.matches(Regex("[0-9a-fA-F-]{36}"))||skills.size>20||skills.any{it.length>40}) return@withContext GatewayResult(error="Проверьте навыки оператора и лимиты.")
+        val response=request("POST","rest/v1/rpc/set_business_operator_profile",session,JSONObject().put("p_business_id",businessId).put("p_skills",JSONArray(skills)).put("p_max_open_assignments",capacity.coerceIn(1,50)).put("p_is_available",isAvailable))
+        if(response.first !in 200..299) GatewayResult(error=errorMessage(response.second),statusCode=response.first) else GatewayResult(value=response.second.trim().equals("true",true))
+    }
+
+    suspend fun autoAssignBusinessConversation(session:SupabaseSession,businessId:String,chatId:String,requiredSkill:String?=null):GatewayResult<String> = withContext(Dispatchers.IO) {
+        if(!businessId.matches(Regex("[0-9a-fA-F-]{36}"))||!chatId.matches(Regex("[0-9a-fA-F-]{36}"))) return@withContext GatewayResult(error="Некорректный бизнес или чат.")
+        val response=request("POST","rest/v1/rpc/auto_assign_business_conversation",session,JSONObject().put("p_business_id",businessId).put("p_chat_id",chatId).put("p_required_skill",requiredSkill?.take(40)?:JSONObject.NULL))
+        if(response.first !in 200..299) return@withContext GatewayResult(error=errorMessage(response.second),statusCode=response.first)
+        val id=response.second.trim().trim('"').takeIf{it.matches(Regex("[0-9a-fA-F-]{36}"))}
+        GatewayResult(value=id,error=if(id==null) "Нет доступного оператора с нужным навыком или свободной ёмкостью." else null)
+    }
+
+    suspend fun requestCommerceRefund(session:SupabaseSession,paymentId:String,reason:String="requested_by_customer"):GatewayResult<String> = withContext(Dispatchers.IO) {
+        if(!paymentId.matches(Regex("[0-9a-fA-F-]{36}"))||reason !in setOf("requested_by_customer","duplicate","fraudulent","other")) return@withContext GatewayResult(error="Некорректный запрос возврата.")
+        val response=request("POST","functions/v1/commerce-refund-request",session,JSONObject().put("payment_id",paymentId).put("reason",reason).put("idempotency_key",java.util.UUID.randomUUID().toString()))
+        if(response.first !in 200..299) return@withContext GatewayResult(error=errorMessage(response.second),statusCode=response.first)
+        val raw=runCatching{JSONObject(response.second)}.getOrNull()?:return@withContext GatewayResult(error="Некорректный ответ платёжного сервера.")
+        GatewayResult(value=raw.optString("status").ifBlank{"pending"})
+    }
+
+    suspend fun listBusinessHours(session:SupabaseSession,businessId:String):GatewayResult<List<BusinessHourUi>> = withContext(Dispatchers.IO) {
+        val response=request("GET","rest/v1/business_hours?select=weekday,opens_at,closes_at,is_closed&business_id=eq.${enc(businessId)}&order=weekday.asc",session)
+        if(response.first !in 200..299) return@withContext GatewayResult(error=errorMessage(response.second),statusCode=response.first)
+        val rows=runCatching{JSONArray(response.second)}.getOrNull()?:JSONArray()
+        GatewayResult(value=(0 until rows.length()).mapNotNull{rows.optJSONObject(it)?.let{r->BusinessHourUi(r.optInt("weekday"),r.optString("opens_at").takeIf{it.isNotBlank()&&it!="null"},r.optString("closes_at").takeIf{it.isNotBlank()&&it!="null"},r.optBoolean("is_closed"))}})
+    }
+
+    suspend fun listBusinessQuickReplies(session: SupabaseSession, businessId: String): GatewayResult<List<BusinessQuickReplyUi>> = withContext(Dispatchers.IO) {
+        val response=request("GET","rest/v1/business_quick_replies?select=id,shortcut,title,body&business_id=eq.${enc(businessId)}&order=shortcut.asc&limit=200",session)
+        if(response.first !in 200..299) return@withContext GatewayResult(error=errorMessage(response.second),statusCode=response.first)
+        val rows=runCatching{JSONArray(response.second)}.getOrNull()?:JSONArray()
+        GatewayResult(value=(0 until rows.length()).mapNotNull{rows.optJSONObject(it)?.let{r->BusinessQuickReplyUi(r.optString("id"),r.optString("shortcut"),r.optString("title"),r.optString("body"))}})
+    }
+
+    suspend fun createBusinessQuickReply(session: SupabaseSession,businessId:String,shortcut:String,title:String,bodyText:String):GatewayResult<BusinessQuickReplyUi> = withContext(Dispatchers.IO) {
+        if(!businessId.matches(Regex("[0-9a-fA-F-]{36}")) || !shortcut.matches(Regex("/[a-zA-Z0-9_]{1,32}")) || title.trim().isEmpty() || title.length>80 || bodyText.isBlank() || bodyText.length>4000)
+            return@withContext GatewayResult(error="Некорректная быстрая команда или текст ответа.")
+        val response=request("POST","rest/v1/business_quick_replies",session,JSONObject().put("business_id",businessId).put("shortcut",shortcut).put("title",title.trim()).put("body",bodyText.trim()).put("created_by",session.userId),"return=representation")
+        if(response.first !in 200..299) return@withContext GatewayResult(error=errorMessage(response.second),statusCode=response.first)
+        val r=runCatching{JSONArray(response.second).optJSONObject(0)}.getOrNull()?:return@withContext GatewayResult(error="Не удалось сохранить быстрый ответ.")
+        GatewayResult(value=BusinessQuickReplyUi(r.optString("id"),r.optString("shortcut"),r.optString("title"),r.optString("body")))
+    }
+
+    suspend fun listBusinessLabels(session: SupabaseSession,businessId:String):GatewayResult<List<BusinessLabelUi>> = withContext(Dispatchers.IO) {
+        val response=request("GET","rest/v1/business_labels?select=id,name,color&business_id=eq.${enc(businessId)}&order=name.asc&limit=200",session)
+        if(response.first !in 200..299) return@withContext GatewayResult(error=errorMessage(response.second),statusCode=response.first)
+        val rows=runCatching{JSONArray(response.second)}.getOrNull()?:JSONArray()
+        GatewayResult(value=(0 until rows.length()).mapNotNull{rows.optJSONObject(it)?.let{r->BusinessLabelUi(r.optString("id"),r.optString("name"),r.optString("color"))}})
+    }
+
+    suspend fun createBusinessLabel(session:SupabaseSession,businessId:String,name:String,color:String):GatewayResult<BusinessLabelUi> = withContext(Dispatchers.IO) {
+        if(!businessId.matches(Regex("[0-9a-fA-F-]{36}")) || name.trim().isEmpty() || name.length>40 || !color.matches(Regex("#[0-9A-Fa-f]{6}"))) return@withContext GatewayResult(error="Проверьте название и цвет метки.")
+        val response=request("POST","rest/v1/business_labels",session,JSONObject().put("business_id",businessId).put("name",name.trim()).put("color",color),"return=representation")
+        if(response.first !in 200..299) return@withContext GatewayResult(error=errorMessage(response.second),statusCode=response.first)
+        val r=runCatching{JSONArray(response.second).optJSONObject(0)}.getOrNull()?:return@withContext GatewayResult(error="Не удалось создать метку.")
+        GatewayResult(value=BusinessLabelUi(r.optString("id"),r.optString("name"),r.optString("color")))
+    }
+
+    suspend fun assignBusinessConversation(session:SupabaseSession,businessId:String,chatId:String,operatorId:String?,status:String,priority:Int):GatewayResult<Boolean> = withContext(Dispatchers.IO) {
+        if(!businessId.matches(Regex("[0-9a-fA-F-]{36}")) || !chatId.matches(Regex("[0-9a-fA-F-]{36}")) || (operatorId!=null&&!operatorId.matches(Regex("[0-9a-fA-F-]{36}"))) || status !in setOf("open","pending","resolved","closed") || priority !in 1..3)
+            return@withContext GatewayResult(error="Некорректные параметры маршрутизации обращения.")
+        val body=JSONObject().put("business_id",businessId).put("chat_id",chatId).put("operator_id",operatorId?:JSONObject.NULL).put("status",status).put("priority",priority).put("assigned_by",session.userId)
+        val response=request("POST","rest/v1/business_assignments?on_conflict=business_id,chat_id",session,body,"resolution=merge-duplicates,return=minimal")
+        if(response.first !in 200..299) GatewayResult(error=errorMessage(response.second),statusCode=response.first) else GatewayResult(value=true)
+    }
+
+    suspend fun listBusinessAssignments(session:SupabaseSession,businessId:String):GatewayResult<List<BusinessAssignmentUi>> = withContext(Dispatchers.IO) {
+        if(!businessId.matches(Regex("[0-9a-fA-F-]{36}"))) return@withContext GatewayResult(error="Некорректный бизнес-профиль.")
+        val response=request("GET","rest/v1/business_assignments?select=id,chat_id,operator_id,status,priority,updated_at&business_id=eq.${enc(businessId)}&order=updated_at.desc&limit=100",session)
+        if(response.first !in 200..299) return@withContext GatewayResult(error=errorMessage(response.second),statusCode=response.first)
+        val rows=runCatching{JSONArray(response.second)}.getOrNull()?:return@withContext GatewayResult(error="Некорректный список обращений.")
+        GatewayResult(value=(0 until rows.length()).mapNotNull { i -> rows.optJSONObject(i)?.let { row ->
+            BusinessAssignmentUi(row.optString("id"),row.optString("chat_id"),row.optString("operator_id").takeIf{it.isNotBlank()&&it!="null"},row.optString("status"),row.optInt("priority",2),row.optString("updated_at").takeIf{it.isNotBlank()&&it!="null"})
+        } })
+    }
+
+    suspend fun listBusinessTemplates(session:SupabaseSession,businessId:String):GatewayResult<List<BusinessTemplateUi>> = withContext(Dispatchers.IO) {
+        if(!businessId.matches(Regex("[0-9a-fA-F-]{36}"))) return@withContext GatewayResult(error="Некорректный бизнес-профиль.")
+        val response=request("GET","rest/v1/business_templates?select=id,name,locale,body,category,status&business_id=eq.${enc(businessId)}&order=created_at.desc&limit=100",session)
+        if(response.first !in 200..299) return@withContext GatewayResult(error=errorMessage(response.second),statusCode=response.first)
+        val rows=runCatching{JSONArray(response.second)}.getOrNull()?:JSONArray()
+        GatewayResult(value=(0 until rows.length()).mapNotNull{rows.optJSONObject(it)?.let{r->BusinessTemplateUi(r.optString("id"),r.optString("name"),r.optString("locale"),r.optString("body"),r.optString("category"),r.optString("status"))}})
+    }
+
+    suspend fun createBusinessTemplate(session:SupabaseSession,businessId:String,name:String,locale:String,body:String,category:String):GatewayResult<BusinessTemplateUi> = withContext(Dispatchers.IO) {
+        if(!businessId.matches(Regex("[0-9a-fA-F-]{36}"))||name.trim().length !in 1..100||locale.length !in 2..16||body.trim().length !in 1..4000||category !in setOf("utility","marketing","authentication"))
+            return@withContext GatewayResult(error="Проверьте название, язык, категорию и текст шаблона.")
+        val response=request("POST","rest/v1/business_templates",session,JSONObject().put("business_id",businessId).put("name",name.trim()).put("locale",locale).put("body",body.trim()).put("category",category).put("status","draft"),"return=representation")
+        if(response.first !in 200..299) return@withContext GatewayResult(error=errorMessage(response.second),statusCode=response.first)
+        val row=runCatching{JSONArray(response.second).optJSONObject(0)}.getOrNull()?:return@withContext GatewayResult(error="Некорректный ответ шаблона.")
+        GatewayResult(value=BusinessTemplateUi(row.optString("id"),row.optString("name"),row.optString("locale"),row.optString("body"),row.optString("category"),row.optString("status")))
+    }
+
+
+    suspend fun recordPublicBusinessView(session: SupabaseSession, businessId: String, productId: String? = null): GatewayResult<Boolean> = withContext(Dispatchers.IO) {
+        if (!businessId.matches(Regex("[0-9a-fA-F-]{36}")) || (productId != null && !productId.matches(Regex("[0-9a-fA-F-]{36}"))))
+            return@withContext GatewayResult(error = "Некорректный бизнес или товар.")
+        val response = request("POST", "rest/v1/rpc/record_public_business_view", session,
+            JSONObject().put("p_business_id", businessId).put("p_product_id", productId ?: JSONObject.NULL))
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second), statusCode = response.first)
+        GatewayResult(value = response.second.trim().equals("true", true))
+    }
+
+    suspend fun loadBusinessAnalytics(session:SupabaseSession,businessId:String,days:Int=30):GatewayResult<BusinessAnalyticsUi> = withContext(Dispatchers.IO) {
+        if(!businessId.matches(Regex("[0-9a-fA-F-]{36}"))) return@withContext GatewayResult(error="Некорректный бизнес-профиль.")
+        val response=request("POST","rest/v1/rpc/get_business_analytics",session,JSONObject().put("p_business_id",businessId).put("p_days",days.coerceIn(1,365)))
+        if(response.first !in 200..299) return@withContext GatewayResult(error=errorMessage(response.second),statusCode=response.first)
+        val raw=runCatching{JSONObject(response.second)}.getOrNull()?:return@withContext GatewayResult(error="Некорректный ответ аналитики.")
+        val daily=raw.optJSONArray("daily")?:JSONArray()
+        val funnelResponse=request("POST","rest/v1/rpc/get_business_conversion_funnel",session,JSONObject().put("p_business_id",businessId).put("p_days",days.coerceIn(1,365)))
+        val funnel=if(funnelResponse.first in 200..299) runCatching{JSONObject(funnelResponse.second)}.getOrNull() else null
+        val reconciliationResponse=request("POST","rest/v1/rpc/get_business_commerce_reconciliation",session,JSONObject().put("p_business_id",businessId).put("p_days",days.coerceIn(1,365)))
+        val reconciliation=if(reconciliationResponse.first in 200..299) runCatching{JSONObject(reconciliationResponse.second)}.getOrNull() else null
+        val slaResponse=request("POST","rest/v1/rpc/get_business_sla_summary",session,JSONObject().put("p_business_id",businessId).put("p_days",days.coerceIn(1,365)))
+        val sla=if(slaResponse.first in 200..299) runCatching{JSONObject(slaResponse.second)}.getOrNull() else null
+        val payoutRows=reconciliation?.optJSONArray("payout_recent")?:JSONArray()
+        val payoutRecent=(0 until payoutRows.length()).mapNotNull{payoutRows.optJSONObject(it)?.let{r->BusinessPayoutUi(r.optString("event_type"),r.optString("status"),r.optLong("amount_minor"),r.optString("currency","EUR"),r.optString("occurred_at"))}}
+        GatewayResult(value=BusinessAnalyticsUi(raw.optInt("days",days),raw.optString("currency","EUR"),raw.optLong("views"),raw.optLong("conversations"),raw.optLong("resolved"),raw.optLong("orders"),raw.optLong("revenue_minor"),
+            (0 until daily.length()).mapNotNull{daily.optJSONObject(it)?.let{r->BusinessAnalyticsDayUi(r.optString("day"),r.optLong("views"),r.optLong("conversations"),r.optLong("resolved"),r.optLong("orders"),r.optLong("revenue_minor"))}},
+            funnel?.optLong("paid_payments") ?: 0L,funnel?.optLong("refund_minor") ?: 0L,funnel?.optLong("gross_revenue_minor") ?: raw.optLong("revenue_minor"),
+            funnel?.optLong("net_revenue_minor") ?: raw.optLong("revenue_minor"),funnel?.optDouble("view_to_conversation_rate") ?: 0.0,
+            funnel?.optDouble("conversation_to_order_rate") ?: 0.0,funnel?.optDouble("order_to_paid_rate") ?: 0.0,funnel?.optLong("disputes") ?: 0L,
+            reconciliation?.optLong("refund_count")?:0L,reconciliation?.optLong("refund_pending")?:0L,reconciliation?.optLong("refund_failed")?:0L,
+            reconciliation?.optLong("open_disputes")?:0L,reconciliation?.optLong("disputes_won")?:0L,reconciliation?.optLong("disputes_lost")?:0L,
+            reconciliation?.optLong("payout_pending")?:0L,reconciliation?.optLong("payout_paid")?:0L,reconciliation?.optLong("payout_failed")?:0L,payoutRecent,
+            sla?.optLong("open_assignments")?:0L,sla?.optLong("first_response_breached")?:0L,sla?.optLong("resolution_breached")?:0L,
+            sla?.optDouble("average_first_response_minutes")?:0.0,sla?.optDouble("average_resolution_minutes")?:0.0))
+    }
+
+    suspend fun listBusinessPayments(session:SupabaseSession,businessId:String):GatewayResult<List<BusinessPaymentUi>> = withContext(Dispatchers.IO) {
+        val response=request("GET","rest/v1/commerce_payments?select=id,payment_type,amount_minor,currency,status,description,created_at&business_id=eq.${enc(businessId)}&order=created_at.desc&limit=100",session)
+        if(response.first !in 200..299) return@withContext GatewayResult(error=errorMessage(response.second),statusCode=response.first)
+        val rows=runCatching{JSONArray(response.second)}.getOrNull()?:JSONArray()
+        GatewayResult(value=(0 until rows.length()).mapNotNull{rows.optJSONObject(it)?.let{r->BusinessPaymentUi(r.optString("id"),r.optString("payment_type"),r.optLong("amount_minor"),r.optString("currency"),r.optString("status"),r.optString("description"),r.optString("created_at"))}})
+    }
+
+    suspend fun loadMyCommerceSubscriptions(session: SupabaseSession): GatewayResult<List<CommerceSubscriptionUi>> = withContext(Dispatchers.IO) {
+        val response = request("POST", "functions/v1/commerce-subscription-manage", session, JSONObject().put("action", "list"))
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second), statusCode = response.first)
+        val array = runCatching { JSONObject(response.second).optJSONArray("subscriptions") }.getOrNull() ?: JSONArray()
+        GatewayResult(value = (0 until array.length()).mapNotNull { i -> array.optJSONObject(i)?.let { row ->
+            CommerceSubscriptionUi(row.optString("id"), row.optString("title", "Подписка Pulse"), row.optString("status"),
+                row.optString("current_period_end").takeIf { it.isNotBlank() && it != "null" }, row.optBoolean("cancel_at_period_end"), row.optBoolean("can_manage"))
+        } })
+    }
+
+    suspend fun setMyCommerceSubscriptionCancellation(session: SupabaseSession, subscriptionId: String, cancel: Boolean): GatewayResult<CommerceSubscriptionUi> = withContext(Dispatchers.IO) {
+        if (!subscriptionId.matches(Regex("[0-9a-fA-F-]{36}"))) return@withContext GatewayResult(error = "Некорректная подписка.")
+        val response = request("POST", "functions/v1/commerce-subscription-manage", session,
+            JSONObject().put("action", if (cancel) "cancel" else "resume").put("subscription_id", subscriptionId).put("idempotency_key", java.util.UUID.randomUUID().toString()))
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second), statusCode = response.first)
+        val row = runCatching { JSONObject(response.second) }.getOrNull() ?: return@withContext GatewayResult(error = "Некорректный ответ платёжного сервера.")
+        GatewayResult(value = CommerceSubscriptionUi(subscriptionId, "Подписка Pulse", row.optString("status"),
+            row.optString("current_period_end").takeIf { it.isNotBlank() && it != "null" }, row.optBoolean("cancel_at_period_end"), true))
+    }
+
+    suspend fun createCommerceCheckout(
+        session:SupabaseSession,action:String,productId:String?,recipientId:String?,amountMinor:Long?,currency:String,idempotencyKey:String,creatorTierId:String?=null
+    ):GatewayResult<String> = withContext(Dispatchers.IO) {
+        if(action !in setOf("purchase","subscription","tip","creator_subscription") || (productId!=null&&!productId.matches(Regex("[0-9a-fA-F-]{36}"))) || (recipientId!=null&&!recipientId.matches(Regex("[0-9a-fA-F-]{36}"))) || !idempotencyKey.matches(Regex("[0-9a-fA-F-]{36}")) || currency !in setOf("EUR","USD","RUB","GBP") || (action=="tip"&&amountMinor !in 100..100_000_000L))
+            return@withContext GatewayResult(error="Некорректные параметры оплаты.")
+        val body=JSONObject().put("action",action).put("product_id",productId?:JSONObject.NULL).put("recipient_id",recipientId?:JSONObject.NULL)
+            .put("amount_minor",amountMinor?:JSONObject.NULL).put("creator_tier_id",creatorTierId?:JSONObject.NULL).put("currency",currency).put("idempotency_key",idempotencyKey)
+        val response=request("POST","functions/v1/commerce-checkout",session,body)
+        if(response.first !in 200..299) return@withContext GatewayResult(error=errorMessage(response.second),statusCode=response.first)
+        val url=runCatching{JSONObject(response.second).optString("checkout_url")}.getOrNull()?.takeIf{it.startsWith("https://")}
+            ?:return@withContext GatewayResult(error="Платёжный сервер не вернул безопасную HTTPS-ссылку.")
+        GatewayResult(value=url)
+    }
+
+    suspend fun createStripeConnectOnboarding(session: SupabaseSession, countryCode: String, businessId: String? = null): GatewayResult<String> = withContext(Dispatchers.IO) {
+        val country = countryCode.trim().uppercase(Locale.ROOT)
+        if (country !in java.util.Locale.getISOCountries() || (businessId != null && !businessId.matches(Regex("[0-9a-fA-F-]{36}"))))
+            return@withContext GatewayResult(error = "Укажите корректную двухбуквенную страну регистрации.")
+        val body = JSONObject().put("action", "start").put("country_code", country).put("business_id", businessId ?: JSONObject.NULL)
+        val response = request("POST", "functions/v1/commerce-connect-onboarding", session, body)
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second), statusCode = response.first)
+        val link = runCatching { JSONObject(response.second).optString("onboarding_url") }.getOrNull()
+            ?.takeIf { it.startsWith("https://connect.stripe.com/") }
+            ?: return@withContext GatewayResult(error = "Stripe не вернул безопасную ссылку подключения.")
+        GatewayResult(value = link)
+    }
+
+    suspend fun loadStripeConnectStatus(session: SupabaseSession, businessId: String? = null): GatewayResult<JSONObject> = withContext(Dispatchers.IO) {
+        val response = request("POST", "functions/v1/commerce-connect-onboarding", session,
+            JSONObject().put("action", "status").put("business_id", businessId ?: JSONObject.NULL))
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second), statusCode = response.first)
+        val json = runCatching { JSONObject(response.second) }.getOrNull() ?: return@withContext GatewayResult(error = "Некорректный статус Stripe Connect.")
+        GatewayResult(value = json)
+    }
+
+    suspend fun loadCreatorMonetizationSettings(session: SupabaseSession): GatewayResult<CreatorMonetizationSettingsUi> = withContext(Dispatchers.IO) {
+        val response = request("GET", "rest/v1/creator_monetization?select=enabled,min_tip_minor,currency&creator_id=eq.${enc(session.userId)}&limit=1", session)
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second), statusCode = response.first)
+        val row = runCatching { JSONArray(response.second).optJSONObject(0) }.getOrNull()
+        GatewayResult(value = CreatorMonetizationSettingsUi(row?.optBoolean("enabled") ?: false,row?.optLong("min_tip_minor") ?: 500L,row?.optString("currency") ?: "EUR"))
+    }
+
+    suspend fun loadPublicCreatorMonetization(session: SupabaseSession, creatorId: String): GatewayResult<CreatorMonetizationSettingsUi> = withContext(Dispatchers.IO) {
+        if (!creatorId.matches(Regex("[0-9a-fA-F-]{36}"))) return@withContext GatewayResult(error = "Некорректный автор.")
+        val response = request("GET", "rest/v1/creator_monetization?select=enabled,min_tip_minor,currency&creator_id=eq.${enc(creatorId)}&enabled=eq.true&limit=1", session)
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second), statusCode = response.first)
+        val row = runCatching { JSONArray(response.second).optJSONObject(0) }.getOrNull()
+            ?: return@withContext GatewayResult(value = CreatorMonetizationSettingsUi(false, 100, "EUR"))
+        GatewayResult(value = CreatorMonetizationSettingsUi(row.optBoolean("enabled"), row.optLong("min_tip_minor", 100), row.optString("currency", "EUR")))
+    }
+
+    suspend fun updateCreatorMonetization(session: SupabaseSession, enabled: Boolean, minTipMinor: Long, currency: String): GatewayResult<Boolean> = withContext(Dispatchers.IO) {
+        if (minTipMinor !in 100..100_000_000L || currency !in setOf("EUR", "USD", "GBP", "RUB")) return@withContext GatewayResult(error = "Некорректные настройки чаевых.")
+        val body = JSONObject().put("creator_id", session.userId).put("enabled", enabled).put("min_tip_minor", minTipMinor).put("currency", currency)
+        val response = request("POST", "rest/v1/creator_monetization?on_conflict=creator_id", session, body, "resolution=merge-duplicates,return=minimal")
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second), statusCode = response.first)
+        GatewayResult(value = true)
+    }
+
+    suspend fun loadCreatorSubscriptionTiers(session: SupabaseSession, creatorId: String): GatewayResult<List<CreatorSubscriptionTierUi>> = withContext(Dispatchers.IO) {
+        if (!creatorId.matches(Regex("[0-9a-fA-F-]{36}"))) return@withContext GatewayResult(error = "Некорректный автор.")
+        val response = request("GET", "rest/v1/creator_subscription_tiers?select=id,creator_id,title,description,amount_minor,currency,billing_interval,is_active&creator_id=eq.${enc(creatorId)}&is_active=eq.true&order=amount_minor.asc", session)
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second), statusCode = response.first)
+        val rows = runCatching { JSONArray(response.second) }.getOrNull() ?: JSONArray()
+        GatewayResult(value = (0 until rows.length()).mapNotNull { i -> rows.optJSONObject(i)?.let { CreatorSubscriptionTierUi(it.optString("id"),it.optString("creator_id"),it.optString("title"),it.optString("description"),it.optLong("amount_minor"),it.optString("currency"),it.optString("billing_interval"),it.optBoolean("is_active")) } })
+    }
+
+    suspend fun createCreatorSubscriptionTier(session: SupabaseSession, title: String, description: String, amountMinor: Long, currency: String, interval: String): GatewayResult<String> = withContext(Dispatchers.IO) {
+        if (title.trim().length !in 1..80 || description.length > 1000 || amountMinor !in 100..100_000_000L || currency !in setOf("EUR","USD","GBP","RUB") || interval !in setOf("month","year"))
+            return@withContext GatewayResult(error = "Проверьте название, сумму, валюту и период подписки.")
+        val response = request("POST", "rest/v1/creator_subscription_tiers", session,
+            JSONObject().put("creator_id",session.userId).put("title",title.trim()).put("description",description.take(1000)).put("amount_minor",amountMinor).put("currency",currency).put("billing_interval",interval).put("is_active",true),
+            "return=representation")
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second), statusCode = response.first)
+        val id = runCatching { JSONArray(response.second).optJSONObject(0)?.optString("id") }.getOrNull()?.takeIf { it.matches(Regex("[0-9a-fA-F-]{36}")) }
+            ?: return@withContext GatewayResult(error = "Не удалось получить ID тарифного плана.")
+        GatewayResult(value = id)
+    }
+
+    suspend fun createCreatorSubscriptionCheckout(session: SupabaseSession, tierId: String, currency: String, idempotencyKey: String): GatewayResult<String> = withContext(Dispatchers.IO) {
+        if (!tierId.matches(Regex("[0-9a-fA-F-]{36}")) || !idempotencyKey.matches(Regex("[0-9a-fA-F-]{36}"))) return@withContext GatewayResult(error = "Некорректный тариф.")
+        val response = request("POST", "functions/v1/commerce-checkout", session,
+            JSONObject().put("action","creator_subscription").put("creator_tier_id",tierId).put("currency",currency).put("idempotency_key",idempotencyKey))
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second), statusCode = response.first)
+        val link = runCatching { JSONObject(response.second).optString("checkout_url") }.getOrNull()?.takeIf { it.startsWith("https://checkout.stripe.com/") }
+            ?: return@withContext GatewayResult(error = "Stripe не вернул безопасную ссылку оплаты.")
+        GatewayResult(value = link)
+    }
+
+    suspend fun loadCommunityAnalytics(session: SupabaseSession, communityId: String): GatewayResult<CommunityAnalyticsUi> = withContext(Dispatchers.IO) {
+        if (!communityId.matches(Regex("[0-9a-fA-F-]{36}"))) return@withContext GatewayResult(error = "Некорректное сообщество.")
+        val response = request("POST", "rest/v1/rpc/get_community_analytics", session, JSONObject().put("p_community_id", communityId))
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second), statusCode = response.first)
+        val row = runCatching { JSONObject(response.second) }.getOrNull() ?: return@withContext GatewayResult(error = "Некорректная аналитика сообщества.")
+        GatewayResult(value = CommunityAnalyticsUi(row.optInt("members"),row.optInt("groups"),row.optInt("channels"),row.optInt("group_messages_30d"),row.optInt("channel_posts_30d"),row.optInt("active_members_30d")))
+    }
+
+    suspend fun followCreator(session: SupabaseSession, creatorId: String, source: String = "profile"): GatewayResult<Boolean> = withContext(Dispatchers.IO) {
+        if (!creatorId.matches(Regex("[0-9a-fA-F-]{36}")) || source !in setOf("profile","feed","search","shared_link","suggested")) return@withContext GatewayResult(error = "Некорректный автор или источник подписки.")
+        val response = request("POST", "rest/v1/rpc/follow_creator", session, JSONObject().put("p_creator_id", creatorId).put("p_source", source))
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second), statusCode = response.first)
+        GatewayResult(value = response.second.trim().equals("true", true))
+    }
+
+    suspend fun createBusinessApiKey(session:SupabaseSession,businessId:String,scopes:List<String>):GatewayResult<CreatedBusinessApiKeyUi> = withContext(Dispatchers.IO) {
+        val allowed=setOf("business.read","products.read","messages.send","templates.send","analytics.read")
+        val safe=scopes.distinct().filter{it in allowed}.take(5)
+        if(!businessId.matches(Regex("[0-9a-fA-F-]{36}"))||safe.isEmpty()) return@withContext GatewayResult(error="Выберите допустимые права API.")
+        val response=request("POST","functions/v1/business-api-key",session,JSONObject().put("action","create").put("business_id",businessId).put("scopes",JSONArray(safe)))
+        if(response.first !in 200..299) return@withContext GatewayResult(error=errorMessage(response.second),statusCode=response.first)
+        val row=runCatching{JSONObject(response.second)}.getOrNull()?:return@withContext GatewayResult(error="Некорректный ответ API-ключа.")
+        val token=row.optString("token").takeIf{it.startsWith("pbiz_")}?:return@withContext GatewayResult(error="Сервер не вернул API-ключ.")
+        GatewayResult(value=CreatedBusinessApiKeyUi(row.optString("id"),token,row.optString("key_prefix")))
+    }
+
+    suspend fun uploadHistoryImportMedia(
+        session:SupabaseSession,jobId:String,index:Int,file:File,fileName:String,mimeType:String,messageSourceId:String
+    ):GatewayResult<HistoryStagedMediaUi> = withContext(Dispatchers.IO) {
+        if(!jobId.matches(Regex("[0-9a-fA-F-]{36}"))||index !in 0..10000||!file.isFile||file.length() !in 1..(32L*1024*1024)||messageSourceId.length !in 1..420)
+            return@withContext GatewayResult(error="Вложение импорта превышает допустимый размер или имеет неверный идентификатор.")
+        val digest=MessageDigest.getInstance("SHA-256").digest("$index:$messageSourceId:$fileName".toByteArray()).joinToString(""){"%02x".format(it)}.take(20)
+        val safeName=fileName.substringAfterLast('/').substringAfterLast('\\').replace(Regex("[^A-Za-z0-9._-]"),"_").take(100).ifBlank{"attachment.bin"}
+        val sourcePath="${session.userId}/$jobId/$digest-$safeName"
+        val encoded=sourcePath.split('/').joinToString("/"){enc(it)}
+        val upload=Request.Builder().url(projectUrl.trimEnd('/')+"/storage/v1/object/pulse-history-import-staging/$encoded")
+            .header("apikey",publishableKey).header("Authorization","Bearer ${session.accessToken}")
+            .header("Content-Type",mimeType.take(120).ifBlank{"application/octet-stream"}).header("x-upsert","false")
+            .post(file.asRequestBody(mimeType.take(120).ifBlank{"application/octet-stream"}.toMediaType())).build()
+        try {
+            mediaUploadClient.newCall(upload).execute().use{r->
+                if(!r.isSuccessful) return@withContext GatewayResult(error="Не удалось загрузить вложение импорта (HTTP ${r.code}): ${r.body?.string().orEmpty().take(300)}",statusCode=r.code)
+            }
+        } catch(e:Exception){return@withContext GatewayResult(error="Ошибка загрузки вложения: ${e.message}")}
+        GatewayResult(value=HistoryStagedMediaUi(sourcePath,sourcePath,messageSourceId,safeName,mimeType.take(120),file.length()))
+    }
+
+    suspend fun submitHistoryImport(
+        session:SupabaseSession,jobId:String,source:String,chats:JSONArray,media:JSONArray
+    ):GatewayResult<HistoryImportResultUi> = withContext(Dispatchers.IO) {
+        if(!jobId.matches(Regex("[0-9a-fA-F-]{36}"))||source !in setOf("telegram","whatsapp","vk","json")||chats.length() !in 1..100||chats.toString().length>12*1024*1024||media.length()>1000||media.toString().length>2*1024*1024)
+            return@withContext GatewayResult(error="Импорт превышает лимит или имеет неверный формат.")
+        val response=request("POST","functions/v1/history-import",session,JSONObject().put("job_id",jobId).put("source",source).put("chats",chats).put("staged_media",media))
+        if(response.first !in 200..299) return@withContext GatewayResult(error=errorMessage(response.second),statusCode=response.first)
+        val row=runCatching{JSONObject(response.second)}.getOrNull()?:return@withContext GatewayResult(error="Сервер вернул некорректный результат импорта.")
+        GatewayResult(value=HistoryImportResultUi(jobId,row.optInt("chats"),row.optInt("messages"),row.optInt("attachments"),row.optInt("missing_media")))
+    }
+
+    suspend fun adsCampaignApi(session: SupabaseSession, body: JSONObject): GatewayResult<JSONObject> = withContext(Dispatchers.IO) {
+        val response = request("POST", "functions/v1/ads-campaign-api", session, body)
+        if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second), statusCode = response.first)
+        else runCatching { JSONObject(response.second) }
+            .fold({ GatewayResult(value = it) }, { GatewayResult(error = "Сервер вернул некорректный ответ рекламного API.") })
+    }
+
+    suspend fun createAdsCheckout(session: SupabaseSession, body: JSONObject): GatewayResult<JSONObject> = withContext(Dispatchers.IO) {
+        val response = request("POST", "functions/v1/ads-checkout", session, body)
+        if (response.first !in 200..299) GatewayResult(error = errorMessage(response.second), statusCode = response.first)
+        else runCatching { JSONObject(response.second) }
+            .fold({ GatewayResult(value = it) }, { GatewayResult(error = "Сервер вернул некорректный ответ оплаты рекламы.") })
     }
 
     private fun request(
@@ -4679,29 +6862,39 @@ class SupabaseGateway(
         val user = json.getJSONObject("user")
         val access = json.getString("access_token")
         val refresh = json.getString("refresh_token")
-        val claims = jwtClaims(access)
-        val expiresAt = json.optLong("expires_at", claims?.optLong("exp") ?: (System.currentTimeMillis() / 1000L + json.optLong("expires_in", 3600L)))
+        val userId = user.getString("id")
+        require(refresh.isNotBlank())
+        val claims = jwtClaims(access) ?: throw IllegalArgumentException("Supabase access token is not a JWT.")
+        val tokenExpiry = claims.optLong("exp", 0L)
+        val responseExpiry = json.optLong("expires_at", tokenExpiry)
+        val now = System.currentTimeMillis() / 1000L
+        require(AuthSessionTokenPolicy.isConsistent(userId, claims.optString("sub"), tokenExpiry, responseExpiry, now))
         SupabaseSession(
             accessToken = access,
             refreshToken = refresh,
-            userId = user.getString("id"),
+            userId = userId,
             email = user.optString("email"),
-            expiresAtEpochSeconds = expiresAt,
-            sessionId = claims?.optString("session_id")?.takeIf { !it.isNullOrBlank() && it != "null" },
+            expiresAtEpochSeconds = AuthSessionTokenPolicy.effectiveExpiry(tokenExpiry, responseExpiry),
+            sessionId = claims.optString("session_id").takeIf { it.isNotBlank() && it != "null" },
             phone = user.optString("phone").takeIf { it.isNotBlank() && it != "null" }
         )
     }.getOrNull()
 
     private fun parseUserAndTokens(rawUser: String, access: String, refresh: String): SupabaseSession? = runCatching {
         val user = JSONObject(rawUser)
-        val claims = jwtClaims(access)
+        val userId = user.getString("id")
+        require(refresh.isNotBlank())
+        val claims = jwtClaims(access) ?: throw IllegalArgumentException("Supabase callback access token is not a JWT.")
+        val tokenExpiry = claims.optLong("exp", 0L)
+        val now = System.currentTimeMillis() / 1000L
+        require(AuthSessionTokenPolicy.isConsistent(userId, claims.optString("sub"), tokenExpiry, tokenExpiry, now))
         SupabaseSession(
             accessToken = access,
             refreshToken = refresh,
-            userId = user.getString("id"),
+            userId = userId,
             email = user.optString("email"),
-            expiresAtEpochSeconds = claims?.optLong("exp") ?: (System.currentTimeMillis() / 1000L + 3600L),
-            sessionId = claims?.optString("session_id")?.takeIf { !it.isNullOrBlank() && it != "null" },
+            expiresAtEpochSeconds = tokenExpiry,
+            sessionId = claims.optString("session_id").takeIf { it.isNotBlank() && it != "null" },
             phone = user.optString("phone").takeIf { it.isNotBlank() && it != "null" }
         )
     }.getOrNull()
@@ -4832,6 +7025,20 @@ private fun JSONObject.toCloudMessage(currentUserId: String, fallbackId: Long): 
         }
     }
     val pinned = optJSONArray("pinned_messages")?.length()?.let { it > 0 } ?: false
+    val markupRows = optJSONArray("pulse_bot_message_markup")
+    val markup = markupRows?.optJSONObject(0)?.optJSONObject("reply_markup")
+    val inlineKeyboard = markup?.optJSONArray("inline_keyboard")?.let { rows ->
+        (0 until rows.length()).mapNotNull { rowIndex -> rows.optJSONArray(rowIndex)?.let { buttons ->
+            (0 until buttons.length()).mapNotNull { buttonIndex -> buttons.optJSONObject(buttonIndex)?.let { button ->
+                val text = button.optString("text").take(64)
+                val callback = button.optString("callback_data").takeIf { it.isNotBlank() && it.length <= 64 && it != "null" }
+                val url = button.optString("url").takeIf { value ->
+                    value.length <= 2048 && value.startsWith("https://", true) && runCatching { java.net.URI(value).let { it.scheme == "https" && !it.host.isNullOrBlank() && it.userInfo == null } }.getOrDefault(false)
+                }
+                if (text.isBlank() || (callback == null) == (url == null)) null else com.pulse.messenger.data.BotInlineButtonUi(text, callback, url)
+            } }
+        } }.filter { it.isNotEmpty() }
+    }.orEmpty()
     return MessageUi(
         id = runCatching { java.util.UUID.fromString(optString("id")).mostSignificantBits }
             .getOrElse { fallbackId },
@@ -4861,6 +7068,7 @@ private fun JSONObject.toCloudMessage(currentUserId: String, fallbackId: Long): 
         viewOnce = optBoolean("view_once", false),
         revision = optLong("revision", 1L),
         replyAuthorName = archivedSenderName,
-        archivedSenderName = archivedSenderName
+        archivedSenderName = archivedSenderName,
+        botInlineKeyboard = inlineKeyboard
     )
 }

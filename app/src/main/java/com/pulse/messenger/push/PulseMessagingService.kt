@@ -77,28 +77,53 @@ class PulseMessagingService : FirebaseMessagingService() {
         }
 
         val chatId = data["chat_id"]
-        if (!chatId.isNullOrBlank() && BuildConfig.FCM_CONFIGURED && BuildConfig.SUPABASE_URL.startsWith("https://")) {
+        // Chat-level notification privacy must be resolved before rendering. If Auth,
+        // settings lookup, network, or schema is unavailable, mask the notification.
+        if (!chatId.isNullOrBlank()) {
+            if (!NotificationSettingsCache.isMasterEnabled(this, userId)) return
+            if (NotificationQuietHours.shouldSuppress(this, userId, eventType, deliverySettings.importance)) return
             val storedSession = SecureSessionStore(this).read()
-            if (storedSession != null) {
-                kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO).launch {
-                    val gateway = SupabaseGateway(BuildConfig.SUPABASE_URL, BuildConfig.SUPABASE_PUBLISHABLE_KEY)
-                    val activeSession = resolveSession(storedSession, gateway)
-                    if (activeSession != null) {
-                        val delivered = gateway.markChatDelivered(activeSession, chatId)
-                        if (com.pulse.messenger.data.OutboxRetryPolicy.isRetryableNetworkError(delivered.error)) {
-                            val outbox = com.pulse.messenger.data.PendingMessageOutbox(this@PulseMessagingService)
-                            outbox.enqueueMutation(activeSession.userId, com.pulse.messenger.data.PendingChatMutation(
-                                operationId = java.util.UUID.randomUUID().toString(), kind = "delivered_chat", chatId = chatId
-                            ))
-                            com.pulse.messenger.data.OutboxSyncWorker.enqueue(this@PulseMessagingService)
-                        }
+            val pendingResult = goAsync()
+            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO).launch {
+                try {
+                val gateway = if (BuildConfig.FCM_CONFIGURED && BuildConfig.SUPABASE_URL.startsWith("https://"))
+                    SupabaseGateway(BuildConfig.SUPABASE_URL, BuildConfig.SUPABASE_PUBLISHABLE_KEY) else null
+                val activeSession = if (gateway != null && storedSession?.userId == userId) resolveSession(storedSession, gateway) else null
+                var maskContent = true // fail closed: do not expose hidden-chat contents on lookup failure.
+                if (activeSession != null && gateway != null) {
+                    maskContent = gateway.shouldMaskChatNotification(activeSession, chatId)
+                    val delivered = gateway.markChatDelivered(activeSession, chatId)
+                    if (com.pulse.messenger.data.OutboxRetryPolicy.isRetryableNetworkError(delivered.error)) {
+                        val outbox = com.pulse.messenger.data.PendingMessageOutbox(this@PulseMessagingService)
+                        outbox.enqueueMutation(activeSession.userId, com.pulse.messenger.data.PendingChatMutation(
+                            operationId = java.util.UUID.randomUUID().toString(), kind = "delivered_chat", chatId = chatId
+                        ))
+                        com.pulse.messenger.data.OutboxSyncWorker.enqueue(this@PulseMessagingService)
                     }
                 }
+                if (!NotificationSettingsCache.isMasterEnabled(this@PulseMessagingService, userId)) return@launch
+                if (NotificationQuietHours.shouldSuppress(this@PulseMessagingService, userId, eventType, deliverySettings.importance)) return@launch
+                val safeData = if (maskContent) data + mapOf(
+                    "title" to "Pulse Messenger",
+                    "body" to "Новое сообщение",
+                    "preview_masked" to "true"
+                ) else data
+                if (eventType == "incoming_call") showIncomingCall(safeData, deliverySettings)
+                else showCategoryNotification(safeData, eventType, deliverySettings)
+                } catch (_: Exception) {
+                    val safeData = data + mapOf("title" to "Pulse Messenger", "body" to "Новое сообщение", "preview_masked" to "true")
+                    if (NotificationSettingsCache.isMasterEnabled(this@PulseMessagingService, userId) &&
+                        !NotificationQuietHours.shouldSuppress(this@PulseMessagingService, userId, eventType, deliverySettings.importance)) {
+                        if (eventType == "incoming_call") showIncomingCall(safeData, deliverySettings)
+                        else showCategoryNotification(safeData, eventType, deliverySettings)
+                    }
+                } finally { pendingResult.finish() }
             }
+            return
         }
 
-        // A disabled master switch suppresses the local presentation on this device.
-        // The server also filters recipients, but this cache closes the short sync race.
+        // Non-chat notifications (e.g. system/social events without chat context)
+        // retain their category presentation; there is no per-chat preview to disclose.
         if (!NotificationSettingsCache.isMasterEnabled(this, userId)) return
         if (NotificationQuietHours.shouldSuppress(this, userId, eventType, deliverySettings.importance)) return
         if (eventType == "incoming_call") showIncomingCall(data, deliverySettings)

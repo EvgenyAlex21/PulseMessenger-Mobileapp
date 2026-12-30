@@ -96,9 +96,11 @@ import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.BusinessCenter
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.foundation.layout.PaddingValues
@@ -153,6 +155,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.pulse.messenger.data.AttachmentUi
+import com.pulse.messenger.data.BotInlineButtonUi
 import com.pulse.messenger.data.CallHistoryItem
 import com.pulse.messenger.data.DeliveryStatus
 import com.pulse.messenger.data.ChatKind
@@ -187,6 +190,10 @@ import com.pulse.messenger.cloud.BlockedUserUi
 import com.pulse.messenger.cloud.MessagingPrivacyUi
 import com.pulse.messenger.cloud.PasskeyUi
 import com.pulse.messenger.cloud.PasskeyInputPolicy
+import com.pulse.messenger.cloud.MfaGateUiState
+import com.pulse.messenger.cloud.PulseMfaChallengeScreen
+import com.pulse.messenger.cloud.MfaGateUnavailableScreen
+import com.pulse.messenger.cloud.TotpSecurityPanel
 import com.pulse.messenger.cloud.ChannelUi
 import com.pulse.messenger.cloud.ChannelMessageUi
 import com.pulse.messenger.cloud.ChannelMemberUi
@@ -195,6 +202,7 @@ import com.pulse.messenger.cloud.ChannelCommentUi
 import com.pulse.messenger.cloud.ChannelStatisticsUi
 import com.pulse.messenger.cloud.ChannelScheduledPostUi
 import com.pulse.messenger.cloud.ChannelAdminActionUi
+import com.pulse.messenger.cloud.ChannelSubscriptionTierUi
 import com.pulse.messenger.cloud.AppNotificationUi
 import com.pulse.messenger.cloud.NotificationPreferenceUi
 import com.pulse.messenger.cloud.NotificationMasterSettingUi
@@ -226,6 +234,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.CancellationException
 import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
 import androidx.media3.common.MediaItem
@@ -276,6 +285,33 @@ class MainActivity : ComponentActivity() {
                 var demoMode by remember { mutableStateOf(false) }
                 val scope = rememberCoroutineScope()
                 val activeSession = session
+                var mfaCheckRevision by remember { mutableStateOf(0) }
+                var mfaGateState by remember(activeSession?.userId, activeSession?.accessToken, mfaCheckRevision) {
+                    mutableStateOf(MfaGateUiState(checking = activeSession != null))
+                }
+
+                LaunchedEffect(activeSession?.userId, activeSession?.accessToken, mfaCheckRevision) {
+                    val current = activeSession
+                    if (current == null) {
+                        mfaGateState = MfaGateUiState(checking = false)
+                    } else {
+                        mfaGateState = MfaGateUiState(checking = true)
+                        val assurance = gateway.loadMfaAssurance(current)
+                        val value = assurance.value
+                        mfaGateState = when {
+                            value == null -> MfaGateUiState(
+                                checking = false,
+                                error = assurance.error ?: "Не удалось получить подтверждённое состояние MFA."
+                            )
+                            value.requiresSecondFactor -> MfaGateUiState(
+                                checking = false,
+                                required = true,
+                                factors = value.verifiedFactors
+                            )
+                            else -> MfaGateUiState(checking = false)
+                        }
+                    }
+                }
 
                 LaunchedEffect(pendingOAuthCallbackUri) {
                     val callback = pendingOAuthCallbackUri ?: return@LaunchedEffect
@@ -413,6 +449,50 @@ class MainActivity : ComponentActivity() {
                         },
                         onCancel = { passwordRecoverySession = null }
                     )
+                    activeSession != null && mfaGateState.checking -> Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            CircularProgressIndicator()
+                            Text("Проверяем второй фактор безопасности…", color = PulseMuted, fontSize = 12.sp)
+                        }
+                    }
+                    activeSession != null && mfaGateState.error != null -> MfaGateUnavailableScreen(
+                        error = mfaGateState.error.orEmpty(),
+                        onRetry = { mfaCheckRevision += 1 },
+                        onSignOut = {
+                            scope.launch {
+                                SessionRefreshCoordinator.clearSession(sessionStore, deleteKey = true)
+                                session = null
+                                gateway.signOut(activeSession)
+                            }
+                        }
+                    )
+                    activeSession != null && mfaGateState.required -> PulseMfaChallengeScreen(
+                        gateway = gateway,
+                        session = activeSession,
+                        factors = mfaGateState.factors,
+                        onVerified = { upgraded ->
+                            scope.launch {
+                                if (SessionRefreshCoordinator.persistSession(sessionStore, upgraded)) {
+                                    session = upgraded
+                                } else {
+                                    mfaGateState = MfaGateUiState(
+                                        checking = false,
+                                        error = "Не удалось безопасно сохранить сессию после MFA. Войдите заново."
+                                    )
+                                }
+                            }
+                        },
+                        onSignOut = {
+                            scope.launch {
+                                SessionRefreshCoordinator.clearSession(sessionStore, deleteKey = true)
+                                session = null
+                                gateway.signOut(activeSession)
+                            }
+                        }
+                    )
                     activeSession != null -> MessengerApp(
                         store = store,
                         gateway = gateway,
@@ -427,6 +507,9 @@ class MainActivity : ComponentActivity() {
                                 // response arriving later must never recreate this local session.
                                 SessionRefreshCoordinator.clearSession(sessionStore, deleteKey = true)
                                 session = null
+                                if (com.pulse.messenger.security.AppLockStore.isRecoveryRequired(this@MainActivity)) {
+                                    com.pulse.messenger.security.AppLockStore.recoverAfterSignOut(this@MainActivity)
+                                }
                                 gateway.markOffline(activeSession)
                                 if (BuildConfig.FCM_CONFIGURED) {
                                     runCatching {
@@ -619,6 +702,8 @@ private fun MessengerApp(
     var showGroupActivities by remember { mutableStateOf(false) }
     var showGroupTopics by remember { mutableStateOf(false) }
     var showNewChat by remember { mutableStateOf(false) }
+    var showPlatformHub by remember { mutableStateOf(false) }
+    var showBusinessSuite by remember { mutableStateOf(false) }
     LaunchedEffect(initialProfileUsername) {
         if (!initialProfileUsername.isNullOrBlank()) showNewChat = true
     }
@@ -626,6 +711,35 @@ private fun MessengerApp(
     var loadingOlderChatId by remember { mutableStateOf<String?>(null) }
     var hasOlderMessages by remember { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
     val context = androidx.compose.ui.platform.LocalContext.current
+    var appLocked by remember(session?.userId) { mutableStateOf(session?.userId?.let { com.pulse.messenger.security.AppLockStore.isEnabled(context, it) } ?: false) }
+    var hiddenChatsUnlocked by remember(session?.userId) { mutableStateOf(false) }
+    var unlockedHiddenChatIds by remember(session?.userId) { mutableStateOf<Set<String>>(emptySet()) }
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner, session?.userId) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            val userId = session?.userId
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP && userId != null) {
+                // Hidden chats always relock on background, even when the optional global
+                // app lock has been disabled. A per-chat PIN must not remain bypassed.
+                unlockedHiddenChatIds = emptySet()
+                hiddenChatsUnlocked = false
+                if (com.pulse.messenger.security.AppLockStore.isEnabled(context, userId)) {
+                    appLocked = true
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) {
+            context.cacheDir.listFiles()?.filter { file ->
+                file.isFile && (file.name.startsWith("pulse-view-once-") ||
+                    file.name.startsWith("pulse-restore-") || file.name.startsWith("pulse-backup-snapshot-") ||
+                    (file.name.startsWith("pulse-") && file.name.endsWith(".zip")))
+            }?.forEach { runCatching { it.delete() } }
+        }
+    }
     // Seed cloud chat ids from the encrypted inbox before networking starts, so cached
     // conversations remain writable/offline-capable immediately after process restart.
     LaunchedEffect(session?.userId) {
@@ -761,9 +875,12 @@ private fun MessengerApp(
                         val restored = if (archivePreview != null) {
                             val restoreId = java.util.UUID.randomUUID().toString()
                             val snapshotFile = File.createTempFile("pulse-backup-snapshot-", ".json", context.cacheDir)
+                            var stagingUploadAttempted = false
+                            var restoreRequestStarted = false
                             try {
                                 snapshotFile.writeText(backup.toString(), Charsets.UTF_8)
                                 val snapshotPath = "${active.userId}/$restoreId/snapshot.json"
+                                stagingUploadAttempted = true
                                 val snapshotUpload = api.uploadBackupStagingObject(active, snapshotPath, snapshotFile, "application/json")
                                 if (snapshotUpload.error != null) throw IllegalStateException(snapshotUpload.error)
                                 val staged = AccountBackupArchive.stageMedia(
@@ -772,10 +889,26 @@ private fun MessengerApp(
                                     val uploaded = api.uploadBackupStagingObject(active, stagingPath, mediaFile, mime)
                                     if (uploaded.error != null) throw IllegalStateException(uploaded.error)
                                 }
-                                api.restoreFullAccountArchive(active, restoreId, snapshotPath, staged.rows).also { result ->
+                                // Once the server restore RPC starts, preserve the staging folder:
+                                // the Edge Function may have partially committed and needs it for retry cleanup.
+                                restoreRequestStarted = true
+                                var restoreResult = api.restoreFullAccountArchive(active, restoreId, snapshotPath, staged.rows)
+                                // The Edge Function marks explicit failures as retryable in its job ledger.
+                                // Replay once with the same id so the server can clean partial rows safely.
+                                if (restoreResult.value == null && restoreResult.statusCode in 500..599) {
+                                    delay(1_200L)
+                                    restoreResult = api.restoreFullAccountArchive(active, restoreId, snapshotPath, staged.rows)
+                                }
+                                restoreResult.also { result ->
                                     if (result.value == null) throw IllegalStateException(result.error ?: "Полное восстановление архива не выполнено.")
                                 }
-                            } finally { snapshotFile.delete() }
+                            } finally {
+                                snapshotFile.delete()
+                                if (stagingUploadAttempted && !restoreRequestStarted) {
+                                    // Best-effort cleanup for failed snapshot/media upload before restore starts.
+                                    runCatching { api.abortFullAccountRestoreStaging(active, restoreId) }
+                                }
+                            }
                         } else api.restoreAccountData(active, backup)
                         val result = restored.value
                         if (result == null) throw IllegalStateException(restored.error ?: "Восстановление не выполнено.")
@@ -915,12 +1048,66 @@ private fun MessengerApp(
     var attachmentViewOnce by remember { mutableStateOf(false) }
     var viewOnceTempFile by remember { mutableStateOf<File?>(null) }
     var viewOnceViewerActive by remember { mutableStateOf(false) }
+    var viewOnceContentPresented by remember { mutableStateOf(false) }
+    var pendingViewOnceCompletion by remember { mutableStateOf<PendingViewOnceCompletion?>(null) }
+    var viewOnceCompletionJob by remember { mutableStateOf<Job?>(null) }
     var attachmentUploadBusy by remember { mutableStateOf(false) }
     var isRecordingVoice by remember { mutableStateOf(false) }
     var voiceRecorder by remember { mutableStateOf<MediaRecorder?>(null) }
     var voiceOutputFile by remember { mutableStateOf<File?>(null) }
     var mediaViewer by remember { mutableStateOf<MediaViewerContent?>(null) }
     var mediaViewerTempFile by remember { mutableStateOf<File?>(null) }
+    val finishViewOnceViewer: () -> Unit = {
+        if (viewOnceViewerActive) {
+            // If content never decoded/rendered, release the exact claim so an interrupted
+            // preview does not consume the recipient's only opening. Once shown, keep the
+            // completion retry job alive even if the viewer is dismissed.
+            val pending = pendingViewOnceCompletion
+            if (!viewOnceContentPresented && pending != null) {
+                pendingViewOnceCompletion = null
+                scope.launch { runCatching { pending.gateway.releaseViewOnceClaim(pending.session, pending.messageId, pending.leaseToken) } }
+            }
+            viewOnceViewerActive = false
+            viewOnceContentPresented = false
+            viewOnceTempFile?.let { runCatching { it.delete() } }
+            viewOnceTempFile = null
+        }
+    }
+    val markViewOnceContentPresented: () -> Unit = {
+        if (!viewOnceContentPresented) {
+            viewOnceContentPresented = true
+            val pending = pendingViewOnceCompletion
+            if (pending != null && viewOnceCompletionJob?.isActive != true) {
+                viewOnceCompletionJob = scope.launch {
+                    var lastError = "Не удалось подтвердить просмотр на сервере."
+                    val retryDelays = listOf(0L, 1_500L, 4_000L, 10_000L)
+                    for (waitMillis in retryDelays) {
+                        if (waitMillis > 0) delay(waitMillis)
+                        val completed = runCatching {
+                            pending.gateway.completeViewOnceMessage(pending.session, pending.messageId, pending.leaseToken)
+                        }.getOrNull()
+                        if (completed?.error == null && completed?.value != null) {
+                            if (pendingViewOnceCompletion == pending) pendingViewOnceCompletion = null
+                            return@launch
+                        }
+                        lastError = completed?.error ?: "Нет подтверждения от сервера."
+                    }
+                    Toast.makeText(context, "Медиа уже показано, но сервер не подтвердил завершение просмотра: $lastError", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner, viewOnceViewerActive) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP && viewOnceViewerActive) {
+                mediaViewer = null
+                finishViewOnceViewer()
+                (context as? Activity)?.window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     var peerTyping by remember(selectedChatId) { mutableStateOf(false) }
     var activeChatSocket by remember { mutableStateOf<WebSocket?>(null) }
     var typingStopJob by remember { mutableStateOf<Job?>(null) }
@@ -1128,6 +1315,52 @@ private fun MessengerApp(
         }
     }
 
+    LaunchedEffect(session?.sessionId) {
+        val active = session ?: return@LaunchedEffect
+        val api = gateway ?: return@LaunchedEffect
+        val installationId = runCatching { com.pulse.messenger.security.DeviceProofKeyStore(context).installationId() }.getOrNull()
+            ?: return@LaunchedEffect
+        var transientFailures = 0
+        while (true) {
+            val proofs = api.listDeviceProofs(active, installationId)
+            val proof = proofs.value?.firstOrNull { it.isCurrent && it.status == "active" }
+            if (proof == null) {
+                if (proofs.error == null) {
+                    activeChatSocket?.close(4001, "device proof revoked")
+                    activeChatSocket = null
+                    onSignOut?.invoke()
+                    break
+                }
+                transientFailures++
+            } else {
+                val heartbeat = api.touchLinkedDevice(active, proof.id)
+                when {
+                    heartbeat.value == true -> transientFailures = 0
+                    heartbeat.value == false -> {
+                        activeChatSocket?.close(4001, "linked device revoked")
+                        activeChatSocket = null
+                        onSignOut?.invoke()
+                        break
+                    }
+                    heartbeat.statusCode == 401 || heartbeat.statusCode == 403 -> {
+                        activeChatSocket?.close(4001, "linked device authorization revoked")
+                        activeChatSocket = null
+                        onSignOut?.invoke()
+                        break
+                    }
+                    else -> transientFailures++
+                }
+            }
+            // Do not keep a potentially revoked Realtime socket alive during a prolonged
+            // inability to verify the device. Retry the auth check, but close live streams.
+            if (transientFailures >= 3) {
+                activeChatSocket?.close(4002, "linked device status cannot be verified")
+                activeChatSocket = null
+            }
+            delay(30_000L)
+        }
+    }
+
     LaunchedEffect(session?.userId, privacyLoaded, showOnlineStatus, showLastSeen) {
         val active = session
         if (active != null && gateway != null && privacyLoaded) {
@@ -1147,12 +1380,13 @@ private fun MessengerApp(
             attachmentUploadBusy = true
             var preparedFile: File? = null
             try {
-                val sourceMime = context.contentResolver.getType(uri) ?: "application/octet-stream"
+                val providerMime = context.contentResolver.getType(uri)
                 val originalName = runCatching {
                     context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
                         if (cursor.moveToFirst()) cursor.getString(0) else null
                     }
                 }.getOrNull()?.takeIf { it.isNotBlank() } ?: "attachment"
+                val sourceMime = MediaPreparation.resolveMimeType(providerMime, originalName)
                 val prepared = when {
                     sourceMime.startsWith("image/") -> MediaPreparation.prepareImage(context, uri)
                     sourceMime.startsWith("video/") -> MediaPreparation.prepareVideo(context, uri)
@@ -1168,12 +1402,18 @@ private fun MessengerApp(
                 val declaredSize = if (prepared != null) prepared.file.length() else try {
                     withContext(Dispatchers.IO) { context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } } ?: -1L
                 } catch (_: Exception) { -1L }
-                if (declaredSize > 30L * 1024L * 1024L) throw IllegalArgumentException("После сжатия файл всё ещё превышает лимит 30 МБ.")
-                val bytes = withContext(Dispatchers.IO) {
-                    if (prepared != null) prepared.file.readBytes()
-                    else context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                } ?: throw IllegalStateException("Не удалось прочитать выбранный файл.")
-                if (bytes.size > 30 * 1024 * 1024) throw IllegalArgumentException("Максимальный размер вложения — 30 МБ.")
+                if (declaredSize > MediaPreparation.MAX_ATTACHMENT_BYTES) throw IllegalArgumentException("После сжатия файл всё ещё превышает лимит 30 МБ.")
+                val bytes = if (prepared != null) {
+                    if (prepared.file.length() > MediaPreparation.MAX_ATTACHMENT_BYTES) {
+                        throw IllegalArgumentException("После подготовки файл превышает лимит 30 МБ.")
+                    }
+                    withContext(Dispatchers.IO) { prepared.file.readBytes() }
+                } else {
+                    MediaPreparation.readUriBytesBounded(context, uri, MediaPreparation.MAX_ATTACHMENT_BYTES)
+                }
+                if (bytes.size.toLong() > MediaPreparation.MAX_ATTACHMENT_BYTES) {
+                    throw IllegalArgumentException("Максимальный размер вложения — 30 МБ.")
+                }
                 val type = when {
                     mime.startsWith("image/") -> "image"
                     mime.startsWith("video/") -> "video"
@@ -1185,7 +1425,7 @@ private fun MessengerApp(
                     clientMessageId = clientId, chatId = chatId, text = "", replyToServerId = null,
                     createdAtEpochMs = System.currentTimeMillis(), attachmentName = fileName,
                     attachmentMimeType = mime, attachmentMessageType = type,
-                    viewOnce = attachmentViewOnce && type in setOf("image", "video", "audio")
+                    viewOnce = attachmentViewOnce && type in setOf("image", "video", "audio", "voice")
                 )
                 withContext(Dispatchers.IO) { outbox.enqueueAttachment(session.userId, queued, bytes) }
                 val preview = when (type) { "image" -> if (queued.viewOnce) "Фото · просмотр один раз" else "Фотография"; "video" -> if (queued.viewOnce) "Видео · просмотр один раз" else "Видео"; "audio" -> if (queued.viewOnce) "Аудио · просмотр один раз" else "Аудио"; else -> fileName }
@@ -1227,28 +1467,36 @@ private fun MessengerApp(
                 val zipped = ByteArrayOutputStream()
                 ZipOutputStream(zipped).use { zip ->
                     uris.forEachIndexed { index, uri ->
-                        val sourceMime = context.contentResolver.getType(uri).orEmpty()
+                        val providerMime = context.contentResolver.getType(uri)
                         val originalName = runCatching {
                             context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
                                 if (cursor.moveToFirst()) cursor.getString(0) else null
                             }
                         }.getOrNull()?.takeIf { it.isNotBlank() } ?: "media_${index + 1}"
+                        val sourceMime = MediaPreparation.resolveMimeType(providerMime, originalName)
                         val prepared = when {
                             sourceMime.startsWith("image/") -> MediaPreparation.prepareImage(context, uri)
                             sourceMime.startsWith("video/") -> MediaPreparation.prepareVideo(context, uri)
-                            else -> throw IllegalArgumentException("Альбомы поддерживают только фото и видео.")
+                            else -> throw IllegalArgumentException("Альбомы поддерживают только фото и видео поддерживаемых Android форматов.")
                         }
                         temporaryFiles += prepared.file
                         val ext = if (prepared.mimeType == "image/jpeg") "jpg" else "mp4"
                         val safeName = originalName.substringBeforeLast('.', "media_${index + 1}").replace(Regex("[^\\p{L}\\p{N}._-]"), "_").take(60)
+                        if (prepared.file.length() > MediaPreparation.MAX_ATTACHMENT_BYTES ||
+                            zipped.size().toLong() + prepared.file.length() > MediaPreparation.MAX_ATTACHMENT_BYTES) {
+                            throw IllegalArgumentException("Суммарный размер альбома превышает лимит 30 МБ.")
+                        }
                         val bytes = withContext(Dispatchers.IO) { prepared.file.readBytes() }
+                        if (zipped.size().toLong() + bytes.size.toLong() > MediaPreparation.MAX_ATTACHMENT_BYTES) {
+                            throw IllegalArgumentException("Суммарный размер альбома превышает лимит 30 МБ.")
+                        }
                         zip.putNextEntry(ZipEntry("${index + 1}_${safeName}.$ext"))
                         zip.write(bytes)
                         zip.closeEntry()
                     }
                 }
                 val archive = zipped.toByteArray()
-                if (archive.size > 30 * 1024 * 1024) throw IllegalArgumentException("Сжатый альбом превышает лимит 30 МБ.")
+                if (archive.size.toLong() > MediaPreparation.MAX_ATTACHMENT_BYTES) throw IllegalArgumentException("Сжатый альбом превышает лимит 30 МБ.")
                 val clientId = UUID.randomUUID().toString()
                 val queued = PendingTextMessage(
                     clientMessageId = clientId, chatId = chatId, text = "", replyToServerId = null,
@@ -1482,6 +1730,87 @@ private fun MessengerApp(
         )
     }
 
+    suspend fun refreshCloudChatSafely(activeSession: SupabaseSession, chatId: String, markRead: Boolean) {
+        val api = gateway ?: return
+        val result = api.loadMessages(activeSession, chatId)
+        if (result.statusCode == 409) {
+            // The server activated E2E since the last inbox snapshot. Purge old plaintext
+            // before rendering any result from the previously cached conversation.
+            val cachedBeforePurge = withContext(Dispatchers.IO) {
+                conversationCache.loadMessages(activeSession.userId, chatId)
+            }
+            val paths = cachedBeforePurge.flatMap { message ->
+                (message.attachments + listOfNotNull(message.attachment)).map { it.storagePath }
+            }.toSet()
+            withContext(Dispatchers.IO) {
+                conversationCache.clearChat(activeSession.userId, chatId)
+                mediaCache.clearStoragePaths(paths)
+            }
+            chats = chats.map { current ->
+                if (current.id == chatId) current.copy(
+                    isE2EProtected = true,
+                    isSecurityStateVerified = true,
+                    messages = emptyList(),
+                    lastMessage = "Сообщения защищены E2E",
+                    unread = 0
+                ) else current
+            }
+            withContext(Dispatchers.IO) { conversationCache.saveInbox(activeSession.userId, chats) }
+            return
+        }
+
+        val remoteMessages = result.value
+        if (remoteMessages == null) {
+            // An offline cache is not enough to prove the latest E2E state: hide it until
+            // an authenticated server read succeeds again.
+            chats = chats.map { current ->
+                if (current.id == chatId) current.copy(
+                    isSecurityStateVerified = false,
+                    messages = emptyList(),
+                    lastMessage = "Подключитесь к сети для проверки безопасности",
+                    unread = 0,
+                    online = false
+                ) else current
+            }
+            withContext(Dispatchers.IO) { conversationCache.saveInbox(activeSession.userId, chats) }
+            return
+        }
+
+        val cacheMerged = withContext(Dispatchers.IO) {
+            conversationCache.mergeMessages(activeSession.userId, chatId, remoteMessages)
+        }
+        val queued = withContext(Dispatchers.IO) {
+            outbox.pending(activeSession.userId).filter {
+                it.chatId == chatId && it.lastError?.startsWith("E2E_BLOCKED:") != true
+            }
+        }
+        val merged = mergeMessageWindow(cacheMerged, queued.map { it.toPendingMessageUi() })
+        hasOlderMessages = hasOlderMessages + (chatId to (remoteMessages.size >= 50))
+        chats = chats.map { current ->
+            if (current.id == chatId) current.copy(
+                isE2EProtected = false,
+                isSecurityStateVerified = true,
+                messages = merged,
+                lastMessage = merged.lastOrNull()?.text ?: "Нет сообщений",
+                time = merged.lastOrNull()?.time ?: current.time
+            ) else current
+        }
+        withContext(Dispatchers.IO) { conversationCache.saveInbox(activeSession.userId, chats) }
+
+        if (markRead) {
+            val readResult = api.markChatRead(activeSession, chatId)
+            if (com.pulse.messenger.data.OutboxRetryPolicy.isRetryableNetworkError(readResult.error)) {
+                withContext(Dispatchers.IO) {
+                    outbox.enqueueMutation(activeSession.userId, com.pulse.messenger.data.PendingChatMutation(
+                        operationId = java.util.UUID.randomUUID().toString(), kind = "read_chat", chatId = chatId
+                    ))
+                }
+                OutboxSyncWorker.enqueue(context)
+            }
+        }
+    }
+
+
     LaunchedEffect(chats, session?.userId) {
         if (session == null) store.saveChats(chats)
     }
@@ -1509,7 +1838,7 @@ private fun MessengerApp(
                     conversationCache.saveInbox(active.userId, remoteChats)
                     conversationCache.hydrateChats(active.userId, remoteChats)
                 }
-                val pending = withContext(Dispatchers.IO) { outbox.pending(active.userId) }
+                val pending = withContext(Dispatchers.IO) { outbox.pending(active.userId).filter { it.lastError?.startsWith("E2E_BLOCKED:") != true } }
                 chats = mergePendingOutbox(hydrated, pending)
                 conversationCache.saveInbox(active.userId, chats)
                 cloudChatIds = remoteChats.map { it.id }.toSet()
@@ -1528,121 +1857,69 @@ private fun MessengerApp(
         var lastChatRefreshAt = 0L
         while (true) {
             delay(15_000L)
-            val pending = withContext(Dispatchers.IO) { outbox.pending(active.userId) }
             val currentChatId = selectedChatId
             if (currentChatId != null && currentChatId in cloudChatIds) {
-                val latest = gateway.loadMessages(active, currentChatId).value
-                if (latest != null) {
-                    val cachedMerged = withContext(Dispatchers.IO) { conversationCache.mergeMessages(active.userId, currentChatId, latest) }
-                    chats = chats.map { current ->
-                        if (current.id == currentChatId) {
-                            val merged = mergeMessageWindow(current.messages, cachedMerged + pending
-                                .filter { it.chatId == currentChatId }
-                                .map { it.toPendingMessageUi() })
-                            val last = merged.lastOrNull()
-                            current.copy(messages = merged, lastMessage = last?.text ?: current.lastMessage, time = last?.time ?: current.time)
-                        } else current
-                    }
-                    withContext(Dispatchers.IO) { conversationCache.saveInbox(active.userId, chats) }
-                }
+                refreshCloudChatSafely(active, currentChatId, markRead = false)
             }
             if (System.currentTimeMillis() - lastChatRefreshAt >= 30_000L) {
                 lastChatRefreshAt = System.currentTimeMillis()
-                gateway.loadChats(active).value?.let { remoteChats ->
+                val refreshedInbox = gateway.loadChats(active)
+                if (refreshedInbox.value != null) {
+                    val remoteChats = refreshedInbox.value.orEmpty()
                     val hydrated = withContext(Dispatchers.IO) {
                         conversationCache.saveInbox(active.userId, remoteChats)
                         conversationCache.hydrateChats(active.userId, remoteChats)
                     }
-                    val latestPending = withContext(Dispatchers.IO) { outbox.pending(active.userId) }
+                    val latestPending = withContext(Dispatchers.IO) { outbox.pending(active.userId).filter { it.lastError?.startsWith("E2E_BLOCKED:") != true } }
                     chats = mergePendingOutbox(hydrated, latestPending)
                     withContext(Dispatchers.IO) { conversationCache.saveInbox(active.userId, chats) }
                     cloudChatIds = remoteChats.map { it.id }.toSet()
-                }
-            }
-        }
-    }
-
-    LaunchedEffect(selectedChatId, session?.userId, cloudChatIds) {
-        val chatId = selectedChatId
-        if (gateway != null && session != null && chatId != null && chatId in cloudChatIds) {
-            val readResult = gateway.markChatRead(session, chatId)
-            if (com.pulse.messenger.data.OutboxRetryPolicy.isRetryableNetworkError(readResult.error)) {
-                withContext(Dispatchers.IO) {
-                    outbox.enqueueMutation(session.userId, com.pulse.messenger.data.PendingChatMutation(
-                        operationId = java.util.UUID.randomUUID().toString(), kind = "read_chat", chatId = chatId
-                    ))
-                }
-                OutboxSyncWorker.enqueue(context)
-            }
-            val cached = withContext(Dispatchers.IO) { conversationCache.loadMessages(session.userId, chatId) }
-            if (cached.isNotEmpty()) {
-                chats = chats.map { chat -> if (chat.id == chatId && chat.messages.isEmpty()) chat.copy(messages = cached) else chat }
-            }
-            val result = gateway.loadMessages(session, chatId)
-            result.value?.let { remoteMessages ->
-                val cacheMerged = withContext(Dispatchers.IO) { conversationCache.mergeMessages(session.userId, chatId, remoteMessages) }
-                hasOlderMessages = hasOlderMessages + (chatId to (remoteMessages.size >= 50))
-                chats = chats.map { chat ->
-                    if (chat.id == chatId) {
-                        val last = remoteMessages.lastOrNull()
-                        val queued = withContext(Dispatchers.IO) { outbox.pending(session.userId).filter { it.chatId == chatId } }
-                        val merged = mergeMessageWindow(cacheMerged, queued.map { it.toPendingMessageUi() })
-                        chat.copy(
-                            messages = merged,
-                            lastMessage = merged.lastOrNull()?.text ?: "Нет сообщений",
-                            time = merged.lastOrNull()?.time ?: chat.time
-                        )
-                    } else chat
-                }
-            }
-            result.error?.let { error ->
-                Toast.makeText(context, "Не удалось загрузить историю: $error", Toast.LENGTH_LONG).show()
-            }
-        }
-    }
-
-    DisposableEffect(selectedChatId, session?.accessToken, cloudChatIds) {
-        val chatId = selectedChatId
-        val socket = if (gateway != null && session != null && chatId != null && chatId in cloudChatIds) {
-            gateway.observeChatMessages(session, chatId, onIncoming = { message ->
-                mainHandler.post {
+                } else {
+                    // A previously verified cache is no longer sufficient after a failed
+                    // server revalidation. Hide previews/history until the authenticated state
+                    // check succeeds again; do not assume offline means non-E2E.
                     chats = chats.map { chat ->
-                        if (chat.id == chatId) {
-                            val merged = mergeMessageWindow(chat.messages, listOf(message))
-                            chat.copy(
-                                messages = merged,
-                                lastMessage = message.text.ifBlank { "Новое вложение" },
-                                time = message.time
-                            )
-                        } else chat
+                        if (chat.id in cloudChatIds) chat.copy(
+                            isSecurityStateVerified = false,
+                            messages = emptyList(),
+                            lastMessage = "Подключитесь к сети для проверки безопасности",
+                            unread = 0,
+                            online = false
+                        ) else chat
                     }
-                    scope.launch {
-                        withContext(Dispatchers.IO) { conversationCache.mergeMessages(session.userId, chatId, listOf(message)) }
-                        val readResult = gateway.markChatRead(session, chatId)
-                        if (com.pulse.messenger.data.OutboxRetryPolicy.isRetryableNetworkError(readResult.error)) {
-                            withContext(Dispatchers.IO) {
-                                outbox.enqueueMutation(session.userId, com.pulse.messenger.data.PendingChatMutation(
-                                    operationId = java.util.UUID.randomUUID().toString(), kind = "read_chat", chatId = chatId
-                                ))
-                            }
-                            OutboxSyncWorker.enqueue(context)
-                        }
-                        if (message.messageType != "text") delay(650)
-                        val refreshedMessages = gateway.loadMessages(session, chatId).value
-                        if (refreshedMessages != null) {
-                            val cacheMerged = withContext(Dispatchers.IO) { conversationCache.mergeMessages(session.userId, chatId, refreshedMessages) }
-                            chats = chats.map { chat -> if (chat.id == chatId) chat.copy(messages = mergeMessageWindow(chat.messages, cacheMerged)) else chat }
-                        }
-                    }
+                    withContext(Dispatchers.IO) { conversationCache.saveInbox(active.userId, chats) }
+                }
+            }
+        }
+    }
+
+    // A cached inbox is locked until the authenticated server response confirms the current
+    // E2E state. This prevents a stale pre-activation plaintext preview from being reopened offline.
+    val selectedChatIsE2EProtected = chats.firstOrNull { it.id == selectedChatId }?.let {
+        it.isE2EProtected || !it.isSecurityStateVerified
+    } == true
+
+    LaunchedEffect(selectedChatId, session?.userId, cloudChatIds, selectedChatIsE2EProtected) {
+        val active = session
+        val chatId = selectedChatId
+        if (gateway != null && active != null && chatId != null && chatId in cloudChatIds && !selectedChatIsE2EProtected) {
+            refreshCloudChatSafely(active, chatId, markRead = true)
+        }
+    }
+
+    DisposableEffect(selectedChatId, session?.accessToken, cloudChatIds, selectedChatIsE2EProtected) {
+        val chatId = selectedChatId
+        val socket = if (gateway != null && session != null && chatId != null && chatId in cloudChatIds && !selectedChatIsE2EProtected) {
+            gateway.observeChatMessages(session, chatId, onIncoming = { message ->
+                // Realtime event payloads are not rendered directly. The guarded REST read
+                // checks current E2E status before any message body enters UI or local cache.
+                scope.launch {
+                    if (message.messageType != "text") delay(650)
+                    refreshCloudChatSafely(session, chatId, markRead = true)
                 }
             }, onReceiptsChanged = {
-                mainHandler.post {
-                    scope.launch {
-                        val refreshedMessages = gateway.loadMessages(session, chatId).value
-                        if (refreshedMessages != null) {
-                            chats = chats.map { chat -> if (chat.id == chatId) chat.copy(messages = mergeMessageWindow(chat.messages, refreshedMessages)) else chat }
-                        }
-                    }
+                scope.launch {
+                    refreshCloudChatSafely(session, chatId, markRead = false)
                 }
             }, onTyping = { typing ->
                 mainHandler.post { peerTyping = typing }
@@ -1683,6 +1960,17 @@ private fun MessengerApp(
     }
 
     val selectedChat = chats.firstOrNull { it.id == selectedChatId }
+    androidx.compose.runtime.DisposableEffect(selectedChat?.id, selectedChat?.hidden, mediaViewer?.ephemeral, viewOnceViewerActive) {
+        val window = (context as? Activity)?.window
+        val secureContent = selectedChat?.hidden == true || mediaViewer?.ephemeral == true || viewOnceViewerActive
+        if (secureContent) window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        else window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        onDispose {
+            // Re-evaluate the secure flag on every state transition; never leave it
+            // permanently set or clear it while protected content is still visible.
+            if (secureContent) window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        }
+    }
 
     Scaffold(
         containerColor = PulseBackground,
@@ -1703,6 +1991,7 @@ private fun MessengerApp(
                                         MainTab.CHATS -> Icons.Default.Chat
                                         MainTab.FEED -> Icons.Default.Home
                                         MainTab.CHANNELS -> Icons.Default.Groups
+                                        MainTab.MUSIC -> Icons.Default.MusicNote
                                         MainTab.NOTIFICATIONS -> Icons.Default.Notifications
                                         MainTab.CONTACTS -> Icons.Default.Contacts
                                         MainTab.CALLS -> Icons.Default.Call
@@ -1785,6 +2074,13 @@ private fun MessengerApp(
                         scope.launch { gateway.loadChats(session).value?.let { chats = it } }
                     }
                 )
+            } else if (selectedChat != null && selectedChat.hidden && selectedChat.id !in unlockedHiddenChatIds && session != null) {
+                com.pulse.messenger.security.HiddenChatVaultOverlay(
+                    userId = session.userId,
+                    chatId = selectedChat.id,
+                    chatTitle = selectedChat.title,
+                    onUnlocked = { unlockedHiddenChatIds = unlockedHiddenChatIds + selectedChat.id }
+                )
             } else if (selectedChat != null) {
                 ChatScreen(
                     chat = selectedChat,
@@ -1838,14 +2134,20 @@ private fun MessengerApp(
                             Toast.makeText(context, "Стикеры доступны в облачных чатах.", Toast.LENGTH_LONG).show()
                         } else {
                             scope.launch {
-                                val sent = activeGateway.sendStickerMessage(activeSession, selectedChat.id, sticker)
+                                val sent = if (sticker.startsWith("pulse-gif-url:")) {
+                                    activeGateway.sendGifFromUrl(activeSession, selectedChat.id, sticker.removePrefix("pulse-gif-url:"))
+                                } else activeGateway.sendStickerMessage(activeSession, selectedChat.id, sticker)
                                 val message = sent.value
                                 if (message != null) {
                                     chats = chats.map { current ->
-                                        if (current.id == selectedChat.id) current.copy(lastMessage = if (sticker.startsWith("pulse-sticker:")) "Стикер" else "Стикер $sticker", time = message.time, messages = current.messages + message)
+                                        if (current.id == selectedChat.id) current.copy(lastMessage = when {
+                                            sticker.startsWith("pulse-gif-url:") -> "GIF"
+                                            sticker.startsWith("pulse-sticker:") -> "Стикер"
+                                            else -> "Стикер $sticker"
+                                        }, time = message.time, messages = current.messages + message)
                                         else current
                                     }
-                                } else Toast.makeText(context, sent.error ?: "Не удалось отправить стикер.", Toast.LENGTH_LONG).show()
+                                } else Toast.makeText(context, sent.error ?: "Не удалось отправить стикер/GIF.", Toast.LENGTH_LONG).show()
                             }
                         }
                     },
@@ -2245,17 +2547,45 @@ private fun MessengerApp(
                         if (api == null || active == null || messageId.isNullOrBlank()) {
                             Toast.makeText(context, "Одноразовое медиа недоступно.", Toast.LENGTH_LONG).show()
                         } else scope.launch {
+                            var acquiredLease: String? = null
+                            var openedFile: File? = null
                             try {
                                 val claimed = api.claimViewOnceMessage(active, messageId)
-                                if (claimed.value == null) error(claimed.error ?: "Просмотр уже использован.")
-                                val downloaded = api.downloadViewOnceToTempFile(active, attachment.storagePath, attachment.fileName, context.cacheDir)
+                                val claim = claimed.value ?: error(claimed.error ?: "Просмотр уже использован.")
+                                acquiredLease = claim.leaseToken
+                                val downloaded = api.downloadViewOnceToTempFile(
+                                    active, messageId, acquiredLease, attachment.storagePath, attachment.fileName, context.cacheDir
+                                )
                                 val file = downloaded.value ?: error(downloaded.error ?: "Не удалось загрузить одноразовый файл.")
+                                openedFile = file
+                                // Open the viewer first and wait for an actual Compose frame. A crash
+                                // during claim/download does not burn the view; only a successfully
+                                // displayed file is committed by the lease-fenced RPC.
                                 viewOnceTempFile?.delete()
+                                viewOnceContentPresented = false
                                 viewOnceTempFile = file
                                 viewOnceViewerActive = true
                                 (context as? Activity)?.window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
-                                mediaViewer = MediaViewerContent(Uri.fromFile(file).toString(), attachment.fileName, attachment.mimeType)
+                                if (claim.status == "claimed") {
+                                    pendingViewOnceCompletion = PendingViewOnceCompletion(api, active, messageId, requireNotNull(acquiredLease))
+                                    acquiredLease = null // ownership transferred to the viewer lifecycle
+                                }
+                                mediaViewer = MediaViewerContent(Uri.fromFile(file).toString(), attachment.fileName, attachment.mimeType, ephemeral = true)
                             } catch (error: Exception) {
+                                if (acquiredLease != null) {
+                                    // A network/download failure must not permanently consume the
+                                    // one-time opening. The server releases only this exact lease.
+                                    runCatching { api.releaseViewOnceClaim(active, messageId, acquiredLease) }
+                                }
+                                openedFile?.let { file ->
+                                    if (viewOnceTempFile == file) {
+                                        mediaViewer = null
+                                        finishViewOnceViewer()
+                                    } else {
+                                        runCatching { file.delete() }
+                                    }
+                                }
+                                if (error is CancellationException) throw error
                                 Toast.makeText(context, error.message ?: "Не удалось открыть одноразовое медиа.", Toast.LENGTH_LONG).show()
                             }
                         }
@@ -2289,20 +2619,27 @@ private fun MessengerApp(
                 when (currentTab) {
                     MainTab.CHATS -> ChatListScreen(
                         chats = chats,
+                        userId = session?.userId,
+                        hiddenAccessGranted = hiddenChatsUnlocked,
+                        onHiddenUnlocked = { hiddenChatsUnlocked = true },
                         onOpen = { selectedChatId = it.id },
                         onNewChat = { showNewChat = true },
                         onGlobalSearch = { showGlobalSearch = true },
-                        onUpdateSettings = { chat, archived, favorite, folderName, pinned ->
-                            val updated = chat.copy(archived = archived, favorite = favorite, folderName = folderName, pinned = pinned)
+                        onUpdateSettings = { chat, archived, favorite, folderName, pinned, hidden, hideNotificationContent ->
+                            val updated = chat.copy(archived = archived, favorite = favorite, folderName = folderName, pinned = pinned, hidden = hidden, hideNotificationContent = hideNotificationContent)
                             if (session != null && gateway != null) {
                                 scope.launch {
-                                    val saved = gateway.updateChatUserSettings(session, chat.id, archived, favorite, folderName, pinned)
+                                    val saved = gateway.updateChatUserSettings(session, chat.id, archived, favorite, folderName, pinned, hidden, hideNotificationContent)
                                     if (saved.error == null) {
                                         chats = chats.map { if (it.id == chat.id) updated else it }
                                     } else if (isRetryableNetworkError(saved.error)) {
                                         withContext(Dispatchers.IO) { outbox.enqueueMutation(session.userId, PendingChatMutation(
                                             operationId = java.util.UUID.randomUUID().toString(), kind = "chat_settings", chatId = chat.id,
                                             archived = archived, favorite = favorite, folderName = folderName, pinned = pinned,
+                                            hidden = hidden, hideNotificationContent = hideNotificationContent,
+                                            payloadJson = org.json.JSONObject().put("is_archived", archived).put("is_favorite", favorite)
+                                                .put("folder_name", folderName).put("is_pinned", pinned).put("is_hidden", hidden)
+                                                .put("hide_notification_content", hideNotificationContent).toString(),
                                             baseRevision = chat.syncRevision
                                         )) }
                                         chats = chats.map { if (it.id == chat.id) updated else it }
@@ -2332,6 +2669,14 @@ private fun MessengerApp(
                         Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
                             Text("Социальная лента", color = PulseInk, fontSize = 23.sp, fontWeight = FontWeight.Bold)
                             Text("Войдите в облачный аккаунт, чтобы публиковать записи и видеть ленту.", color = PulseMuted, modifier = Modifier.padding(top = 8.dp))
+                        }
+                    }
+                    MainTab.MUSIC -> if (session != null && gateway != null) {
+                        com.pulse.messenger.music.MusicLibraryScreen(gateway, session)
+                    } else {
+                        Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text("Музыкальная библиотека", color = PulseInk, fontSize = 23.sp, fontWeight = FontWeight.Bold)
+                            Text("Войдите в облачный аккаунт, чтобы хранить и синхронизировать личную аудиотеку.", color = PulseMuted, modifier = Modifier.padding(top = 8.dp))
                         }
                     }
                     MainTab.NOTIFICATIONS -> if (session != null && gateway != null) {
@@ -2402,7 +2747,30 @@ private fun MessengerApp(
                         isCloud = session != null,
                         onCall = { item -> requestOutgoingCall(item.peerUserId, item.peerName, item.isVideo) }
                     )
-                    MainTab.PROFILE -> ProfileScreen(
+                    MainTab.PROFILE -> if (showBusinessSuite && gateway != null && session != null) {
+                        BusinessSuiteScreen(
+                            gateway = gateway,
+                            session = session,
+                            onBack = { showBusinessSuite = false }
+                        )
+                    } else if (showPlatformHub && gateway != null && session != null) {
+                        PlatformHubScreen(
+                            gateway = gateway,
+                            session = session,
+                            chats = chats,
+                            deviceProofs = deviceProofs,
+                            onBack = { showPlatformHub = false },
+                            onOpenChat = { chatId ->
+                                if (chats.any { it.id == chatId }) {
+                                    selectedChatId = chatId
+                                    currentTab = MainTab.CHATS
+                                    showPlatformHub = false
+                                } else Toast.makeText(context, "Чат недоступен или вы больше не участник.", Toast.LENGTH_LONG).show()
+                            }
+                        )
+                    } else ProfileScreen(
+                        onOpenPlatformHub = { showPlatformHub = true; showBusinessSuite = false },
+                        onOpenBusinessSuite = { showBusinessSuite = true; showPlatformHub = false },
                         email = session?.email,
                         isCloudAccount = session != null,
                         profile = ownProfile,
@@ -2496,6 +2864,16 @@ private fun MessengerApp(
                             }
                         },
                         passkeys = passkeys,
+                        mfaGateway = gateway,
+                        mfaSession = session,
+                        onMfaSessionUpdated = { upgraded ->
+                            scope.launch {
+                                if (SessionRefreshCoordinator.persistSession(sessionStore, upgraded)) {
+                                    session = upgraded
+                                    Toast.makeText(context, "Уровень MFA обновлён (aal2).", Toast.LENGTH_SHORT).show()
+                                } else Toast.makeText(context, "Не удалось сохранить обновлённую MFA-сессию.", Toast.LENGTH_LONG).show()
+                            }
+                        },
                         authSessions = authSessions,
                         authSessionsError = authSessionsError,
                         deviceProofs = deviceProofs,
@@ -2698,15 +3076,19 @@ private fun MessengerApp(
     }
 
     mediaViewer?.let { content ->
-        AttachmentViewerDialog(content = content, onDismiss = {
-            mediaViewer = null
-            mediaViewerTempFile?.let { mediaCache.deletePlaintextTemp(it) }
-            mediaViewerTempFile = null
-            if (viewOnceViewerActive) {
-                (context as? Activity)?.window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
-                viewOnceTempFile?.delete(); viewOnceTempFile = null; viewOnceViewerActive = false
-            }
-        })
+        AttachmentViewerDialog(
+            content = content,
+            onDismiss = {
+                mediaViewer = null
+                mediaViewerTempFile?.let { mediaCache.deletePlaintextTemp(it) }
+                mediaViewerTempFile = null
+                if (viewOnceViewerActive) {
+                    (context as? Activity)?.window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                    finishViewOnceViewer()
+                }
+            },
+            onContentPresented = { if (content.ephemeral) markViewOnceContentPresented() }
+        )
     }
 
     if (showNewChat) {
@@ -2805,18 +3187,55 @@ private fun MessengerApp(
             confirmButton = { TextButton(onClick = { forwardMessage = null }) { Text("Закрыть") } }
         )
     }
+
+    if (appLocked && session != null) {
+        Box(Modifier.fillMaxSize().zIndex(1000f)) {
+            com.pulse.messenger.security.AppLockOverlay(
+                session.userId,
+                onUnlocked = { appLocked = false },
+                onRecoverySignOut = { onSignOut?.invoke() }
+            )
+        }
+    }
 }
 
 
 private data class MediaViewerContent(
     val url: String,
     val title: String,
-    val mimeType: String
+    val mimeType: String,
+    val ephemeral: Boolean = false
+)
+
+private data class PendingViewOnceCompletion(
+    val gateway: SupabaseGateway,
+    val session: SupabaseSession,
+    val messageId: String,
+    val leaseToken: String
 )
 
 @Composable
-private fun AttachmentViewerDialog(content: MediaViewerContent, onDismiss: () -> Unit) {
+private fun AttachmentViewerDialog(
+    content: MediaViewerContent,
+    onDismiss: () -> Unit,
+    onContentPresented: () -> Unit = {}
+) {
     val context = androidx.compose.ui.platform.LocalContext.current
+    var contentWasPresented by remember(content.url) { mutableStateOf(false) }
+    val reportContentPresented: () -> Unit = {
+        if (!contentWasPresented) {
+            contentWasPresented = true
+            onContentPresented()
+        }
+    }
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner, content.ephemeral) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (content.ephemeral && event == androidx.lifecycle.Lifecycle.Event.ON_STOP) onDismiss()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     val isImage = content.mimeType.startsWith("image/")
     val player = remember(content.url, content.mimeType) {
         if (isImage) null else ExoPlayer.Builder(context).build().apply {
@@ -2824,8 +3243,20 @@ private fun AttachmentViewerDialog(content: MediaViewerContent, onDismiss: () ->
             prepare()
         }
     }
-    DisposableEffect(player) {
-        onDispose { player?.release() }
+    DisposableEffect(player, content.url, content.mimeType) {
+        val listener = object : androidx.media3.common.Player.Listener {
+            override fun onRenderedFirstFrame() {
+                reportContentPresented()
+            }
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (isPlaying && content.mimeType.startsWith("audio/")) reportContentPresented()
+            }
+        }
+        player?.addListener(listener)
+        onDispose {
+            player?.removeListener(listener)
+            player?.release()
+        }
     }
     Dialog(onDismissRequest = onDismiss) {
         Surface(
@@ -2849,10 +3280,13 @@ private fun AttachmentViewerDialog(content: MediaViewerContent, onDismiss: () ->
                 }
                 if (isImage) {
                     AsyncImage(
-                        model = content.url,
+                        model = if (content.ephemeral) coil.request.ImageRequest.Builder(context).data(content.url)
+                            .memoryCachePolicy(coil.request.CachePolicy.DISABLED).diskCachePolicy(coil.request.CachePolicy.DISABLED)
+                            .networkCachePolicy(coil.request.CachePolicy.DISABLED).build() else content.url,
                         contentDescription = content.title,
                         contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxWidth().height(480.dp)
+                        modifier = Modifier.fillMaxWidth().height(480.dp),
+                        onSuccess = { reportContentPresented() }
                     )
                 } else {
                     val activePlayer = requireNotNull(player)
@@ -2907,6 +3341,13 @@ private fun ChannelsScreen(gateway: SupabaseGateway, session: SupabaseSession) {
     var channelAdminActions by remember { mutableStateOf<List<ChannelAdminActionUi>>(emptyList()) }
     var showAdminActionsDialog by remember { mutableStateOf(false) }
     var scheduleBusy by remember { mutableStateOf(false) }
+    var channelSubscriptionTarget by remember { mutableStateOf<ChannelUi?>(null) }
+    var channelSubscriptionTiers by remember { mutableStateOf<List<ChannelSubscriptionTierUi>>(emptyList()) }
+    var showChannelSubscriptionDialog by remember { mutableStateOf(false) }
+    var newChannelTierTitle by remember { mutableStateOf("") }
+    var newChannelTierDescription by remember { mutableStateOf("") }
+    var newChannelTierPrice by remember { mutableStateOf("4.99") }
+    var newChannelTierInterval by remember { mutableStateOf("month") }
     val channelImagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
         if (uris.isNotEmpty()) scope.launch {
             if (channelMediaDrafts.any { it.mimeType.startsWith("video/") }) { error = "Видео публикуется отдельным постом. Уберите его перед добавлением фото."; return@launch }
@@ -2981,7 +3422,25 @@ private fun ChannelsScreen(gateway: SupabaseGateway, session: SupabaseSession) {
             Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth().padding(top = 10.dp)) {
                 Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(privateInviteCode, { privateInviteCode = it.take(20).uppercase() }, modifier = Modifier.weight(1f), singleLine = true, label = { Text("Код приглашения") })
-                    TextButton(onClick = { scope.launch { val result = gateway.joinChannelByInvite(session, privateInviteCode); if (result.value != null) { privateInviteCode = ""; refreshChannels() } else error = result.error } }, enabled = privateInviteCode.length >= 8) { Text("Вступить") }
+                    TextButton(onClick = {
+                        scope.launch {
+                            val resolved = gateway.resolveChannelInvite(session, privateInviteCode)
+                            val target = resolved.value
+                            if (target == null) error = resolved.error
+                            else if (target.subscriptionRequired && !target.isMember) {
+                                val tiers = gateway.loadChannelSubscriptionTiers(session, target.channelId)
+                                if (tiers.value.isNullOrEmpty()) error = tiers.error ?: "У канала пока нет действующих тарифов."
+                                else {
+                                    channelSubscriptionTarget = ChannelUi(target.channelId, target.title, target.description, "Автор", false, 0, false, true, true)
+                                    channelSubscriptionTiers = tiers.value.orEmpty()
+                                    showChannelSubscriptionDialog = true
+                                }
+                            } else {
+                                val joined = gateway.joinChannelByInvite(session, privateInviteCode)
+                                if (joined.value != null) { privateInviteCode = ""; refreshChannels() } else error = joined.error
+                            }
+                        }
+                    }, enabled = privateInviteCode.length >= 8) { Text("Вступить / оплатить") }
                 }
             }
             Text("Каналы", color = PulseInk, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 18.dp, bottom = 8.dp))
@@ -2990,10 +3449,14 @@ private fun ChannelsScreen(gateway: SupabaseGateway, session: SupabaseSession) {
                 items(channels, key = { it.id }) { channel ->
                     Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth().clickable {
                         if (channel.isMember) scope.launch { selected = channel; editChannelTitle = channel.title; editChannelDescription = channel.description; refreshChannelMessages(channel.id); channelMembers = if (channel.canPost) gateway.loadChannelMembers(session, channel.id).value.orEmpty() else emptyList(); if (channel.canPost) refreshScheduledPosts(channel.id) }
-                        else scope.launch { val joined = gateway.joinChannel(session, channel.id); if (joined.value == true) refreshChannels() else error = joined.error }
+                        else if (channel.subscriptionRequired) scope.launch {
+                            val tierResult = gateway.loadChannelSubscriptionTiers(session, channel.id)
+                            if (tierResult.value.isNullOrEmpty()) error = tierResult.error ?: "У канала пока нет доступных тарифов."
+                            else { channelSubscriptionTarget = channel; channelSubscriptionTiers = tierResult.value.orEmpty(); showChannelSubscriptionDialog = true }
+                        } else scope.launch { val joined = gateway.joinChannel(session, channel.id); if (joined.value == true) refreshChannels() else error = joined.error }
                     }) {
                         Column(Modifier.padding(14.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) { Text(channel.title, modifier = Modifier.weight(1f), color = PulseInk, fontWeight = FontWeight.Bold); Text(if (channel.isPrivate) "Приватный" else "Публичный", color = PulseMuted, fontSize = 10.sp); Spacer(Modifier.width(8.dp)); Text(if (channel.isMember) "Открыть" else "Подписаться", color = PulsePrimary, fontSize = 12.sp) }
+                            Row(verticalAlignment = Alignment.CenterVertically) { Text(channel.title, modifier = Modifier.weight(1f), color = PulseInk, fontWeight = FontWeight.Bold); Text(if (channel.isPrivate) "Приватный" else "Публичный", color = PulseMuted, fontSize = 10.sp); Spacer(Modifier.width(8.dp)); Text(if (channel.isMember) "Открыть" else if (channel.subscriptionRequired) "Платная подписка" else "Подписаться", color = PulsePrimary, fontSize = 12.sp) }
                             if (channel.description.isNotBlank()) Text(channel.description, color = PulseMuted, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
                             Text("${channel.membersCount} подписчиков · ${channel.ownerName}", color = PulseMuted, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp))
                         }
@@ -3051,6 +3514,38 @@ private fun ChannelsScreen(gateway: SupabaseGateway, session: SupabaseSession) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             TextButton(onClick = { val active = selected ?: return@TextButton; scope.launch { val result = gateway.updateChannelDetails(session, active.id, editChannelTitle, editChannelDescription, active.isPrivate); if (result.value == true) { refreshChannels(); selected = active.copy(title = editChannelTitle.trim(), description = editChannelDescription.trim()) } else error = result.error } }) { Text("Сохранить") }
                             TextButton(onClick = { val active = selected ?: return@TextButton; scope.launch { val result = gateway.updateChannelDetails(session, active.id, editChannelTitle, editChannelDescription, !active.isPrivate); if (result.value == true) { val changed = active.copy(title = editChannelTitle.trim(), description = editChannelDescription.trim(), isPrivate = !active.isPrivate); selected = changed; refreshChannels() } else error = result.error } }) { Text(if (selected?.isPrivate == true) "Сделать публичным" else "Сделать приватным") }
+                        }
+                        Divider(color = PulseLine)
+                        Text("Платные подписки на канал", color = PulseInk, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(checked = selected?.subscriptionRequired == true, onCheckedChange = { required ->
+                                selected?.let { active -> scope.launch {
+                                    val result = gateway.setChannelSubscriptionRequired(session, active.id, required)
+                                    if (result.value == true) { selected = active.copy(subscriptionRequired = required); refreshChannels(); channelMembers = gateway.loadChannelMembers(session, active.id).value.orEmpty() }
+                                    else error = result.error
+                                } }
+                            })
+                            Column(Modifier.weight(1f)) {
+                                Text("Доступ только по оплаченной подписке", color = PulseInk, fontSize = 12.sp)
+                                Text("При включении обычные участники без активного тарифа будут удалены из канала.", color = PulseMuted, fontSize = 10.sp)
+                            }
+                        }
+                        OutlinedTextField(newChannelTierTitle, { newChannelTierTitle = it.take(80) }, modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text("Название тарифа") })
+                        OutlinedTextField(newChannelTierDescription, { newChannelTierDescription = it.take(500) }, modifier = Modifier.fillMaxWidth(), minLines = 2, label = { Text("Описание тарифа") })
+                        OutlinedTextField(newChannelTierPrice, { value -> newChannelTierPrice = value.filter { it.isDigit() || it == '.' || it == ',' }.take(12) }, modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text("Цена в EUR") })
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TextButton(onClick = { newChannelTierInterval = "month" }) { Text(if (newChannelTierInterval == "month") "✓ Ежемесячно" else "Ежемесячно") }
+                            TextButton(onClick = { newChannelTierInterval = "year" }) { Text(if (newChannelTierInterval == "year") "✓ Ежегодно" else "Ежегодно") }
+                            TextButton(onClick = {
+                                val active = selected ?: return@TextButton
+                                val amount = newChannelTierPrice.replace(',', '.').toDoubleOrNull()
+                                if (amount == null || amount !in 1.0..1_000_000.0) { error = "Укажите корректную цену в EUR."; return@TextButton }
+                                scope.launch {
+                                    val result = gateway.createChannelSubscriptionTier(session, active.id, newChannelTierTitle, newChannelTierDescription, (amount * 100).toLong(), "EUR", newChannelTierInterval)
+                                    if (result.value != null) { newChannelTierTitle = ""; newChannelTierDescription = ""; error = "Тариф создан. Подключите Stripe Connect и включите платный доступ." }
+                                    else error = result.error
+                                }
+                            }, enabled = newChannelTierTitle.isNotBlank()) { Text("Создать тариф") }
                         }
                         Divider(color = PulseLine)
                         OutlinedTextField(transferUsername, { transferUsername = it.take(33) }, modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text("Username нового владельца") }, placeholder = { Text("@username") })
@@ -3291,6 +3786,37 @@ private fun ChannelsScreen(gateway: SupabaseGateway, session: SupabaseSession) {
             }
         }
     }
+    if (showChannelSubscriptionDialog) {
+        val target = channelSubscriptionTarget
+        AlertDialog(
+            onDismissRequest = { showChannelSubscriptionDialog = false; channelSubscriptionTarget = null },
+            title = { Text("Подписка на канал ${target?.title.orEmpty()}") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Выберите тариф. Оплата и дальнейшее продление оформляются через Stripe Checkout.", color = PulseMuted, fontSize = 12.sp)
+                    channelSubscriptionTiers.forEach { tier ->
+                        Card(colors = CardDefaults.cardColors(containerColor = Color(0xFFF4F6FB))) {
+                            Column(Modifier.fillMaxWidth().padding(10.dp)) {
+                                Text(tier.title, color = PulseInk, fontWeight = FontWeight.SemiBold)
+                                if (tier.description.isNotBlank()) Text(tier.description, color = PulseMuted, fontSize = 11.sp)
+                                Text("${"%.2f".format(Locale.US, tier.amountMinor / 100.0)} ${tier.currency} / ${if (tier.interval == "year") "год" else "месяц"}", color = PulseInk, fontSize = 12.sp)
+                                TextButton(onClick = {
+                                    showChannelSubscriptionDialog = false
+                                    scope.launch {
+                                        val result = gateway.createChannelSubscriptionCheckout(session, tier.id, tier.currency, UUID.randomUUID().toString())
+                                        if (result.value != null) runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(result.value))) }
+                                            .onFailure { error = "Не удалось открыть платёжную страницу." }
+                                        else error = result.error
+                                    }
+                                }) { Text("Оформить подписку") }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showChannelSubscriptionDialog = false; channelSubscriptionTarget = null }) { Text("Закрыть") } }
+        )
+    }
     if (showPollDialog) {
         AlertDialog(
             onDismissRequest = { showPollDialog = false },
@@ -3332,9 +3858,14 @@ private fun ChannelsScreen(gateway: SupabaseGateway, session: SupabaseSession) {
                     if (stats == null) Text("Статистика пока недоступна.", color = PulseMuted)
                     else {
                         Text("${stats.followersCount} подписчиков", color = PulseInk, fontWeight = FontWeight.Bold)
-                        Text("${stats.viewsTotal} просмотров · ${stats.forwardsTotal} пересылок · ${stats.postsCount} публикаций", color = PulseMuted, fontSize = 12.sp)
+                        Text("${stats.viewsTotal} просмотров · ${stats.uniqueReach} уникальный охват · ${stats.forwardsTotal} пересылок · ${stats.postsCount} публикаций", color = PulseMuted, fontSize = 12.sp)
+                        Text("Активные за 7 дней: ${stats.activeMembers7d} · удержание 7-дневной когорты: ${"%.1f".format(java.util.Locale.US, stats.retention7d)}%", color = PulseMuted, fontSize = 11.sp)
+                        if (stats.joinSources.isNotEmpty()) {
+                            Text("Источники подписок", color = PulseInk, fontWeight = FontWeight.SemiBold)
+                            stats.joinSources.forEach { source -> Text("${when(source.source){"profile"->"Профиль";"search"->"Поиск";"shared_link"->"Общая ссылка";"invite"->"Приглашение";"suggested"->"Рекомендации";"direct"->"Прямой переход";else->"До учёта источников"}} · ${source.count}", color = PulseMuted, fontSize = 11.sp) }
+                        }
                         Text("Динамика за 30 дней", color = PulseInk, fontWeight = FontWeight.SemiBold)
-                        Text("Просмотры / пересылки · подписчики", color = PulseMuted, fontSize = 10.sp)
+                        Text("Просмотры / пересылки · новые подписки / отписки", color = PulseMuted, fontSize = 10.sp)
                         stats.daily.takeLast(14).forEach { day ->
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(day.day.takeLast(5), modifier = Modifier.width(48.dp), color = PulseMuted, fontSize = 10.sp)
@@ -3344,13 +3875,23 @@ private fun ChannelsScreen(gateway: SupabaseGateway, session: SupabaseSession) {
                                         Box(Modifier.fillMaxWidth(day.views.toFloat() / maxViews).height(7.dp).background(PulsePrimary))
                                     }
                                 }
-                                Text("${day.views}/${day.forwards} · ${day.followers}", modifier = Modifier.width(86.dp), color = PulseMuted, fontSize = 9.sp, textAlign = TextAlign.End)
+                                Text("${day.views}/${day.forwards} · +${day.joins}/-${day.leaves}", modifier = Modifier.width(86.dp), color = PulseMuted, fontSize = 9.sp, textAlign = TextAlign.End)
                             }
                         }
                         if (stats.topPosts.isNotEmpty()) {
                             Text("Лучшие публикации", color = PulseInk, fontWeight = FontWeight.SemiBold)
                             stats.topPosts.forEach { post -> Text("${post.views} просмотров · ${post.forwards} пересылок — ${post.body}", color = PulseMuted, fontSize = 11.sp) }
                         }
+                        OutlinedButton(onClick = {
+                            val csv = buildString {
+                                append("day,joins,leaves,views,forwards\n")
+                                stats.daily.forEach { append("${it.day},${it.joins},${it.leaves},${it.views},${it.forwards}\n") }
+                                append("\nsource,count\n")
+                                stats.joinSources.forEach { append("${it.source},${it.count}\n") }
+                            }
+                            val intent = Intent(Intent.ACTION_SEND).setType("text/csv").putExtra(Intent.EXTRA_SUBJECT,"Pulse channel analytics").putExtra(Intent.EXTRA_TEXT,csv)
+                            context.startActivity(Intent.createChooser(intent,"Экспорт аналитики канала"))
+                        }) { Text("Экспорт CSV") }
                         Text("Исторические значения подписчиков собираются с момента установки этой миграции.", color = PulseMuted, fontSize = 10.sp)
                     }
                 }
@@ -3595,13 +4136,25 @@ private fun ChatListScreen(
     onOpen: (ChatUi) -> Unit,
     onNewChat: () -> Unit,
     onGlobalSearch: () -> Unit,
-    onUpdateSettings: (ChatUi, Boolean, Boolean, String?, Boolean) -> Unit
+    userId: String? = null,
+    hiddenAccessGranted: Boolean = false,
+    onHiddenUnlocked: () -> Unit = {},
+    onUpdateSettings: (ChatUi, Boolean, Boolean, String?, Boolean, Boolean, Boolean) -> Unit
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     var search by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf("Все") }
+    var hiddenUnlocked by remember(userId) { mutableStateOf(hiddenAccessGranted) }
+    LaunchedEffect(hiddenAccessGranted) {
+        hiddenUnlocked = hiddenAccessGranted
+        if (!hiddenAccessGranted && filter == "Скрытые") filter = "Все"
+    }
+    var showHiddenPinDialog by remember { mutableStateOf(false) }
+    var hiddenPin by remember { mutableStateOf("") }
+    var hiddenPinError by remember { mutableStateOf<String?>(null) }
     val folders = chats.mapNotNull { it.folderName }.distinct().sorted()
-    val filters = listOf("Все", "Личные", "Группы", "Каналы", "Избранное", "Архив") + folders
-    val visibleChats = organizeChats(chats, filter, search)
+    val filters = listOf("Все", "Личные", "Группы", "Каналы", "Избранное", "Архив", "Скрытые") + folders
+    val visibleChats = if (filter == "Скрытые" && !hiddenUnlocked) emptyList() else organizeChats(chats, filter, search)
 
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
@@ -3639,7 +4192,13 @@ private fun ChatListScreen(
                     color = if (selected) PulsePrimary else Color.White,
                     shape = RoundedCornerShape(30.dp),
                     border = if (selected) null else androidx.compose.foundation.BorderStroke(1.dp, PulseLine),
-                    modifier = Modifier.clickable { filter = item }
+                    modifier = Modifier.clickable {
+                        if (item == "Скрытые") {
+                            if (userId != null && com.pulse.messenger.security.AppLockStore.isEnabled(context, userId)) {
+                                showHiddenPinDialog = true; hiddenPin = ""; hiddenPinError = null
+                            } else Toast.makeText(context, "Сначала включите блокировку приложения с PIN в настройках профиля.", Toast.LENGTH_LONG).show()
+                        } else { filter = item; hiddenUnlocked = false }
+                    }
                 ) {
                     Text(item, modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
                         color = if (selected) Color.White else PulseMuted, fontSize = 13.sp,
@@ -3678,10 +4237,26 @@ private fun ChatListScreen(
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 items(visibleChats, key = { it.id }) { chat ->
-                    ChatListItem(chat = chat, onClick = { onOpen(chat) }, onUpdateSettings = onUpdateSettings)
+                    ChatListItem(chat = chat, userId = userId, onClick = { onOpen(chat) }, onUpdateSettings = onUpdateSettings)
                 }
             }
         }
+    }
+    if (showHiddenPinDialog) {
+        AlertDialog(onDismissRequest = { showHiddenPinDialog = false }, title = { Text("Открыть скрытые чаты") },
+            text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Введите PIN блокировки Pulse.", color = PulseMuted, fontSize = 12.sp)
+                OutlinedTextField(hiddenPin, { hiddenPin = it.filter(Char::isDigit).take(12) }, singleLine = true,
+                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword), label = { Text("PIN-код") })
+                hiddenPinError?.let { Text(it, color = Color(0xFFB3261E), fontSize = 11.sp) }
+            } },
+            confirmButton = { TextButton(onClick = {
+                val valid = userId?.let { com.pulse.messenger.security.AppLockStore.verifyPin(context, it, hiddenPin) } == true
+                if (valid) { hiddenUnlocked = true; filter = "Скрытые"; showHiddenPinDialog = false; onHiddenUnlocked() }
+                else { hiddenPin = ""; hiddenPinError = "Неверный PIN или активна временная блокировка." }
+            }) { Text("Открыть") } },
+            dismissButton = { TextButton(onClick = { showHiddenPinDialog = false }) { Text("Отмена") } })
     }
 }
 
@@ -3708,12 +4283,14 @@ private fun StoryAvatar(name: String, label: String, viewed: Boolean, isAdd: Boo
 @Composable
 private fun ChatListItem(
     chat: ChatUi,
+    userId: String?,
     onClick: () -> Unit,
-    onUpdateSettings: (ChatUi, Boolean, Boolean, String?, Boolean) -> Unit
+    onUpdateSettings: (ChatUi, Boolean, Boolean, String?, Boolean, Boolean, Boolean) -> Unit
 ) {
     val itemContext = androidx.compose.ui.platform.LocalContext.current
     var menuExpanded by remember(chat.id) { mutableStateOf(false) }
     var showFolderDialog by remember(chat.id) { mutableStateOf(false) }
+    var showVaultActionDialog by remember(chat.id) { mutableStateOf(false) }
     var folderDraft by remember(chat.id, chat.folderName) { mutableStateOf(chat.folderName.orEmpty()) }
     Row(
         modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Color.White)
@@ -3753,17 +4330,42 @@ private fun ChatListItem(
             IconButton(onClick = { menuExpanded = true }) { Icon(Icons.Default.MoreVert, contentDescription = "Настройки чата", tint = PulseMuted) }
             DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
                 DropdownMenuItem(text = { Text(if (chat.pinned) "Открепить чат" else "Закрепить чат") }, onClick = {
-                    menuExpanded = false; onUpdateSettings(chat, chat.archived, chat.favorite, chat.folderName, !chat.pinned)
+                    menuExpanded = false; onUpdateSettings(chat, chat.archived, chat.favorite, chat.folderName, !chat.pinned, chat.hidden, chat.hideNotificationContent)
                 })
                 DropdownMenuItem(text = { Text(if (chat.favorite) "Убрать из избранного" else "В избранное") }, onClick = {
-                    menuExpanded = false; onUpdateSettings(chat, chat.archived, !chat.favorite, chat.folderName, chat.pinned)
+                    menuExpanded = false; onUpdateSettings(chat, chat.archived, !chat.favorite, chat.folderName, chat.pinned, chat.hidden, chat.hideNotificationContent)
                 })
                 DropdownMenuItem(text = { Text(if (chat.archived) "Вернуть из архива" else "В архив") }, onClick = {
-                    menuExpanded = false; onUpdateSettings(chat, !chat.archived, chat.favorite, chat.folderName, chat.pinned)
+                    menuExpanded = false; onUpdateSettings(chat, !chat.archived, chat.favorite, chat.folderName, chat.pinned, chat.hidden, chat.hideNotificationContent)
                 })
                 DropdownMenuItem(text = { Text("Переместить в папку…") }, onClick = { menuExpanded = false; showFolderDialog = true })
+                DropdownMenuItem(text = { Text(if (chat.hidden) "Показать чат" else "Скрыть и задать PIN чата") }, onClick = {
+                    menuExpanded = false
+                    val enabled = userId != null && com.pulse.messenger.security.AppLockStore.isEnabled(itemContext, userId)
+                    if (!chat.hidden && !enabled) Toast.makeText(itemContext, "Сначала включите общую блокировку Pulse в настройках профиля. Затем задайте отдельный PIN для каждой скрытой беседы.", Toast.LENGTH_LONG).show()
+                    else if (userId == null) Toast.makeText(itemContext, "Для скрытых чатов требуется облачный аккаунт.", Toast.LENGTH_LONG).show()
+                    else showVaultActionDialog = true
+                })
+                DropdownMenuItem(text = { Text(if (chat.hideNotificationContent) "Показывать содержимое уведомлений" else "Скрывать содержимое уведомлений") }, onClick = {
+                    menuExpanded = false
+                    onUpdateSettings(chat, chat.archived, chat.favorite, chat.folderName, chat.pinned, chat.hidden, !chat.hideNotificationContent)
+                })
             }
         }
+    }
+    if (showVaultActionDialog && userId != null) {
+        com.pulse.messenger.security.HiddenChatVaultActionDialog(
+            userId = userId,
+            chatId = chat.id,
+            hiding = !chat.hidden,
+            onDismiss = { showVaultActionDialog = false },
+            onConfirmed = {
+                showVaultActionDialog = false
+                val nextHidden = !chat.hidden
+                onUpdateSettings(chat, chat.archived, chat.favorite, chat.folderName, chat.pinned, nextHidden,
+                    if (nextHidden) true else chat.hideNotificationContent)
+            }
+        )
     }
     if (showFolderDialog) {
         AlertDialog(
@@ -3777,11 +4379,11 @@ private fun ChatListItem(
             },
             confirmButton = { TextButton(onClick = {
                 val normalized = folderDraft.trim()
-                if (normalized in setOf("Все", "Личные", "Группы", "Каналы", "Избранное", "Архив")) {
+                if (normalized in setOf("Все", "Личные", "Группы", "Каналы", "Избранное", "Архив", "Скрытые")) {
                     Toast.makeText(itemContext, "Это название зарезервировано. Выберите другое.", Toast.LENGTH_SHORT).show()
                 } else {
                     showFolderDialog = false
-                    onUpdateSettings(chat, chat.archived, chat.favorite, normalized.takeIf { it.isNotBlank() }, chat.pinned)
+                    onUpdateSettings(chat, chat.archived, chat.favorite, normalized.takeIf { it.isNotBlank() }, chat.pinned, chat.hidden, chat.hideNotificationContent)
                 }
             }) { Text("Сохранить") } },
             dismissButton = { TextButton(onClick = { showFolderDialog = false }) { Text("Отмена") } }
@@ -3812,6 +4414,7 @@ private fun PendingTextMessage.toPendingMessageUi(): MessageUi = MessageUi(
 
 private fun mergePendingOutbox(chats: List<ChatUi>, pending: List<PendingTextMessage>): List<ChatUi> {
     return chats.map { chat ->
+        if (chat.isE2EProtected || !chat.isSecurityStateVerified) return@map chat.copy(messages = emptyList())
         val items = pending.filter { it.chatId == chat.id }.map { it.toPendingMessageUi() }
         if (items.isEmpty()) chat else {
             val merged = mergeMessageWindow(chat.messages, items)
@@ -3874,6 +4477,40 @@ private fun ChatScreen(
     onOpenViewOnce: (MessageUi, AttachmentUi) -> Unit = { _, attachment -> onOpenAttachment(attachment) }
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
+    if (chat.isE2EProtected || !chat.isSecurityStateVerified) {
+        val securityUnknown = !chat.isSecurityStateVerified
+        Column(Modifier.fillMaxSize().background(PulseBackground)) {
+            Row(
+                modifier = Modifier.fillMaxWidth().background(Color.White).padding(horizontal = 8.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, contentDescription = "Назад", tint = PulseInk) }
+                Avatar(chat.initials, size = 42, online = false)
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(chat.title, color = PulseInk, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Text(if (securityUnknown) "Проверка безопасности" else "Защищённый чат", color = PulseMuted, fontSize = 11.sp)
+                }
+                Icon(Icons.Default.Lock, contentDescription = "E2E", tint = PulsePrimary)
+            }
+            Column(
+                modifier = Modifier.fillMaxSize().padding(24.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Icon(Icons.Default.Lock, contentDescription = null, tint = PulsePrimary, modifier = Modifier.size(42.dp))
+                Spacer(Modifier.height(16.dp))
+                Text(if (securityUnknown) "Нужно проверить безопасность чата" else "Чат защищён сквозным шифрованием", color = PulseInk, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    if (securityUnknown) "Последняя сохранённая копия списка чатов не подтверждает текущее состояние E2E. Подключитесь к сети, чтобы Pulse безопасно обновил состояние. До проверки история и отправка отключены."
+                    else "В этой версии Pulse нет проверенного MLS-клиента для расшифровки истории и вложений. Поэтому содержимое чата, локальный кеш и обычная отправка здесь отключены.",
+                    color = PulseMuted, fontSize = 13.sp
+                )
+            }
+        }
+        return
+    }
     val locationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { grants ->
@@ -3943,6 +4580,9 @@ private fun ChatScreen(
     var editDraft by remember(chat.id) { mutableStateOf("") }
     var isChatSearchOpen by remember(chat.id) { mutableStateOf(false) }
     var showMoreMenu by remember(chat.id) { mutableStateOf(false) }
+    var showStickerReactionPicker by remember(chat.id) { mutableStateOf(false) }
+    var stickerReactionTarget by remember(chat.id) { mutableStateOf<MessageUi?>(null) }
+    var showScheduledMessages by remember(chat.id) { mutableStateOf(false) }
     var showPinnedOnly by remember(chat.id) { mutableStateOf(false) }
     var reportTarget by remember(chat.id) { mutableStateOf<MessageUi?>(null) }
     var chatSearchQuery by remember(chat.id) { mutableStateOf("") }
@@ -4036,6 +4676,7 @@ private fun ChatScreen(
                 IconButton(onClick = { showMoreMenu = true }) { Icon(Icons.Default.MoreVert, contentDescription = "Ещё", tint = PulseMuted) }
                 DropdownMenu(expanded = showMoreMenu, onDismissRequest = { showMoreMenu = false }) {
                     DropdownMenuItem(text = { Text("Поиск в переписке") }, onClick = { showMoreMenu = false; isChatSearchOpen = true })
+                    if (session != null && !chat.isBackupArchive) DropdownMenuItem(text = { Text("Запланированные сообщения") }, onClick = { showMoreMenu = false; showScheduledMessages = true })
                     if (gateway != null && session != null && !chat.isBackupArchive) {
                         DropdownMenuItem(text = { Text("Черновик на других устройствах") }, onClick = { showMoreMenu = false; showCloudDraftDialog = true })
                     }
@@ -4620,6 +5261,17 @@ private fun ChatScreen(
         )
     }
 
+    if (showScheduledMessages && session != null) {
+        com.pulse.messenger.scheduling.ScheduledMessagesDialog(gateway, session, chat.id, draft,
+            onDismiss = { showScheduledMessages = false },
+            onScheduled = { clearComposerDraft(); replyTarget = null })
+    }
+    if (showStickerReactionPicker && session != null && gateway != null && stickerReactionTarget != null) {
+        StickerPickerDialog(gateway, session, onDismiss = { showStickerReactionPicker = false; stickerReactionTarget = null },
+            onSend = { reaction -> onReactMessage(stickerReactionTarget!!, reaction); showStickerReactionPicker = false; stickerReactionTarget = null },
+            onError = { Toast.makeText(context, it, Toast.LENGTH_LONG).show() }, asReaction = true)
+    }
+
     actionTarget?.let { target ->
         AlertDialog(
             onDismissRequest = { actionTarget = null },
@@ -4635,6 +5287,7 @@ private fun ChatScreen(
                             listOf("👍", "❤️", "😂", "😮", "😢", "🔥").forEach { emoji ->
                                 TextButton(onClick = { onReactMessage(target, emoji); actionTarget = null }) { Text(emoji) }
                             }
+                            if (gateway != null && session != null) TextButton(onClick = { stickerReactionTarget = target; showStickerReactionPicker = true; actionTarget = null }) { Text("🎨") }
                         }
                         val indexedAttachments = target.attachments.ifEmpty { listOfNotNull(target.attachment) }
                         indexedAttachments.forEach { attachment ->
@@ -4720,6 +5373,9 @@ private fun MessageBubble(
     onReplyReferenceClick: (String) -> Unit
 ) {
     val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
+    val callbackScope = rememberCoroutineScope()
+    val callbackContext = LocalContext.current
+    var callbackFeedback by remember(message.id) { mutableStateOf("") }
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = if (message.isMine) Arrangement.End else Arrangement.Start
@@ -4820,6 +5476,42 @@ private fun MessageBubble(
                     if (messageAttachments.isNotEmpty()) Spacer(Modifier.height(7.dp))
                     RichMessageText(message.text, color = PulseInk, fontSize = 14.sp, lineHeight = 19.sp)
                 }
+                if (message.botInlineKeyboard.isNotEmpty() && !message.deleted) {
+                    Spacer(Modifier.height(6.dp))
+                    message.botInlineKeyboard.forEach { buttonRow ->
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            buttonRow.forEach { button ->
+                                OutlinedButton(
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        when {
+                                            button.url != null -> runCatching { uriHandler.openUri(button.url) }
+                                            button.callbackData != null && gateway != null && session != null && !message.serverId.isNullOrBlank() -> callbackScope.launch {
+                                                callbackFeedback = "Отправляем действие…"
+                                                val created = gateway.pressBotCallback(session, message.serverId!!, button.callbackData)
+                                                if (created.value == null) {
+                                                    callbackFeedback = created.error ?: "Не удалось отправить callback."
+                                                } else {
+                                                    var response: JSONObject? = null
+                                                    for (attempt in 0 until 12) {
+                                                        val polled = gateway.getBotCallbackResult(session, created.value!!)
+                                                        if (polled.value?.optBoolean("answered") == true) { response = polled.value; break }
+                                                        delay(350)
+                                                    }
+                                                    val answer = response?.optString("text").orEmpty()
+                                                    callbackFeedback = answer.ifBlank { if (response == null) "Бот ещё не ответил." else "Действие выполнено." }
+                                                    if (response?.optBoolean("show_alert") == true && answer.isNotBlank()) Toast.makeText(callbackContext, answer, Toast.LENGTH_LONG).show()
+                                                }
+                                            }
+                                        }
+                                    },
+                                    enabled = button.url != null || (button.callbackData != null && gateway != null && session != null && !message.serverId.isNullOrBlank())
+                                ) { Text(button.text, maxLines = 2, fontSize = 10.sp) }
+                            }
+                        }
+                    }
+                    if (callbackFeedback.isNotBlank()) Text(callbackFeedback, fontSize = 10.sp, color = PulsePrimary)
+                }
                 if (message.reactions.isNotEmpty()) {
                     Spacer(Modifier.height(3.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
@@ -4829,7 +5521,12 @@ private fun MessageBubble(
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier.clickable { onReaction(message, reaction.emoji) }
                             ) {
-                                Text("${reaction.emoji} ${reaction.count}", modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp), fontSize = 10.sp, color = PulseInk)
+                                if (reaction.emoji.startsWith("sticker:") && reaction.emoji.removePrefix("sticker:").matches(Regex("[0-9a-fA-F-]{36}"))) {
+                                    Row(Modifier.padding(horizontal = 6.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        StickerMessageAsset(gateway, session, reaction.emoji.removePrefix("sticker:"), size = 25.dp)
+                                        Text(" ${reaction.count}", fontSize = 10.sp, color = PulseInk)
+                                    }
+                                } else Text("${reaction.emoji} ${reaction.count}", modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp), fontSize = 10.sp, color = PulseInk)
                             }
                         }
                     }
@@ -5156,6 +5853,9 @@ private fun ProfileScreen(
     showLastSeen: Boolean = true,
     onPrivacyChanged: (Boolean, Boolean) -> Unit = { _, _ -> },
     passkeys: List<PasskeyUi> = emptyList(),
+    mfaGateway: SupabaseGateway? = null,
+    mfaSession: SupabaseSession? = null,
+    onMfaSessionUpdated: (SupabaseSession) -> Unit = {},
     authSessions: List<AuthSessionUi> = emptyList(),
     authSessionsError: String? = null,
     deviceProofs: List<DeviceProofUi> = emptyList(),
@@ -5179,6 +5879,8 @@ private fun ProfileScreen(
     onCreateAccountBackup: (String) -> Unit = {},
     onRestoreAccountBackup: (String) -> Unit = {},
     onDeleteAccount: () -> Unit = {},
+    onOpenPlatformHub: () -> Unit = {},
+    onOpenBusinessSuite: () -> Unit = {},
     onSignOut: (() -> Unit)? = null,
     onSignIn: (() -> Unit)? = null
 ) {
@@ -5196,9 +5898,51 @@ private fun ProfileScreen(
     var showBackupPasswordDialog by remember { mutableStateOf(false) }
     var showRestorePasswordDialog by remember { mutableStateOf(false) }
     var showDeleteAccountDialog by remember { mutableStateOf(false) }
+    var showAppLockSettings by remember { mutableStateOf(false) }
+    val profileContext = androidx.compose.ui.platform.LocalContext.current
+    val appLockEnabled = mfaSession?.userId?.let { com.pulse.messenger.security.AppLockStore.isEnabled(profileContext, it) } ?: false
     var backupPassword by remember { mutableStateOf("") }
     var restorePassword by remember { mutableStateOf("") }
     var deleteConfirmation by remember { mutableStateOf("") }
+    var e2eBlockedOutbox by remember(mfaSession?.userId) { mutableStateOf<List<PendingTextMessage>>(emptyList()) }
+    var e2eBlockedMutations by remember(mfaSession?.userId) { mutableStateOf<List<PendingChatMutation>>(emptyList()) }
+    var e2eProtectedChatIds by remember(mfaSession?.userId) { mutableStateOf<Set<String>>(emptySet()) }
+    var e2eStateVerified by remember(mfaSession?.userId) { mutableStateOf(false) }
+    var pendingPlaintextRelease by remember { mutableStateOf<Pair<String, String>?>(null) }
+    val profileOutbox = remember(profileContext) { PendingMessageOutbox(profileContext) }
+    val profileScope = rememberCoroutineScope()
+
+    fun refreshE2EBlockedQueue() {
+        val activeSession = mfaSession
+        val userId = activeSession?.userId
+        if (userId.isNullOrBlank() || activeSession == null) {
+            e2eBlockedOutbox = emptyList()
+            e2eBlockedMutations = emptyList()
+            e2eProtectedChatIds = emptySet()
+            e2eStateVerified = false
+            return
+        }
+        profileScope.launch {
+            val queued = withContext(Dispatchers.IO) {
+                profileOutbox.pending(userId).filter { it.lastError?.startsWith("E2E_BLOCKED:") == true } to
+                    profileOutbox.pendingMutations(userId).filter { it.lastError?.startsWith("E2E_BLOCKED:") == true }
+            }
+            e2eBlockedOutbox = queued.first
+            e2eBlockedMutations = queued.second
+            val remoteResult = mfaGateway?.loadChats(activeSession)
+            if (mfaSession?.userId != userId) return@launch
+            if (remoteResult?.value != null && remoteResult.error == null) {
+                e2eProtectedChatIds = remoteResult.value.orEmpty().filter { it.isE2EProtected }.map { it.id }.toSet()
+                e2eStateVerified = true
+            } else {
+                // A failed security-state lookup must never be treated as "not E2E".
+                e2eProtectedChatIds = emptySet()
+                e2eStateVerified = false
+            }
+        }
+    }
+
+    LaunchedEffect(mfaSession?.userId) { refreshE2EBlockedQueue() }
 
     LaunchedEffect(profileSaveRevision) {
         if (profileSaveRevision > 0) showEditProfile = false
@@ -5279,6 +6023,113 @@ private fun ProfileScreen(
         SettingToggle(Icons.Default.Shield, "Статус «в сети»", "Разрешить видеть, когда вы онлайн", showOnlineStatus) { onPrivacyChanged(it, showLastSeen) }
         SettingToggle(Icons.Default.Person, "Время посещения", "Показывать последнее посещение", showLastSeen) { onPrivacyChanged(showOnlineStatus, it) }
         SettingToggle(Icons.Default.Image, "Автозагрузка медиа", "Кэшировать открытые фото, видео и аудио на устройстве", saveMediaEnabled, onSaveMediaChanged)
+        if (mfaSession != null && (e2eBlockedOutbox.isNotEmpty() || e2eBlockedMutations.isNotEmpty())) {
+            Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 7.dp), colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(18.dp)) {
+                Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Операции, ожидающие поддержки E2E", color = PulseInk, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                        TextButton(onClick = { refreshE2EBlockedQueue() }) { Text("Обновить") }
+                    }
+                    Text(
+                        if (e2eStateVerified) "Pulse не отправляет эти данные открытым текстом в защищённый чат. Разрешение отправки без E2E доступно только после повторной проверки сервера."
+                        else "Текущий режим защиты пока не подтверждён сервером. Отправка без E2E заблокирована до успешной проверки.",
+                        color = PulseMuted, fontSize = 11.sp
+                    )
+                    e2eBlockedOutbox.forEach { item ->
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(if (item.attachmentName.isNullOrBlank()) "Текстовое сообщение" else "Вложение: ${item.attachmentName}", color = PulseInk, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                Text(
+                                    when {
+                                        !e2eStateVerified -> "Не удалось проверить режим безопасности чата"
+                                        item.chatId in e2eProtectedChatIds -> "Чат всё ещё защищён E2E"
+                                        else -> "Чат сейчас без активного E2E"
+                                    }, color = PulseMuted, fontSize = 10.sp
+                                )
+                            }
+                            TextButton(onClick = { profileScope.launch { withContext(Dispatchers.IO) { profileOutbox.remove(mfaSession.userId, item.clientMessageId) }; refreshE2EBlockedQueue() } }) { Text("Удалить") }
+                            if (e2eStateVerified && item.chatId !in e2eProtectedChatIds) TextButton(onClick = { pendingPlaintextRelease = "message" to item.clientMessageId }) { Text("Отправить без E2E") }
+                        }
+                    }
+                    e2eBlockedMutations.forEach { item ->
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text("Отложенное изменение: ${item.kind}", color = PulseInk, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                Text(
+                                    when {
+                                        !e2eStateVerified -> "Не удалось проверить режим безопасности чата"
+                                        item.chatId in e2eProtectedChatIds -> "Чат всё ещё защищён E2E"
+                                        else -> "Чат сейчас без активного E2E"
+                                    }, color = PulseMuted, fontSize = 10.sp
+                                )
+                            }
+                            TextButton(onClick = { profileScope.launch { withContext(Dispatchers.IO) { profileOutbox.removeMutation(mfaSession.userId, item.operationId) }; refreshE2EBlockedQueue() } }) { Text("Удалить") }
+                            if (e2eStateVerified && item.chatId !in e2eProtectedChatIds) TextButton(onClick = { pendingPlaintextRelease = "mutation" to item.operationId }) { Text("Разрешить") }
+                        }
+                    }
+                }
+            }
+        }
+        if (pendingPlaintextRelease != null) {
+            val selected = pendingPlaintextRelease!!
+            AlertDialog(
+                onDismissRequest = { pendingPlaintextRelease = null },
+                title = { Text("Подтвердить отправку без E2E", color = PulseInk) },
+                text = { Text("Вы разрешаете выполнить эту отложенную операцию в обычном облачном режиме без сквозного шифрования. Содержимое будет доступно серверной инфраструктуре Pulse. Продолжить?", color = PulseMuted) },
+                confirmButton = {
+                    TextButton(onClick = {
+                        val activeSession = mfaSession
+                        profileScope.launch {
+                            val userId = activeSession?.userId
+                            if (activeSession == null || userId.isNullOrBlank() || mfaGateway == null) {
+                                Toast.makeText(profileContext, "Не удалось проверить текущий режим безопасности. Отправка не разрешена.", Toast.LENGTH_LONG).show()
+                                pendingPlaintextRelease = null
+                                refreshE2EBlockedQueue()
+                                return@launch
+                            }
+                            val latest = withContext(Dispatchers.IO) { mfaGateway.loadChats(activeSession) }
+                            val currentChats = latest.value
+                            if (latest.error != null || currentChats == null) {
+                                Toast.makeText(profileContext, "Не удалось проверить режим безопасности чата. Повторите при подключении к сети.", Toast.LENGTH_LONG).show()
+                                pendingPlaintextRelease = null
+                                refreshE2EBlockedQueue()
+                                return@launch
+                            }
+                            val selectedChatId = if (selected.first == "message") {
+                                withContext(Dispatchers.IO) { profileOutbox.pending(userId).firstOrNull { it.clientMessageId == selected.second }?.chatId }
+                            } else {
+                                withContext(Dispatchers.IO) { profileOutbox.pendingMutations(userId).firstOrNull { it.operationId == selected.second }?.chatId }
+                            }
+                            if (selectedChatId.isNullOrBlank() || currentChats.any { it.id == selectedChatId && it.isE2EProtected }) {
+                                Toast.makeText(profileContext, "Чат защищён E2E или операция уже отсутствует. Открытая отправка запрещена.", Toast.LENGTH_LONG).show()
+                                pendingPlaintextRelease = null
+                                refreshE2EBlockedQueue()
+                                return@launch
+                            }
+                            withContext(Dispatchers.IO) {
+                                if (selected.first == "message") profileOutbox.releaseE2EBlock(userId, selected.second)
+                                else profileOutbox.releaseMutationE2EBlock(userId, selected.second)
+                            }
+                            OutboxSyncWorker.enqueue(profileContext)
+                            pendingPlaintextRelease = null
+                            refreshE2EBlockedQueue()
+                        }
+                    }) { Text("Да, разрешить без E2E") }
+                },
+                dismissButton = { TextButton(onClick = { pendingPlaintextRelease = null }) { Text("Отмена") } },
+                containerColor = Color.White
+            )
+        }
+        if (mfaSession != null) {
+            Row(Modifier.fillMaxWidth().clickable { showAppLockSettings = true }.padding(horizontal = 18.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.Lock, null, tint = PulsePrimary)
+                Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                    Text("Блокировка приложения", color = PulseInk, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    Text(if (appLockEnabled) "PIN и системная биометрия настроены; скрытые чаты доступны после разблокировки" else "Настройте PIN, чтобы защитить Pulse и скрытые чаты", color = PulseMuted, fontSize = 10.sp)
+                }
+                Text(if (appLockEnabled) "Вкл." else "Настроить", color = PulsePrimary, fontSize = 11.sp)
+            }
+        }
         if (android.os.Build.VERSION.SDK_INT >= 34) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
@@ -5334,6 +6185,28 @@ private fun ProfileScreen(
             }
         }
         if (isCloudAccount) {
+            Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp), colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(18.dp)) {
+                Row(Modifier.fillMaxWidth().clickable(onClick = onOpenPlatformHub).padding(15.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Hub, contentDescription = null, tint = PulsePrimary)
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Платформа и связанные устройства", color = PulseInk, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                        Text("QR-привязка, боты, Mini Apps, сообщества и live location", color = PulseMuted, fontSize = 10.sp)
+                    }
+                    Icon(Icons.Default.ChevronRight, contentDescription = null, tint = PulseMuted)
+                }
+            }
+            Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp).padding(top = 8.dp), colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(18.dp)) {
+                Row(Modifier.fillMaxWidth().clickable(onClick = onOpenBusinessSuite).padding(15.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.BusinessCenter, contentDescription = null, tint = PulsePrimary)
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Бизнес, платежи и импорт истории", color = PulseInk, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                        Text("CRM, Bot/API, каталог, коммерция, аналитика и перенос переписок", color = PulseMuted, fontSize = 10.sp)
+                    }
+                    Icon(Icons.Default.ChevronRight, contentDescription = null, tint = PulseMuted)
+                }
+            }
             Text("БЕЗОПАСНОСТЬ АККАУНТА", modifier = Modifier.padding(start = 21.dp, top = 20.dp, bottom = 8.dp), color = PulseMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
             Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp), colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(18.dp)) {
                 Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -5357,6 +6230,13 @@ private fun ProfileScreen(
                         }
                     }
                 }
+            }
+            if (mfaGateway != null && mfaSession != null) {
+                TotpSecurityPanel(
+                    gateway = mfaGateway,
+                    session = mfaSession,
+                    onSessionUpdated = onMfaSessionUpdated
+                )
             }
             Text("ДОВЕРЕННЫЕ УСТРОЙСТВА", modifier = Modifier.padding(start = 21.dp, top = 18.dp, bottom = 8.dp), color = PulseMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
             Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp), colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(18.dp)) {
@@ -5487,6 +6367,11 @@ private fun ProfileScreen(
         )
     }
 
+    if (showAppLockSettings && mfaSession != null) {
+        com.pulse.messenger.security.AppLockSettingsDialog(userId = mfaSession.userId, onDismiss = { showAppLockSettings = false }) { enabled ->
+            Toast.makeText(profileContext, if (enabled) "Блокировка Pulse включена." else "Блокировка Pulse отключена.", Toast.LENGTH_SHORT).show()
+        }
+    }
     if (showQrDialog && !profile?.username.isNullOrBlank()) {
         ProfileQrDialog(username = profile!!.username!!, onDismiss = { showQrDialog = false })
     }
@@ -7477,7 +8362,7 @@ private fun NotificationCenterScreen(
 
 
 private fun Uri.isPulseAuthCallback(): Boolean =
-    scheme in setOf("pulse", "com.pulse.messenger") && host == "auth" && path == "/callback"
+    com.pulse.messenger.cloud.AuthRedirectPolicy.isAllowedCallback(toString())
 
 private fun Uri.authCallbackParameter(name: String): String? {
     getQueryParameter(name)?.takeIf { it.isNotBlank() }?.let { return it }

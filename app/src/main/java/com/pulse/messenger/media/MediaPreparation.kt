@@ -35,7 +35,76 @@ import kotlin.coroutines.resumeWithException
 
 /** Local, private media preparation. Original picker files are never modified. */
 object MediaPreparation {
+    const val MAX_ATTACHMENT_BYTES: Long = 30L * 1024L * 1024L
+
     data class PreparedFile(val file: File, val mimeType: String, val displayName: String, val originalBytes: Long)
+
+    /**
+     * Resolve missing/generic provider MIME values from the display name.
+     * This is a type hint only: it does not claim that Android can decode every codec.
+     */
+    fun resolveMimeType(providerMime: String?, displayName: String): String {
+        val supplied = providerMime?.trim()?.lowercase().orEmpty()
+        if (supplied.isNotBlank() && supplied != "application/octet-stream" && supplied != "binary/octet-stream") {
+            return supplied
+        }
+        return when (displayName.substringAfterLast('.', "").lowercase()) {
+            "jpg", "jpeg" -> "image/jpeg"
+            "png" -> "image/png"
+            "webp" -> "image/webp"
+            "gif" -> "image/gif"
+            "heic" -> "image/heic"
+            "heif" -> "image/heif"
+            "mp4", "m4v" -> "video/mp4"
+            "mov" -> "video/quicktime"
+            "webm" -> "video/webm"
+            "mkv" -> "video/x-matroska"
+            "mp3" -> "audio/mpeg"
+            "m4a", "mp4a" -> "audio/mp4"
+            "aac" -> "audio/aac"
+            "ogg", "oga", "opus" -> "audio/ogg"
+            "wav" -> "audio/wav"
+            "flac" -> "audio/flac"
+            "pdf" -> "application/pdf"
+            "zip" -> "application/zip"
+            "txt" -> "text/plain"
+            "json" -> "application/json"
+            "doc" -> "application/msword"
+            "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            "xls" -> "application/vnd.ms-excel"
+            "xlsx" -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            "ppt" -> "application/vnd.ms-powerpoint"
+            "pptx" -> "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+            else -> "application/octet-stream"
+        }
+    }
+
+    /** Reads a picked document without allowing an unknown provider size to exhaust memory. */
+    suspend fun readUriBytesBounded(context: Context, uri: Uri, maxBytes: Long = MAX_ATTACHMENT_BYTES): ByteArray =
+        withContext(Dispatchers.IO) {
+            require(maxBytes > 0L) { "Некорректный лимит файла." }
+            val knownSize = runCatching {
+                context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length }
+            }.getOrNull() ?: -1L
+            if (knownSize > maxBytes) {
+                throw IllegalArgumentException("Файл превышает лимит ${maxBytes / 1024L / 1024L} МБ.")
+            }
+            val output = ByteArrayOutputStream(minOf(maxBytes, 256L * 1024L).toInt())
+            val buffer = ByteArray(32 * 1024)
+            var total = 0L
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    total += count
+                    if (total > maxBytes) {
+                        throw IllegalArgumentException("Файл превышает лимит ${maxBytes / 1024L / 1024L} МБ.")
+                    }
+                    output.write(buffer, 0, count)
+                }
+            } ?: throw IllegalStateException("Не удалось открыть выбранный файл.")
+            output.toByteArray()
+        }
 
     suspend fun prepareImage(
         context: Context,
@@ -126,7 +195,8 @@ object MediaPreparation {
         uri: Uri,
         trimStartMs: Long = 0L,
         trimEndMs: Long? = null,
-        verticalClip: Boolean = false
+        verticalClip: Boolean = false,
+        squareSticker: Boolean = false
     ): PreparedFile {
         val originalSize = withContext(Dispatchers.IO) {
             runCatching { context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: -1L }.getOrDefault(-1L)
@@ -137,12 +207,13 @@ object MediaPreparation {
             .apply { if (trimEndMs != null && trimEndMs > trimStartMs) setEndPositionMs(trimEndMs) }
             .build()
         val source = MediaItem.Builder().setUri(uri).setClippingConfiguration(clipping).build()
-        val presentation = if (verticalClip) {
-            // Export an actual 9:16 frame, cropping the sides/top as required instead of
-            // relying on a portrait PlayerView to crop a landscape source at playback time.
-            Presentation.createForAspectRatio(9f / 16f, Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP)
-        } else {
-            Presentation.createForHeight(720)
+        val presentation = when {
+            verticalClip -> {
+                // Export an actual 9:16 frame rather than relying on PlayerView crop.
+                Presentation.createForAspectRatio(9f / 16f, Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP)
+            }
+            squareSticker -> Presentation.createForAspectRatio(1f, Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP)
+            else -> Presentation.createForHeight(720)
         }
         val item = EditedMediaItem.Builder(source)
             .setEffects(Effects(emptyList(), listOf(presentation)))

@@ -89,7 +89,10 @@ fun GroupTopicsScreen(
     var selectedTopic by remember(chat.id) { mutableStateOf<GroupTopicUi?>(null) }
     var canCreateTopics by remember(chat.id) { mutableStateOf(false) }
     var canManageTopics by remember(chat.id) { mutableStateOf(false) }
+    var canDeleteTopics by remember(chat.id) { mutableStateOf(false) }
     var messages by remember(chat.id) { mutableStateOf<List<MessageUi>>(emptyList()) }
+    var hasOlderMessages by remember(chat.id) { mutableStateOf(false) }
+    var loadingOlderMessages by remember(chat.id) { mutableStateOf(false) }
     var selectedThreadRoot by remember(chat.id) { mutableStateOf<MessageUi?>(null) }
     var draft by remember(chat.id, selectedTopic?.id, selectedThreadRoot?.serverId) { mutableStateOf("") }
     var loading by remember(chat.id) { mutableStateOf(true) }
@@ -98,6 +101,9 @@ fun GroupTopicsScreen(
     var showCreateDialog by remember { mutableStateOf(false) }
     var newTitle by remember { mutableStateOf("") }
     var newDescription by remember { mutableStateOf("") }
+    var showEditDialog by remember { mutableStateOf(false) }
+    var editTitle by remember { mutableStateOf("") }
+    var editDescription by remember { mutableStateOf("") }
 
     suspend fun refreshTopics() {
         loading = true
@@ -110,6 +116,11 @@ fun GroupTopicsScreen(
     suspend fun refreshMessages(topic: GroupTopicUi, threadRoot: String? = selectedThreadRoot?.serverId) {
         val result = gateway.loadGroupTopicMessages(session, chat.id, topic.id, threadRoot)
         if (result.value != null) {
+            val fetched = result.value.orEmpty()
+            val oldestFetched = fetched.firstOrNull()?.createdAt
+            val preservedOlder = if (oldestFetched.isNullOrBlank()) emptyList() else messages.filter {
+                !it.createdAt.isNullOrBlank() && it.createdAt!! < oldestFetched
+            }
             val pending = withContext(Dispatchers.IO) {
                 outbox.pending(session.userId).filter { it.chatId == chat.id && it.topicId == topic.id && it.threadRootId == threadRoot }
             }
@@ -127,11 +138,35 @@ fun GroupTopicsScreen(
                     threadRootId = item.threadRootId
                 )
             }
-            val byClient = result.value.orEmpty().mapNotNull { it.clientMessageId }.toSet()
-            messages = (result.value.orEmpty() + local.filterNot { localMessage -> localMessage.clientMessageId?.let(byClient::contains) == true })
+            val byClient = fetched.mapNotNull { it.clientMessageId }.toSet()
+            messages = (preservedOlder + fetched + local.filterNot { localMessage -> localMessage.clientMessageId?.let(byClient::contains) == true })
                 .distinctBy { it.serverId ?: it.clientMessageId ?: "local:${it.id}" }
                 .sortedBy { it.createdAt ?: it.id.toString() }
+            hasOlderMessages = fetched.size == 100
         } else error = result.error
+    }
+
+    fun loadOlderMessages() {
+        val topic = selectedTopic ?: return
+        if (loadingOlderMessages || !hasOlderMessages) return
+        val cursor = messages.firstOrNull { !it.serverId.isNullOrBlank() }?.createdAt
+        if (cursor.isNullOrBlank()) {
+            hasOlderMessages = false
+            return
+        }
+        loadingOlderMessages = true
+        scope.launch {
+            val result = gateway.loadGroupTopicMessages(session, chat.id, topic.id, selectedThreadRoot?.serverId, cursor)
+            if (result.error != null) error = result.error
+            else {
+                val older = result.value.orEmpty()
+                messages = (older + messages)
+                    .distinctBy { it.serverId ?: it.clientMessageId ?: "local:${it.id}" }
+                    .sortedBy { it.createdAt ?: it.id.toString() }
+                hasOlderMessages = older.size == 100
+            }
+            loadingOlderMessages = false
+        }
     }
 
     LaunchedEffect(chat.id, session.userId) {
@@ -140,15 +175,23 @@ fun GroupTopicsScreen(
         val members = gateway.loadGroupMembers(session, chat.id).value.orEmpty()
         val role = members.firstOrNull { it.userId == session.userId }?.role
         canManageTopics = role == "owner" || role == "admin"
+        canDeleteTopics = role == "owner"
         refreshTopics()
     }
 
     LaunchedEffect(selectedTopic?.id, selectedThreadRoot?.serverId) {
         val topic = selectedTopic ?: return@LaunchedEffect
+        messages = emptyList()
+        hasOlderMessages = false
         refreshMessages(topic, selectedThreadRoot?.serverId)
+        if (selectedThreadRoot == null) {
+            gateway.markGroupTopicRead(session, chat.id, topic.id)
+            refreshTopics()
+        }
         while (true) {
             delay(15_000L)
             refreshMessages(topic, selectedThreadRoot?.serverId)
+            if (selectedThreadRoot == null) gateway.markGroupTopicRead(session, chat.id, topic.id)
         }
     }
 
@@ -159,8 +202,12 @@ fun GroupTopicsScreen(
         ) {
             IconButton(onClick = {
                 if (selectedThreadRoot != null) selectedThreadRoot = null
-                else if (selectedTopic != null) { selectedTopic = null; messages = emptyList() }
-                else onClose()
+                else if (selectedTopic != null) {
+                    selectedTopic = null
+                    messages = emptyList()
+                    hasOlderMessages = false
+                    scope.launch { refreshTopics() }
+                } else onClose()
             }) { Icon(Icons.Default.ArrowBack, contentDescription = "Назад", tint = TopicInk) }
             Column(Modifier.weight(1f)) {
                 Text(
@@ -206,7 +253,36 @@ fun GroupTopicsScreen(
                                     Text(if (topic.isClosed) "Закрыта" else "Открыта", color = if (topic.isClosed) Color(0xFFB3261E) else Color(0xFF23865F), fontSize = 10.sp)
                                 }
                                 if (topic.description.isNotBlank()) Text(topic.description, color = TopicMuted, fontSize = 12.sp)
-                                Text("${topic.messageCount} сообщений", color = TopicMuted, fontSize = 10.sp)
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text("${topic.messageCount} сообщений", color = TopicMuted, fontSize = 10.sp)
+                                    if (topic.unreadCount > 0) {
+                                        Text("${topic.unreadCount} непрочитано", color = TopicPrimary, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                                    }
+                                    if (topic.isPinned) Text("Закреплена", color = TopicPrimary, fontSize = 10.sp)
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    TextButton(onClick = {
+                                        val next = when (topic.notificationMode) { "all" -> "mentions"; "mentions" -> "muted"; else -> "all" }
+                                        scope.launch {
+                                            val saved = gateway.setGroupTopicPreferences(session, chat.id, topic.id, notificationMode = next)
+                                            if (saved.value == true) refreshTopics() else error = saved.error
+                                        }
+                                    }) { Text(when (topic.notificationMode) { "mentions" -> "Только упоминания"; "muted" -> "Уведомления выкл."; else -> "Все уведомления" }, fontSize = 10.sp) }
+                                    TextButton(onClick = {
+                                        scope.launch {
+                                            val saved = gateway.setGroupTopicPreferences(session, chat.id, topic.id, pinned = !topic.isPinned)
+                                            if (saved.value == true) refreshTopics() else error = saved.error
+                                        }
+                                    }) { Text(if (topic.isPinned) "Открепить" else "Закрепить", fontSize = 10.sp) }
+                                    if (canManageTopics) {
+                                        TextButton(onClick = {
+                                            editTitle = topic.title
+                                            editDescription = topic.description
+                                            selectedTopic = topic
+                                            showEditDialog = true
+                                        }) { Text("Изменить", fontSize = 10.sp) }
+                                    }
+                                }
                                 if (canManageTopics) {
                                     Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
                                         TextButton(onClick = {
@@ -215,7 +291,7 @@ fun GroupTopicsScreen(
                                                 if (updated.value == true) refreshTopics() else error = updated.error
                                             }
                                         }) { Text(if (topic.isClosed) "Открыть" else "Закрыть", fontSize = 11.sp) }
-                                        TextButton(onClick = {
+                                        if (canDeleteTopics) TextButton(onClick = {
                                             scope.launch {
                                                 val deleted = gateway.deleteGroupTopic(session, chat.id, topic.id)
                                                 if (deleted.value == true) refreshTopics() else error = deleted.error
@@ -238,7 +314,7 @@ fun GroupTopicsScreen(
                     }
                 }
             }
-            if (topic.isClosed && !canManageTopics) {
+            if (topic.isClosed) {
                 Text("Тема закрыта администраторами. Новые сообщения отправлять нельзя.", color = TopicMuted, fontSize = 12.sp, modifier = Modifier.padding(12.dp))
             }
             LazyColumn(
@@ -246,6 +322,13 @@ fun GroupTopicsScreen(
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(7.dp)
             ) {
+                if (hasOlderMessages) item(key = "load_older_topic_messages") {
+                    TextButton(onClick = { loadOlderMessages() }, enabled = !loadingOlderMessages,
+                        modifier = Modifier.fillMaxWidth()) {
+                        if (loadingOlderMessages) androidx.compose.material3.CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                        else Text("Загрузить предыдущие сообщения")
+                    }
+                }
                 items(messages, key = { it.serverId ?: it.clientMessageId ?: "${it.id}" }) { msg ->
                     Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(14.dp)) {
                         Column(Modifier.padding(11.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -263,7 +346,7 @@ fun GroupTopicsScreen(
                     }
                 }
             }
-            if (!topic.isClosed || canManageTopics) {
+            if (!topic.isClosed) {
                 Row(Modifier.fillMaxWidth().background(Color.White).padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     TextField(
                         value = draft, onValueChange = { draft = it }, modifier = Modifier.weight(1f),
@@ -305,6 +388,35 @@ fun GroupTopicsScreen(
                 }
             }
         }
+    }
+
+    if (showEditDialog) {
+        AlertDialog(
+            onDismissRequest = { showEditDialog = false },
+            title = { Text("Изменить тему") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(editTitle, { editTitle = it.take(80) }, label = { Text("Название") }, singleLine = true)
+                    OutlinedTextField(editDescription, { editDescription = it.take(500) }, label = { Text("Описание") }, minLines = 2, maxLines = 4)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val topic = selectedTopic ?: return@TextButton
+                    scope.launch {
+                        busy = true
+                        val result = gateway.updateGroupTopic(session, chat.id, topic.id, editTitle, editDescription)
+                        if (result.value == true) {
+                            selectedTopic = topic.copy(title = editTitle.trim(), description = editDescription.trim())
+                            showEditDialog = false
+                            refreshTopics()
+                        } else error = result.error
+                        busy = false
+                    }
+                }, enabled = editTitle.isNotBlank() && !busy) { Text("Сохранить") }
+            },
+            dismissButton = { TextButton(onClick = { showEditDialog = false }) { Text("Отмена") } }
+        )
     }
 
     if (showCreateDialog) {

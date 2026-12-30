@@ -429,6 +429,18 @@ Deno.serve(async (request) => {
     }
     const chatId = String(record.chat_id);
     const senderId = String(record.sender_id);
+    // Never place plaintext message text, attachment names or message identifiers in
+    // push data for an MLS/E2E-active conversation. If the state lookup fails, abort
+    // this message notification rather than defaulting to an unprotected chat.
+    const { data: e2eConversation, error: e2eLookupError } = await adminDb
+      .from("pulse_e2e_conversations")
+      .select("state")
+      .eq("chat_id", chatId)
+      .maybeSingle();
+    if (e2eLookupError) throw e2eLookupError;
+    if (String(e2eConversation?.state ?? "") === "active") {
+      return Response.json({ sent: 0, suppressed: "e2e_active", event: "new_message" });
+    }
     const [{ data: chat }, { data: sender }, { data: members }] = await Promise.all([
       adminDb.from("chats").select("title,type").eq("id", chatId).maybeSingle(),
       adminDb.from("profiles").select("display_name").eq("id", senderId).maybeSingle(),
@@ -461,9 +473,34 @@ Deno.serve(async (request) => {
       }
     }
 
+    // Per-topic preferences narrow group message push delivery. A muted topic
+    // sends nothing; a mentions-only topic sends only to users explicitly named
+    // in the message. Chats without topic_id keep the regular chat preference.
+    let topicRecipientIds = recipientIds;
+    const topicId = String(record.topic_id ?? "").trim();
+    if (chat?.type === "group" && topicId) {
+      const { data: topicPreferences, error: topicPreferencesError } = await adminDb
+        .from("group_topic_preferences")
+        .select("user_id,notification_mode")
+        .eq("chat_id", chatId)
+        .eq("topic_id", topicId)
+        .in("user_id", recipientIds);
+      if (topicPreferencesError) throw topicPreferencesError;
+      const modeByUser = new Map((topicPreferences ?? []).map((row) => [
+        String(row.user_id ?? ""),
+        String(row.notification_mode ?? "all"),
+      ]));
+      topicRecipientIds = recipientIds.filter((id) => {
+        const mode = modeByUser.get(id) ?? "all";
+        if (mode === "muted") return false;
+        if (mode === "mentions") return mentionedUserIds.has(id);
+        return true;
+      });
+    }
+
     const groups = [
-      { eventType: "message_mention", userIds: recipientIds.filter((id) => mentionedUserIds.has(id)) },
-      { eventType: "new_message", userIds: recipientIds.filter((id) => !mentionedUserIds.has(id)) },
+      { eventType: "message_mention", userIds: topicRecipientIds.filter((id) => mentionedUserIds.has(id)) },
+      { eventType: "new_message", userIds: topicRecipientIds.filter((id) => !mentionedUserIds.has(id)) },
     ].filter((group) => group.userIds.length > 0);
     let totalSent = 0;
     let invalidTokensRemoved = 0;

@@ -24,10 +24,11 @@ class AuthSecureStorageTest {
     }
 
     @Test fun secureSessionStoreRoundTripsAndDoesNotPersistRawTokens() {
+        val testUserId = "10000000-0000-4000-8000-000000000001"
         val session = SupabaseSession(
-            accessToken = "test-access-token-never-store-in-plain-text",
+            accessToken = testJwt(testUserId, 1_900_000_000L),
             refreshToken = "test-refresh-token-never-store-in-plain-text",
-            userId = "10000000-0000-4000-8000-000000000001",
+            userId = testUserId,
             email = "test@example.com",
             expiresAtEpochSeconds = 1_900_000_000L,
             sessionId = "20000000-0000-4000-8000-000000000002",
@@ -43,10 +44,18 @@ class AuthSecureStorageTest {
             .getString("payload", "").orEmpty()
         assertFalse(storedPayload.contains(session.accessToken))
         assertFalse(storedPayload.contains(session.refreshToken))
+        assertTrue(storedPayload.startsWith("v2:"))
+    }
+
+    @Test fun secureSessionStoreRejectsTokenForDifferentUser() {
+        val user = "10000000-0000-4000-8000-000000000001"
+        val other = "10000000-0000-4000-8000-000000000002"
+        assertFalse(sessionStore.write(SupabaseSession(testJwt(other, 1_900_000_000L), "refresh", user, "", 1_900_000_000L)))
     }
 
     @Test fun secureSessionStoreClearRemovesPersistedSession() {
-        assertTrue(sessionStore.write(SupabaseSession("access", "refresh", "user", "", 1_900_000_000L)))
+        val user = "10000000-0000-4000-8000-000000000001"
+        assertTrue(sessionStore.write(SupabaseSession(testJwt(user, 1_900_000_000L), "refresh", user, "", 1_900_000_000L)))
         sessionStore.clear(deleteKey = true)
         assertNull(sessionStore.read())
     }
@@ -74,4 +83,12 @@ class AuthSecureStorageTest {
         assertFalse(pkceStore.write(OAuthPkceState("a".repeat(64), System.currentTimeMillis(), "facebook")))
         assertNull(pkceStore.consume())
     }
+
+    private fun testJwt(userId: String, exp: Long): String {
+        val encoder = java.util.Base64.getUrlEncoder().withoutPadding()
+        val header = encoder.encodeToString("{\"alg\":\"none\",\"typ\":\"JWT\"}".toByteArray())
+        val payload = encoder.encodeToString("{\"sub\":\"$userId\",\"exp\":$exp}".toByteArray())
+        return "$header.$payload.test-signature"
+    }
+
 }

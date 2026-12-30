@@ -23,6 +23,11 @@ class OutboxSyncWorker(appContext: Context, params: WorkerParameters) : Coroutin
         val outbox = PendingMessageOutbox(applicationContext)
         val api = SupabaseGateway(BuildConfig.SUPABASE_URL, BuildConfig.SUPABASE_PUBLISHABLE_KEY)
         if (!api.isConfigured) return Result.failure()
+        if (outbox.hasCorruptStorage(session.userId)) {
+            // Never replace an unreadable encrypted queue with an empty list: keep bytes for
+            // diagnostics/manual recovery and do not send or discard any other queued item.
+            return Result.failure()
+        }
 
         when (val refresh = SessionRefreshCoordinator.refreshIfNeeded(
             gateway = api,
@@ -39,10 +44,24 @@ class OutboxSyncWorker(appContext: Context, params: WorkerParameters) : Coroutin
 
         val pending = outbox.pending(session.userId)
         val pendingMutations = outbox.pendingMutations(session.userId)
+        if (outbox.hasCorruptStorage(session.userId)) return Result.failure()
         if (pending.isEmpty() && pendingMutations.isEmpty()) return Result.success()
+        // A queue item is plaintext until the native MLS client exists. Resolve the current
+        // server-side E2E state before any outbox upload/send; fail closed if that check fails.
+        val inboxResult = api.loadChats(session)
+        val inbox = inboxResult.value ?: return if (OutboxRetryPolicy.isRetryable(inboxResult.error, inboxResult.statusCode)) Result.retry() else Result.failure()
+        val protectedChatIds = inbox.filter { it.isE2EProtected }.map { it.id }.toSet()
         var nextRetryAt = Long.MAX_VALUE
         var failed = false
-        for (item in pending) {
+        for (originalItem in pending) {
+            if (originalItem.chatId in protectedChatIds) {
+                outbox.blockForE2E(session.userId, originalItem.clientMessageId)
+                continue
+            }
+            // E2E-blocked plaintext is never silently downgraded after a chat is later
+            // reconfigured. Releasing it must be an explicit, user-visible decision.
+            if (originalItem.lastError?.startsWith("E2E_BLOCKED:") == true) continue
+            val item = outbox.pending(session.userId).firstOrNull { it.clientMessageId == originalItem.clientMessageId } ?: continue
             val now = System.currentTimeMillis()
             if (item.nextAttemptAtEpochMs > now) {
                 nextRetryAt = minOf(nextRetryAt, item.nextAttemptAtEpochMs)
@@ -51,39 +70,41 @@ class OutboxSyncWorker(appContext: Context, params: WorkerParameters) : Coroutin
             val result = if (!item.attachmentName.isNullOrBlank()) {
                 val bytes = outbox.readAttachment(session.userId, item)
                 if (bytes == null) {
-                    outbox.defer(session.userId, item.clientMessageId, "Локальная копия вложения недоступна.")
-                    failed = true
-                    outbox.pending(session.userId).firstOrNull { it.clientMessageId == item.clientMessageId }
-                        ?.let { nextRetryAt = minOf(nextRetryAt, it.nextAttemptAtEpochMs) }
-                    continue
+                    // A missing or unauthenticatable attachment is a local data-integrity
+                    // failure, not a transient network failure. Keep the queue and stop draining.
+                    return Result.failure()
                 }
-                if (item.attachmentMessageType == "album") {
-                    api.sendAlbum(
+                try {
+                    if (item.attachmentMessageType == "album") {
+                        api.sendAlbum(
+                            session = session,
+                            chatId = item.chatId,
+                            zipBytes = bytes,
+                            clientMessageId = item.clientMessageId,
+                            initialUploadStates = item.albumUploadStates,
+                            onUploadProgress = { path, url, offset ->
+                                outbox.saveAlbumUploadState(session.userId, item.clientMessageId, path, url, offset)
+                            }
+                        )
+                    } else api.sendAttachment(
                         session = session,
                         chatId = item.chatId,
-                        zipBytes = bytes,
+                        fileName = item.attachmentName,
+                        mimeType = item.attachmentMimeType ?: "application/octet-stream",
+                        bytes = bytes,
+                        messageType = item.attachmentMessageType ?: "file",
+                        viewOnce = item.viewOnce,
                         clientMessageId = item.clientMessageId,
-                        initialUploadStates = item.albumUploadStates,
-                        onUploadProgress = { path, url, offset ->
-                            outbox.saveAlbumUploadState(session.userId, item.clientMessageId, path, url, offset)
+                        topicId = item.topicId,
+                        threadRootId = item.threadRootId,
+                        resumableUploadUrl = item.resumableUploadUrl,
+                        onUploadProgress = { url, offset ->
+                            outbox.saveUploadState(session.userId, item.clientMessageId, url, offset)
                         }
                     )
-                } else api.sendAttachment(
-                    session = session,
-                    chatId = item.chatId,
-                    fileName = item.attachmentName,
-                    mimeType = item.attachmentMimeType ?: "application/octet-stream",
-                    bytes = bytes,
-                    messageType = item.attachmentMessageType ?: "file",
-                    viewOnce = item.viewOnce,
-                    clientMessageId = item.clientMessageId,
-                    topicId = item.topicId,
-                    threadRootId = item.threadRootId,
-                    resumableUploadUrl = item.resumableUploadUrl,
-                    onUploadProgress = { url, offset ->
-                        outbox.saveUploadState(session.userId, item.clientMessageId, url, offset)
-                    }
-                )
+                } finally {
+                    bytes.fill(0)
+                }
             } else {
                 api.sendMessage(
                     session = session,
@@ -97,6 +118,8 @@ class OutboxSyncWorker(appContext: Context, params: WorkerParameters) : Coroutin
             }
             if (result.value != null) {
                 outbox.remove(session.userId, item.clientMessageId)
+            } else if (result.statusCode == 409 && result.error.orEmpty().contains("E2E", ignoreCase = true)) {
+                outbox.blockForE2E(session.userId, item.clientMessageId)
             } else {
                 outbox.defer(session.userId, item.clientMessageId, result.error)
                 failed = true
@@ -111,7 +134,15 @@ class OutboxSyncWorker(appContext: Context, params: WorkerParameters) : Coroutin
         // forward for later operations in this same ordered drain.
         val knownChatRevisions = mutableMapOf<String, Long>()
         val blockedChats = mutableSetOf<String>()
-        for (mutation in outbox.pendingMutations(session.userId)) {
+        for (originalMutation in outbox.pendingMutations(session.userId)) {
+            val messageMutation = originalMutation.kind in setOf("edit", "delete", "reaction", "pin")
+            if (messageMutation && originalMutation.chatId in protectedChatIds) {
+                outbox.blockMutationForE2E(session.userId, originalMutation.operationId)
+                continue
+            }
+            // Do not automatically replay mutations in plaintext if E2E is later disabled.
+            if (originalMutation.lastError?.startsWith("E2E_BLOCKED:") == true) continue
+            val mutation = outbox.pendingMutations(session.userId).firstOrNull { it.operationId == originalMutation.operationId } ?: continue
             val now = System.currentTimeMillis()
             if (mutation.chatId in blockedChats) {
                 if (mutation.nextAttemptAtEpochMs > now) nextRetryAt = minOf(nextRetryAt, mutation.nextAttemptAtEpochMs)
@@ -134,6 +165,8 @@ class OutboxSyncWorker(appContext: Context, params: WorkerParameters) : Coroutin
                         mutation.favorite?.let { put("is_favorite", it) }
                         mutation.folderName?.let { put("folder_name", it) }
                         put("is_pinned", mutation.pinned == true)
+                        mutation.hidden?.let { put("is_hidden", it) }
+                        mutation.hideNotificationContent?.let { put("hide_notification_content", it) }
                     }
                     val messageMutation = mutation.kind in setOf("edit", "delete", "reaction", "pin")
                     val baseRevision = if (messageMutation) mutation.baseRevision else (knownChatRevisions[mutation.chatId] ?: mutation.baseRevision)
@@ -171,7 +204,8 @@ class OutboxSyncWorker(appContext: Context, params: WorkerParameters) : Coroutin
             }
             if (result?.error == null) outbox.removeMutation(session.userId, mutation.operationId)
             else {
-                if (result.error?.startsWith("CONFLICT:") == true) outbox.markMutationConflict(session.userId, mutation.operationId, result.error)
+                if (result.error?.contains("E2E", ignoreCase = true) == true) outbox.blockMutationForE2E(session.userId, mutation.operationId)
+                else if (result.error?.startsWith("CONFLICT:") == true) outbox.markMutationConflict(session.userId, mutation.operationId, result.error)
                 else outbox.deferMutation(session.userId, mutation.operationId, result.error)
                 blockedChats += mutation.chatId
                 failed = true
@@ -182,9 +216,15 @@ class OutboxSyncWorker(appContext: Context, params: WorkerParameters) : Coroutin
         val remaining = outbox.pending(session.userId)
         val remainingMutations = outbox.pendingMutations(session.userId)
         if (remaining.isNotEmpty() || remainingMutations.isNotEmpty()) {
-            val earliest = (remaining.map { it.nextAttemptAtEpochMs } + remainingMutations.map { it.nextAttemptAtEpochMs }).minOrNull() ?: nextRetryAt
-            val delayMs = (earliest - System.currentTimeMillis()).coerceAtLeast(15_000L)
-            enqueue(applicationContext, delayMs)
+            // Conflict-frozen entries use Long.MAX_VALUE and require explicit user resolution;
+            // never pass that sentinel as a WorkManager initial delay.
+            val earliest = (remaining.map { it.nextAttemptAtEpochMs } + remainingMutations.map { it.nextAttemptAtEpochMs })
+                .filter { it != Long.MAX_VALUE }
+                .minOrNull()
+            if (earliest != null) {
+                val delayMs = (earliest - System.currentTimeMillis()).coerceAtLeast(15_000L)
+                enqueue(applicationContext, delayMs)
+            }
         }
         return if (failed) Result.success() else Result.success()
     }

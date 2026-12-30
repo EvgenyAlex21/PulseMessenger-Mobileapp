@@ -1,4 +1,4 @@
-# Android MLS record-vault boundary (1.0.0)
+# Android MLS record-vault boundary (4.50.0)
 
 ## What the Kotlin component provides
 
@@ -23,7 +23,7 @@ The database indexes still expose equality/access patterns and approximate group
 
 ## What it does not provide
 
-This class is **not** an implementation of `openmls_traits::storage::StorageProvider` and is not passed to the OpenMLS API. It does not currently have a Rust JNI/UniFFI adapter, a callback boundary, or a transaction around `MlsGroup` state transitions. The 1.0.0 transaction receiver guard only constrains the Kotlin callback object; it does not extend the SQLite transaction across native calls or process boundaries. The Rust test crate still uses the upstream in-memory provider.
+This class is **not** an implementation of `openmls_traits::storage::StorageProvider` and is not passed to the OpenMLS API. It does not currently have a Rust JNI/UniFFI adapter, a callback boundary, or a transaction around `MlsGroup` state transitions. The 4.50.0 transaction receiver guard only constrains the Kotlin callback object; it does not extend the SQLite transaction across native calls or process boundaries. The Rust test crate still uses the upstream in-memory provider.
 
 Most importantly, deleting an SQLite row is only a logical database deletion. It is not proof that the old key material is irrecoverable from journal, filesystem, flash translation or device snapshots. `PRAGMA secure_delete=ON` is a mitigation, not a cryptographic-erasure proof. Removing the account AES alias is a coarse account wipe, not per-epoch/per-secret deletion; it therefore does not meet OpenMLS forward-secrecy deletion requirements and must not be used as a production MLS `StorageProvider` yet. The v1→v2 migration preserves old rows, and account wipe explicitly excludes those legacy rows.
 
@@ -37,7 +37,7 @@ Most importantly, deleting an SQLite row is only a logical database deletion. It
 
 ## Local instrumentation tests
 
-The 1.0.0 test source additionally checks that retaining the transaction receiver after the block returns and invoking it from another thread both fail before SQLite is touched. These tests are authored but have not been executed on-device in this environment.
+The 4.50.0 test source additionally checks that retaining the transaction receiver after the block returns and invoking it from another thread both fail before SQLite is touched. These tests are authored but have not been executed on-device in this environment.
 
 `app/src/androidTest/java/com/pulse/messenger/security/MlsEncryptedRecordVaultTest.kt` exercises:
 

@@ -57,6 +57,22 @@ class DeviceProofKeyStore(context: Context) {
         Base64.encodeToString(keyPair.public.encoded, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
     }
 
+    /** Sign a canonical server-provided payload with this installation's non-exportable proof key. */
+    fun signPayload(userId: String, payload: String): String = synchronized(INSTALLATION_LOCK) {
+        requireValidUserId(userId)
+        require(payload.isNotBlank() && payload.length <= 2048) { "Некорректные данные подтверждения устройства." }
+        val deviceId = installationId()
+        val keyPair = getOrCreateKeyPair(aliasFor(userId, deviceId), fingerprintFileFor(userId, deviceId))
+        val signer = Signature.getInstance(SIGNATURE_ALGORITHM)
+        try {
+            signer.initSign(keyPair.private)
+        } catch (_: KeyPermanentlyInvalidatedException) {
+            throw DeviceProofKeyMissingException("Ключ Android Keystore был окончательно инвалидирован; повторно подтвердите установку.")
+        }
+        signer.update(payload.toByteArray(Charsets.UTF_8))
+        Base64.encodeToString(EcdsaSignatureCodec.derToJose(signer.sign(), P256_COMPONENT_BYTES), Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+    }
+
     /** Sign the exact canonical enrollment payload; private key bytes never leave Keystore. */
     fun signEnrollment(
         userId: String,
@@ -94,6 +110,20 @@ class DeviceProofKeyStore(context: Context) {
         val rawSignature = EcdsaSignatureCodec.derToJose(derSignature, P256_COMPONENT_BYTES)
         Base64.encodeToString(rawSignature, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
     }
+
+    /** Verify a peer's device-proof signature over a canonical payload. */
+    fun verifyPeerPayload(publicKeyBase64Url: String, payload: String, signatureBase64Url: String): Boolean = runCatching {
+        require(publicKeyBase64Url.length in 80..512 && signatureBase64Url.length in 80..128)
+        val publicBytes = Base64.decode(publicKeyBase64Url, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+        val publicKey = java.security.KeyFactory.getInstance("EC").generatePublic(java.security.spec.X509EncodedKeySpec(publicBytes))
+        val signatureBytes = Base64.decode(signatureBase64Url, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+        val der = EcdsaSignatureCodec.joseToDer(signatureBytes, P256_COMPONENT_BYTES)
+        java.security.Signature.getInstance(SIGNATURE_ALGORITHM).run {
+            initVerify(publicKey)
+            update(payload.toByteArray(Charsets.UTF_8))
+            verify(der)
+        }
+    }.getOrDefault(false)
 
     private fun rotateInstallationId(): String = synchronized(INSTALLATION_LOCK) {
         val id = UUID.randomUUID().toString()
@@ -252,6 +282,23 @@ internal object EcdsaSignatureCodec {
         val s = readInteger()
         require(offset == der.size) { "Unexpected trailing ECDSA DER data." }
         return r + s
+    }
+
+    fun joseToDer(jose: ByteArray, componentBytes: Int): ByteArray {
+        require(componentBytes in 1..66 && jose.size == componentBytes * 2) { "Invalid JOSE ECDSA signature." }
+        fun integerPart(source: ByteArray): ByteArray {
+            var start = 0
+            while (start < source.size - 1 && source[start] == 0.toByte()) start++
+            val trimmed = source.copyOfRange(start, source.size)
+            val needsZero = (trimmed[0].toInt() and 0x80) != 0
+            val value = if (needsZero) byteArrayOf(0) + trimmed else trimmed
+            return byteArrayOf(0x02, value.size.toByte()) + value
+        }
+        val r = integerPart(jose.copyOfRange(0, componentBytes))
+        val s = integerPart(jose.copyOfRange(componentBytes, jose.size))
+        val content = r + s
+        require(content.size < 128) { "ECDSA signature is too large." }
+        return byteArrayOf(0x30, content.size.toByte()) + content
     }
 
     private fun readByte(data: ByteArray, index: Int): Int {

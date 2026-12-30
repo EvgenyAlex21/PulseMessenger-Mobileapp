@@ -11,11 +11,12 @@ class ChatOrganizationTest {
         favorite: Boolean = false,
         pinned: Boolean = false,
         folder: String? = null,
+        hidden: Boolean = false,
         title: String = id
     ) = ChatUi(
         id = id, title = title, initials = title.take(1), subtitle = "", lastMessage = "message $id",
         time = "12:00", kind = kind, archived = archived, favorite = favorite, pinned = pinned,
-        folderName = folder
+        folderName = folder, hidden = hidden
     )
 
     @Test fun allHidesArchivedAndSortsPinnedThenFavorite() {
@@ -43,6 +44,17 @@ class ChatOrganizationTest {
             chat("c", folder = "Личное", title = "Альфа")
         )
         assertEquals(listOf("a"), organizeChats(input, "Работа", "альфа").map { it.id })
+    }
+
+    @Test fun hiddenChatsNeverAppearInNormalInboxFiltersOrTextSearch() {
+        val input = listOf(
+            chat("visible"),
+            chat("secret", hidden = true, title = "Secret conversation"),
+            chat("archived-secret", hidden = true, archived = true)
+        )
+        assertEquals(listOf("visible"), organizeChats(input, "Все", "").map { it.id })
+        assertEquals(listOf("visible"), organizeChats(input, "Личные", "secret").map { it.id })
+        assertEquals(listOf("secret"), organizeChats(input, "Скрытые", "secret").map { it.id })
     }
 
     @Test fun typeFiltersExcludeArchived() {

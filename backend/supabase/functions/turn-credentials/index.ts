@@ -1,3 +1,5 @@
+import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { requireAal2WhenEnrolled } from "../_shared/mfa.ts";
 // Issues short-lived coturn REST credentials. The shared secret never leaves Supabase.
 // Required secrets: TURN_URLS (comma-separated turn:/turns: URIs), TURN_SHARED_SECRET.
 // Optional: TURN_TTL_SECONDS (300..86400). Each TURN URI is returned to the Android ICE config.
@@ -52,19 +54,16 @@ Deno.serve(async (request: Request) => {
     return json({ error: "turn_not_configured", relay_available: false }, 503);
   }
   if (!authHeader.startsWith("Bearer ")) return json({ error: "unauthorized" }, 401);
-  let user: Record<string, unknown>;
-  try {
-    const response = await fetch(`${supabaseUrl.replace(/\/$/, "")}/auth/v1/user`, {
-      headers: { apikey: anonKey, Authorization: authHeader },
-    });
-    if (!response.ok) return json({ error: "unauthorized" }, 401);
-    user = await response.json();
-  } catch {
-    return json({ error: "auth_service_unavailable" }, 503);
-  }
-  if (typeof user.id !== "string" || !user.id) return json({ error: "unauthorized" }, 401);
+  const userClient = createClient(supabaseUrl, anonKey, {
+    global: { headers: { Authorization: authHeader } },
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+  const { data: userData, error: userError } = await userClient.auth.getUser();
+  if (userError || !userData.user) return json({ error: "unauthorized" }, 401);
+  const mfa = await requireAal2WhenEnrolled(supabaseUrl, anonKey, authHeader);
+  if (!mfa.allowed) return json({ error: mfa.error }, mfa.status);
   const expiry = Math.floor(Date.now() / 1000) + ttlSeconds;
-  const username = `${expiry}:${user.id}`;
+  const username = `${expiry}:${userData.user.id}`;
   try {
     const key = await crypto.subtle.importKey("raw", encoder.encode(sharedSecret), { name: "HMAC", hash: "SHA-1" }, false, ["sign"]);
     const signature = new Uint8Array(await crypto.subtle.sign("HMAC", key, encoder.encode(username)));

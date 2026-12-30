@@ -277,6 +277,27 @@ private fun GroupCallRoomContent(room: Room, roomId: String, gateway: SupabaseGa
     var qualityLabel by remember(room) { mutableStateOf("Качество: собираем статистику…") }
     val statsScope = rememberCoroutineScope()
     val statsBaseline = remember(room) { AtomicReference<LiveKitStatsBaseline?>(null) }
+    // The database lease mirrors app-level presence; LiveKit SFU presence remains
+    // authoritative for the actual media transport. Stop heartbeats on any server denial.
+    LaunchedEffect(roomId, session.userId) {
+        var consecutiveFailures = 0
+        while (isActive) {
+            val heartbeat = gateway.heartbeatGroupCall(session, roomId)
+            if (heartbeat.error == null) {
+                consecutiveFailures = 0
+                delay(20_000L)
+            } else if (heartbeat.error == "Участие в конференции завершено или недоступно.") {
+                qualityLabel = "Конференция: требуется повторное подключение"
+                break
+            } else {
+                consecutiveFailures++
+                qualityLabel = "Конференция: восстанавливаем присутствие…"
+                // A transient timeout must not mark a live participant as departed.
+                // Retry with bounded backoff; the server's 90-second lease closes truly orphaned clients.
+                delay((3_000L * consecutiveFailures.coerceAtMost(5)).coerceAtMost(15_000L))
+            }
+        }
+    }
     // Include connectionState in the effect key: otherwise the callback keeps the
     // state captured at the first render and telemetry can report stale "connecting".
     LaunchedEffect(room, connectionState) {

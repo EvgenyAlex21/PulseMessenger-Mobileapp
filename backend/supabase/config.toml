@@ -30,3 +30,82 @@ verify_jwt = false
 
 [functions.device-enrollment]
 verify_jwt = true
+
+[functions.linked-device]
+verify_jwt = true
+
+[functions.bot-api]
+verify_jwt = false
+
+[functions.deliver-bot-webhooks]
+verify_jwt = false
+
+[functions.mini-app-api]
+verify_jwt = false
+
+[functions.gif-search]
+verify_jwt = true
+
+[functions.commerce-connect-onboarding]
+verify_jwt = true
+
+[functions.commerce-connect-webhook]
+verify_jwt = false
+
+[functions.commerce-webhook]
+verify_jwt = false
+
+[functions.commerce-checkout]
+verify_jwt = true
+
+[functions.business-api]
+verify_jwt = false
+
+[functions.business-api-key]
+verify_jwt = true
+
+[functions.business-crm-delivery]
+verify_jwt = false
+
+[functions.history-import]
+verify_jwt = true
+
+[functions.commerce-subscription-manage]
+verify_jwt = true
+
+[functions.view-once-media]
+verify_jwt = true
+
+[functions.ads-checkout]
+verify_jwt = true
+
+[functions.ads-billing-webhook]
+verify_jwt = false
+
+[functions.ads-delivery]
+verify_jwt = true
+
+[functions.wallet-topup-checkout]
+verify_jwt = true
+
+[functions.wallet-webhook]
+verify_jwt = false
+
+[functions.ops-ingest-monitor]
+verify_jwt = false
+
+[functions.ops-maintenance]
+verify_jwt = false
+
+[functions.ads-campaign-api]
+verify_jwt = true
+
+[functions.wallet-account-api]
+verify_jwt = true
+
+[functions.mini-app-developer-api]
+verify_jwt = true
+
+[functions.ops-admin-api]
+verify_jwt = true
+

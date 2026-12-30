@@ -1,4 +1,5 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
+import { requireAal2WhenEnrolled } from "../_shared/mfa.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -59,7 +60,7 @@ async function getAuthenticatedUser(request: Request, supabaseUrl: string, anonK
     auth: { persistSession: false, autoRefreshToken: false },
   });
   const { data, error } = await authClient.auth.getUser();
-  return error ? null : data.user;
+  return error || !data.user ? null : { user: data.user, client: authClient };
 }
 
 Deno.serve(async (request) => {
@@ -71,8 +72,11 @@ Deno.serve(async (request) => {
   const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
   if (!supabaseUrl || !anonKey || !serviceRoleKey) return json(503, { error: "server_not_configured" });
 
-  const user = await getAuthenticatedUser(request, supabaseUrl, anonKey);
-  if (!user) return json(401, { error: "unauthorized" });
+  const authContext = await getAuthenticatedUser(request, supabaseUrl, anonKey);
+  if (!authContext) return json(401, { error: "unauthorized" });
+  const user = authContext.user;
+  const mfa = await requireAal2WhenEnrolled(supabaseUrl, anonKey, request.headers.get("Authorization") ?? "");
+  if (!mfa.allowed) return json(mfa.status, { error: mfa.error });
 
   const admin = createClient(supabaseUrl, serviceRoleKey, {
     auth: { persistSession: false, autoRefreshToken: false },

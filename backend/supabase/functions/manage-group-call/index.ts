@@ -1,4 +1,5 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { requireAal2WhenEnrolled } from "../_shared/mfa.ts";
 
 const cors = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, apikey, content-type", "Access-Control-Allow-Methods": "POST, OPTIONS" };
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { ...cors, "Content-Type": "application/json" } });
@@ -25,6 +26,8 @@ Deno.serve(async (req) => {
   const userClient = createClient(supabaseUrl, anonKey, { global: { headers: { Authorization: authorization } } });
   const { data: authData, error: authError } = await userClient.auth.getUser();
   if (authError || !authData.user) return json({ error: "unauthorized" }, 401);
+  const mfa = await requireAal2WhenEnrolled(supabaseUrl, anonKey, authorization);
+  if (!mfa.allowed) return json({ error: mfa.error }, mfa.status);
   let body: { room_id?: string; target_user_id?: string; action?: string };
   try { body = await req.json(); } catch { return json({ error: "invalid_json" }, 400); }
   if (!body.room_id || !/^[0-9a-f-]{36}$/i.test(body.room_id)) return json({ error: "invalid_room_id" }, 400);

@@ -31,31 +31,81 @@ class ConversationCacheSyncWorker(context: Context, params: WorkerParameters) : 
         }
         val cache = EncryptedConversationCache(applicationContext)
         val mediaCache = MediaCacheManager(applicationContext)
+        if (cache.hasCorruptStorage(session.userId)) return Result.failure()
         val inbox = api.loadChats(session)
-        val chats = inbox.value ?: return if (OutboxRetryPolicy.isRetryableNetworkError(inbox.error)) Result.retry() else Result.success()
+        val chats = inbox.value ?: return if (OutboxRetryPolicy.isRetryable(inbox.error, inbox.statusCode)) Result.retry() else Result.success()
+        // If a conversation is E2E-active, purge its previously cached message bodies and
+        // media before hydration. Collect storage paths first because the cache is keyed by
+        // path, not chat ID. Avoid wiping unrelated conversations' media on every periodic run.
+        val protectedChats = chats.filter { it.isE2EProtected }
+        if (protectedChats.isNotEmpty()) {
+            val protectedPaths = protectedChats.flatMap { protected ->
+                cache.loadMessages(session.userId, protected.id).flatMap { message ->
+                    (message.attachments + listOfNotNull(message.attachment)).map { it.storagePath }
+                }
+            }.toSet()
+            protectedChats.forEach { cache.clearChat(session.userId, it.id) }
+            mediaCache.clearStoragePaths(protectedPaths)
+        }
         cache.saveInbox(session.userId, chats)
+        if (cache.hasCorruptStorage(session.userId)) return Result.failure()
         var total = 0
         // Persist an account-scoped chat cursor. Large inboxes advance in bounded chunks rather
         // than repeatedly syncing only the newest 40 conversations.
         val offset = cache.getSyncChatOffset(session.userId).let { if (it >= chats.size) 0 else it }
         val end = minOf(chats.size, offset + MAX_CHATS_PER_RUN)
         for (chat in chats.subList(offset, end)) {
-            var page = api.loadMessages(session, chat.id).value ?: continue
+            val firstPageResult = api.loadMessages(session, chat.id, PAGE_SIZE)
+            var page = firstPageResult.value
+            if (page == null) {
+                if (firstPageResult.statusCode == 409) {
+                    // Server marked the chat E2E protected: discard cached plaintext instead of
+                    // continuing to expose a stale offline copy on this client.
+                    cache.clearChat(session.userId, chat.id)
+                    continue
+                }
+                // Removed membership is not a transient condition. Other failures must not silently
+                // advance the chat cursor, because that would leave a hole in the offline cache.
+                if (firstPageResult.statusCode !in setOf(403, 404) &&
+                    OutboxRetryPolicy.isRetryable(firstPageResult.error, firstPageResult.statusCode)) return Result.retry()
+                continue
+            }
             cachePageMedia(api, session, mediaCache, page)
             var merged = cache.mergeMessages(session.userId, chat.id, page)
+            if (cache.hasCorruptStorage(session.userId)) return Result.failure()
             total += page.size
             var rounds = 0
             while (page.size >= PAGE_SIZE && rounds < MAX_PAGES_PER_CHAT && total < MAX_MESSAGES_PER_RUN) {
-                val cursor = merged.firstOrNull()?.createdAt ?: break
-                val older = api.loadOlderMessages(session, chat.id, cursor, PAGE_SIZE)
-                page = older.value ?: break
+                // loadMessagePage returns each page oldest-to-newest. Use the oldest row from
+                // this page, not merged cache history: a previously cached older row would jump
+                // the keyset cursor past messages that have never been downloaded on this run.
+                val oldest = page.firstOrNull { !it.serverId.isNullOrBlank() && !it.createdAt.isNullOrBlank() } ?: break
+                val cursor = com.pulse.messenger.cloud.MessageHistoryCursor(
+                    createdAt = oldest.createdAt.orEmpty(),
+                    messageId = oldest.serverId.orEmpty()
+                )
+                val olderResult = api.loadOlderMessages(session, chat.id, cursor, PAGE_SIZE)
+                page = olderResult.value
+                if (page == null) {
+                    if (olderResult.statusCode == 409) {
+                        cache.clearChat(session.userId, chat.id)
+                        break
+                    }
+                    if (olderResult.statusCode !in setOf(403, 404) &&
+                        OutboxRetryPolicy.isRetryable(olderResult.error, olderResult.statusCode)) return Result.retry()
+                    break
+                }
                 if (page.isEmpty()) break
                 cachePageMedia(api, session, mediaCache, page)
                 val before = merged.size
                 merged = cache.mergeMessages(session.userId, chat.id, page)
+                if (cache.hasCorruptStorage(session.userId)) return Result.failure()
                 total += page.size
                 rounds++
-                if (merged.size == before && page.all { it.serverId in merged.mapNotNull(MessageUi::serverId).toSet() }) break
+                if (merged.size == before) {
+                    val mergedIds = merged.mapNotNull(MessageUi::serverId).toSet()
+                    if (page.all { it.serverId in mergedIds }) break
+                }
             }
         }
         cache.setSyncChatOffset(session.userId, if (end >= chats.size) 0 else end)

@@ -1,4 +1,5 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { requireAal2WhenEnrolled } from "../_shared/mfa.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -61,6 +62,8 @@ Deno.serve(async (req) => {
   const userClient = createClient(supabaseUrl, anonKey, { global: { headers: { Authorization: auth } } });
   const { data: userData, error: userError } = await userClient.auth.getUser();
   if (userError || !userData.user) return json({ error: "unauthorized" }, 401);
+  const mfa = await requireAal2WhenEnrolled(supabaseUrl, anonKey, auth);
+  if (!mfa.allowed) return json({ error: mfa.error }, mfa.status);
 
   let body: { room_id?: string };
   try { body = await req.json(); } catch { return json({ error: "invalid_json" }, 400); }
@@ -71,9 +74,14 @@ Deno.serve(async (req) => {
     .select("id,chat_id,livekit_room,status,created_by").eq("id", body.room_id).maybeSingle();
   if (roomError || !room || room.status === "ended") return json({ error: "room_not_found" }, 404);
 
-  const { data: membership } = await admin.from("chat_members").select("user_id")
-    .eq("chat_id", room.chat_id).eq("user_id", userData.user.id).maybeSingle();
+  const [{ data: membership, error: membershipError }, { data: e2e, error: e2eError }] = await Promise.all([
+    admin.from("chat_members").select("user_id")
+      .eq("chat_id", room.chat_id).eq("user_id", userData.user.id).maybeSingle(),
+    admin.from("pulse_e2e_conversations").select("state").eq("chat_id", room.chat_id).maybeSingle(),
+  ]);
+  if (membershipError || e2eError) return json({ error: "call_preflight_failed" }, 503);
   if (!membership) return json({ error: "forbidden" }, 403);
+  if (e2e?.state === "active") return json({ error: "e2e_media_calls_not_supported" }, 409);
 
   const { data: existingParticipant } = await admin.from("group_call_participants")
     .select("role,is_banned").eq("room_id", room.id).eq("user_id", userData.user.id).maybeSingle();
@@ -81,7 +89,7 @@ Deno.serve(async (req) => {
   const role = userData.user.id === room.created_by ? "host" : existingParticipant?.role === "moderator" ? "moderator" : "participant";
   const { error: participantError } = await admin.from("group_call_participants").upsert({
     room_id: room.id, user_id: userData.user.id, role,
-    joined_at: new Date().toISOString(), left_at: null,
+    joined_at: new Date().toISOString(), last_seen_at: new Date().toISOString(), left_at: null,
   }, { onConflict: "room_id,user_id" });
   if (participantError) return json({ error: "participant_registration_failed" }, 500);
 

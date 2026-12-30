@@ -49,6 +49,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
+import java.util.UUID
+import java.math.BigDecimal
+import java.math.RoundingMode
 
 private val FeedInk = Color(0xFF202431)
 private val FeedMuted = Color(0xFF727A8A)
@@ -82,6 +85,8 @@ fun SocialFeedScreen(gateway: SupabaseGateway, session: SupabaseSession) {
     var showPrivacyDialog by remember { mutableStateOf(false) }
     var showAnalytics by remember { mutableStateOf(false) }
     var analytics by remember { mutableStateOf<SocialAnalyticsUi?>(null) }
+    var analyticsPeriodDays by remember(session.userId) { mutableIntStateOf(30) }
+    var analyticsLoading by remember { mutableStateOf(false) }
     var showModeratorQueue by remember { mutableStateOf(false) }
     var moderationQueue by remember { mutableStateOf<List<SocialModerationReportUi>>(emptyList()) }
     var reportTarget by remember { mutableStateOf<SocialPostUi?>(null) }
@@ -91,6 +96,21 @@ fun SocialFeedScreen(gateway: SupabaseGateway, session: SupabaseSession) {
     var selectedSort by remember { mutableStateOf("latest") }
     var clipsOnly by remember { mutableStateOf(false) }
     var showClipsViewer by remember { mutableStateOf(false) }
+    var creatorProfile by remember { mutableStateOf<SocialPostUi?>(null) }
+    var creatorClips by remember { mutableStateOf<List<SocialPostUi>>(emptyList()) }
+    var creatorHasMore by remember { mutableStateOf(false) }
+    var creatorLoadingMore by remember { mutableStateOf(false) }
+    var creatorInsights by remember { mutableStateOf<List<SocialClipCreatorInsightUi>>(emptyList()) }
+    var editingClip by remember { mutableStateOf<SocialPostUi?>(null) }
+    var editingClipBody by remember { mutableStateOf("") }
+    var creatorTiers by remember { mutableStateOf<List<CreatorSubscriptionTierUi>>(emptyList()) }
+    var creatorMonetization by remember { mutableStateOf<CreatorMonetizationSettingsUi?>(null) }
+    var creatorTipAmount by remember { mutableStateOf("5.00") }
+    var creatorPurchaseBusy by remember { mutableStateOf(false) }
+    var creatorLoading by remember { mutableStateOf(false) }
+    var creatorError by remember { mutableStateOf<String?>(null) }
+    var showCreatorProfile by remember { mutableStateOf(false) }
+    var clipStartPostId by remember { mutableStateOf<String?>(null) }
     var selectedHashtag by remember { mutableStateOf<String?>(null) }
     var expandedComments by remember { mutableStateOf<Set<String>>(emptySet()) }
     var commentsByPost by remember { mutableStateOf<Map<String, List<SocialCommentUi>>>(emptyMap()) }
@@ -169,6 +189,22 @@ fun SocialFeedScreen(gateway: SupabaseGateway, session: SupabaseSession) {
         refresh()
     }
     LaunchedEffect(selectedSort, selectedHashtag, clipsOnly) { refresh() }
+    LaunchedEffect(creatorProfile?.authorId) {
+        val authorId = creatorProfile?.authorId ?: return@LaunchedEffect
+        creatorLoading = true
+        val result = gateway.loadSocialAuthorClips(session, authorId, limit = 100)
+        creatorClips = result.value.orEmpty()
+        creatorHasMore = (result.value?.size ?: 0) >= 100
+        creatorError = result.error
+        creatorInsights = if (authorId == session.userId) gateway.loadSocialClipCreatorInsights(session, 30).value.orEmpty() else emptyList()
+        val tiers = gateway.loadCreatorSubscriptionTiers(session, authorId)
+        val monetization = gateway.loadPublicCreatorMonetization(session, authorId)
+        creatorTiers = tiers.value.orEmpty()
+        creatorMonetization = monetization.value
+        if (tiers.error != null && creatorError == null) creatorError = tiers.error
+        creatorTipAmount = monetization.value?.let { String.format(Locale.ROOT, "%.2f", it.minTipMinor / 100.0) } ?: "5.00"
+        creatorLoading = false
+    }
 
     val feedListState = rememberLazyListState()
     val recordedImpressions = remember(session.userId) { mutableSetOf<String>() }
@@ -189,8 +225,10 @@ fun SocialFeedScreen(gateway: SupabaseGateway, session: SupabaseSession) {
             }
             IconButton(onClick = {
                 scope.launch {
-                    val result = gateway.loadMySocialAnalytics(session)
+                    analyticsLoading = true
+                    val result = gateway.loadMySocialAnalytics(session, analyticsPeriodDays)
                     if (result.error != null) error = result.error else { analytics = result.value; showAnalytics = true }
+                    analyticsLoading = false
                 }
             }) { Icon(Icons.Default.BarChart, contentDescription = "Моя аналитика", tint = FeedPrimary) }
             IconButton(onClick = {
@@ -327,7 +365,7 @@ fun SocialFeedScreen(gateway: SupabaseGateway, session: SupabaseSession) {
         Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
             FilterChip(selected = !clipsOnly && selectedSort == "latest", onClick = { clipsOnly = false; selectedSort = "latest" }, label = { Text("Все") })
             FilterChip(selected = !clipsOnly && selectedSort == "recommended", onClick = { clipsOnly = false; selectedSort = "recommended" }, label = { Text("Для вас") })
-            FilterChip(selected = clipsOnly, onClick = { clipsOnly = !clipsOnly; selectedSort = "recommended"; showClipsViewer = false }, label = { Text("Клипы") })
+            FilterChip(selected = clipsOnly, onClick = { clipsOnly = !clipsOnly; selectedSort = "recommended"; showClipsViewer = false; creatorProfile = null; creatorClips = emptyList() }, label = { Text("Клипы") })
             if (clipsOnly && posts.any { it.postKind == "clip" }) {
                 TextButton(onClick = { showClipsViewer = true }) {
                     Icon(Icons.Default.Fullscreen, contentDescription = null)
@@ -390,6 +428,21 @@ fun SocialFeedScreen(gateway: SupabaseGateway, session: SupabaseSession) {
                         onQuote = { repostTarget = post; draft = ""; postKind = "post" },
                         onReport = { reportTarget = post },
                         onHashtag = { selectedHashtag = it },
+                        onFollow = {
+                            scope.launch { val result = gateway.followCreator(session,post.authorId,"feed"); if(result.error!=null) error=result.error else refresh() }
+                        },
+                        onFeedFeedback = { feedbackType ->
+                            scope.launch {
+                                val result = gateway.setSocialFeedFeedback(session, post.id, feedbackType)
+                                if (result.error != null) error = result.error
+                                else {
+                                    posts = posts.filterNot { candidate ->
+                                        if (feedbackType == "hide_author") candidate.authorId == post.authorId else candidate.id == post.id
+                                    }
+                                    error = if (feedbackType == "hide_author") "Публикации автора скрыты из вашей ленты." else "Публикация отмечена как неинтересная."
+                                }
+                            }
+                        },
                         onShare = {
                             if (shareSocialPost(context, post)) {
                                 scope.launch {
@@ -405,10 +458,18 @@ fun SocialFeedScreen(gateway: SupabaseGateway, session: SupabaseSession) {
     }
 
     if (showClipsViewer) {
-        val clipPosts = posts.filter { it.postKind == "clip" && it.mediaItems.any { media -> media.mimeType.startsWith("video/") } }
+        val clipPosts = (if (creatorProfile != null) creatorClips else posts)
+            .filter { it.postKind == "clip" && it.mediaItems.any { media -> media.mimeType.startsWith("video/") } }
         SocialClipsViewer(
             posts = clipPosts,
-            onDismiss = { showClipsViewer = false },
+            initialPostId = clipStartPostId,
+            onDismiss = { showClipsViewer = false; clipStartPostId = null },
+            onAuthor = { post ->
+                showClipsViewer = false
+                creatorProfile = post
+                showCreatorProfile = true
+                clipStartPostId = null
+            },
             onLike = { post -> scope.launch {
                 val result = gateway.toggleSocialPostLike(session, post.id)
                 if (result.error != null) error = result.error else refresh()
@@ -418,7 +479,147 @@ fun SocialFeedScreen(gateway: SupabaseGateway, session: SupabaseSession) {
                     val result = gateway.recordSocialPostShare(session, post.id, "external")
                     if (result.error != null) error = result.error
                 }
-            }
+            },
+            onWatch = { postId, watchSessionId, watchedMs, durationMs, completed, skipped -> scope.launch {
+                gateway.recordSocialClipWatch(session, postId, watchSessionId, watchedMs, durationMs, completed, skipped)
+            } }
+        )
+    }
+
+    if (showCreatorProfile && creatorProfile != null) {
+        val profile = creatorProfile!!
+        AlertDialog(
+            onDismissRequest = { showCreatorProfile = false },
+            title = {
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(profile.authorName, fontWeight = FontWeight.Bold)
+                    Text(profile.username?.let { "@$it" } ?: "Автор Pulse", color = FeedMuted, fontSize = 11.sp)
+                }
+            },
+            text = {
+                Column(Modifier.fillMaxWidth().heightIn(max = 520.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Короткие видео · ${creatorClips.size}", color = FeedMuted, fontSize = 12.sp)
+                    if (creatorLoading || creatorPurchaseBusy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    creatorError?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 11.sp) }
+                    if (profile.authorId != session.userId) {
+                        if (creatorTiers.isNotEmpty()) {
+                            Text("Поддержать автора подпиской", color = FeedInk, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                            creatorTiers.forEach { tier ->
+                                OutlinedButton(onClick = {
+                                    scope.launch {
+                                        creatorPurchaseBusy = true
+                                        val checkout = gateway.createCreatorSubscriptionCheckout(session, tier.id, tier.currency, UUID.randomUUID().toString())
+                                        creatorPurchaseBusy = false
+                                        if (checkout.value != null) context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(checkout.value)))
+                                        else error = checkout.error ?: "Не удалось открыть оплату подписки."
+                                    }
+                                }, enabled = !creatorPurchaseBusy, modifier = Modifier.fillMaxWidth()) {
+                                    Text("${tier.title} · ${String.format(Locale.ROOT, "%.2f", tier.amountMinor / 100.0)} ${tier.currency} / ${if (tier.interval == "year") "год" else "месяц"}")
+                                }
+                            }
+                        }
+                        creatorMonetization?.takeIf { it.enabled }?.let { monetization ->
+                            Text("Чаевые автору", color = FeedInk, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                            OutlinedTextField(creatorTipAmount, { creatorTipAmount = it.filter { c -> c.isDigit() || c == '.' || c == ',' }.take(12) },
+                                label = { Text("Сумма (${monetization.currency})") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                            val tipMinor = runCatching { BigDecimal(creatorTipAmount.replace(',', '.')).movePointRight(2).setScale(0, RoundingMode.HALF_UP).longValueExact() }.getOrNull()
+                            Button(onClick = {
+                                scope.launch {
+                                    creatorPurchaseBusy = true
+                                    val checkout = gateway.createCommerceCheckout(session, "tip", null, profile.authorId, tipMinor,
+                                        monetization.currency, UUID.randomUUID().toString())
+                                    creatorPurchaseBusy = false
+                                    if (checkout.value != null) context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(checkout.value)))
+                                    else error = checkout.error ?: "Не удалось открыть оплату чаевых."
+                                }
+                            }, enabled = !creatorPurchaseBusy && tipMinor != null && tipMinor >= monetization.minTipMinor && tipMinor <= 100_000_000L,
+                                modifier = Modifier.fillMaxWidth()) { Text("Отправить чаевые") }
+                        }
+                    }
+                    if (profile.authorId == session.userId) {
+                        val totalViews = creatorInsights.sumOf { it.views }
+                        val uniqueViewers = creatorInsights.sumOf { it.uniqueViewers }
+                        val watchTime = creatorInsights.sumOf { it.watchTimeMs }
+                        val completions = creatorInsights.sumOf { it.completions }
+                        Card(Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("Студия автора · последние 30 дней", fontWeight = FontWeight.SemiBold, color = FeedInk)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    AnalyticsTile("Просмотры", totalViews.toString(), Modifier.weight(1f))
+                                    AnalyticsTile("Зрители", uniqueViewers.toString(), Modifier.weight(1f))
+                                    AnalyticsTile("Досмотры", completions.toString(), Modifier.weight(1f))
+                                }
+                                Text("Время просмотра: ${watchTime / 60000} мин · показывается только собственная аналитика автора.", color = FeedMuted, fontSize = 10.sp)
+                            }
+                        }
+                    }
+                    if (!creatorLoading && creatorClips.isEmpty()) Text("У автора пока нет доступных клипов.", color = FeedMuted)
+                    LazyColumn(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                        items(creatorClips, key = { it.id }) { clip ->
+                            Card(Modifier.fillMaxWidth()) {
+                                Row(Modifier.padding(9.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Default.VideoLibrary, null, tint = FeedPrimary, modifier = Modifier.size(30.dp))
+                                    Column(Modifier.weight(1f).padding(horizontal = 9.dp)) {
+                                        Text(clip.body.ifBlank { "Короткое видео" }, color = FeedInk, maxLines = 2, fontSize = 12.sp)
+                                        val insight = creatorInsights.firstOrNull { it.clipId == clip.id }
+                                        Text("${clip.views} просмотров · ${clip.likes} отметок" + (insight?.let { " · ${it.completions} досмотров" }.orEmpty()), color = FeedMuted, fontSize = 10.sp)
+                                    }
+                                    if (profile.authorId == session.userId) TextButton(onClick = { editingClip = clip; editingClipBody = clip.body }) { Text("Изменить") }
+                                    TextButton(onClick = {
+                                        clipStartPostId = clip.id
+                                        showCreatorProfile = false
+                                        showClipsViewer = true
+                                    }) { Text("Смотреть") }
+                                }
+                            }
+                        }
+                    }
+                    if (creatorHasMore) TextButton(enabled = !creatorLoadingMore, onClick = {
+                        val cursorClip = creatorClips.lastOrNull() ?: return@TextButton
+                        val cursor = cursorClip.createdAt
+                        scope.launch {
+                            creatorLoadingMore = true
+                            val more = gateway.loadSocialAuthorClips(session, profile.authorId, before = cursor, beforeId = cursorClip.id, limit = 100)
+                            if (more.error != null) creatorError = more.error
+                            else {
+                                val existing = creatorClips.map { it.id }.toSet()
+                                creatorClips = creatorClips + more.value.orEmpty().filterNot { it.id in existing }
+                                creatorHasMore = (more.value?.size ?: 0) >= 100
+                            }
+                            creatorLoadingMore = false
+                        }
+                    }, modifier = Modifier.fillMaxWidth()) { Text(if (creatorLoadingMore) "Загрузка…" else "Загрузить ещё") }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showCreatorProfile = false }) { Text("Закрыть") } }
+        )
+    }
+
+    editingClip?.let { clip ->
+        AlertDialog(
+            onDismissRequest = { editingClip = null },
+            title = { Text("Редактирование клипа") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedTextField(editingClipBody, { editingClipBody = it.take(2000) },
+                        modifier = Modifier.fillMaxWidth(), minLines = 2, maxLines = 5, label = { Text("Описание") })
+                    Text("Изменение применяется только к описанию. Исходный видеофайл и реакции зрителей сохраняются.", color = FeedMuted, fontSize = 10.sp)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    scope.launch {
+                        val result = gateway.updateOwnSocialClip(session, clip.id, editingClipBody)
+                        if (result.error != null || result.value != true) error = result.error ?: "Клип не удалось изменить."
+                        else {
+                            creatorClips = creatorClips.map { if (it.id == clip.id) it.copy(body = editingClipBody.trim()) else it }
+                            error = "Описание клипа обновлено."
+                            editingClip = null
+                        }
+                    }
+                }) { Text("Сохранить") }
+            },
+            dismissButton = { TextButton(onClick = { editingClip = null }) { Text("Отмена") } }
         )
     }
 
@@ -571,6 +772,22 @@ fun SocialFeedScreen(gateway: SupabaseGateway, session: SupabaseSession) {
             title = { Text("Аналитика автора") },
             text = {
                 if (stats == null) Text("Нет данных.") else Column(Modifier.heightIn(max = 500.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        listOf(7, 30, 90, 365).forEach { period ->
+                            FilterChip(selected = analyticsPeriodDays == period, onClick = {
+                                if (analyticsPeriodDays != period) {
+                                    analyticsPeriodDays = period
+                                    scope.launch {
+                                        analyticsLoading = true
+                                        val result = gateway.loadMySocialAnalytics(session, period)
+                                        if (result.error != null) error = result.error else analytics = result.value
+                                        analyticsLoading = false
+                                    }
+                                }
+                            }, label = { Text(when(period) { 7 -> "7 дн."; 30 -> "30 дн."; 90 -> "90 дн."; else -> "Год" }, fontSize = 10.sp) })
+                        }
+                    }
+                    if (analyticsLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         AnalyticsTile("Публикации", stats.postsCount.toString(), Modifier.weight(1f))
                         AnalyticsTile("Просмотры", stats.viewsCount.toString(), Modifier.weight(1f))
@@ -583,7 +800,24 @@ fun SocialFeedScreen(gateway: SupabaseGateway, session: SupabaseSession) {
                         AnalyticsTile("Комментарии", stats.commentsCount.toString(), Modifier.weight(1f))
                         AnalyticsTile("Репосты", stats.sharesCount.toString(), Modifier.weight(1f))
                     }
-                    Text("Динамика за 30 дней", color = FeedInk, fontWeight = FontWeight.SemiBold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        AnalyticsTile("Подписчики", stats.followersTotal.toString(), Modifier.weight(1f))
+                        AnalyticsTile("Платные подписки", stats.paidSubscribers.toString(), Modifier.weight(1f))
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        AnalyticsTile("Чаевые", java.text.NumberFormat.getCurrencyInstance(java.util.Locale("ru","RU")).apply { currency = java.util.Currency.getInstance(stats.tipCurrency) }.format(stats.tipRevenueMinor / 100.0), Modifier.weight(1f))
+                        AnalyticsTile("Прирост", if (stats.netFollowerGrowth >= 0) "+${stats.netFollowerGrowth}" else stats.netFollowerGrowth.toString(), Modifier.weight(1f))
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        AnalyticsTile("Вовлечённость", "${(stats.engagementRate * 100).coerceIn(0.0, 1000.0).let { String.format(java.util.Locale.US, "%.1f%%", it) }}", Modifier.weight(1f))
+                        AnalyticsTile("Досмотры клипов", "${(stats.clipCompletionRate * 100).coerceIn(0.0, 100.0).toInt()}%", Modifier.weight(1f))
+                    }
+                    Text("Средний просмотр клипа: ${(stats.averageClipWatchRatio * 100).coerceIn(0.0,100.0).toInt()}% · время просмотра: ${stats.clipWatchTimeMs / 3_600_000} ч", color = FeedMuted, fontSize = 10.sp)
+                    if (stats.followerSources.isNotEmpty()) {
+                        Text("Источники новых подписок", color = FeedInk, fontWeight = FontWeight.SemiBold)
+                        stats.followerSources.forEach { (source, count) -> Text("${when(source){"profile"->"Профиль";"feed"->"Лента";"search"->"Поиск";"shared_link"->"Ссылка";"suggested"->"Рекомендации";else->"Старые подписки"}} · $count", color = FeedMuted, fontSize = 11.sp) }
+                    }
+                    Text("Динамика за ${stats.periodDays} дней", color = FeedInk, fontWeight = FontWeight.SemiBold)
                     stats.daily.takeLast(14).forEach { day ->
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(day.day.takeLast(5), color = FeedMuted, fontSize = 10.sp, modifier = Modifier.width(48.dp))
@@ -597,6 +831,18 @@ fun SocialFeedScreen(gateway: SupabaseGateway, session: SupabaseSession) {
                         Text("Популярные публикации", color = FeedInk, fontWeight = FontWeight.SemiBold)
                         stats.topPosts.take(5).forEach { post -> Text("${post.views} просмотров · ${post.likes} лайков — ${post.body}", color = FeedMuted, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis) }
                     }
+                    OutlinedButton(onClick = {
+                        val csv = buildString {
+                            append("day,views,reach\n")
+                            stats.daily.forEach { append("${it.day},${it.views},${it.reach}\n") }
+                            append("\nfollowers_total,paid_subscribers,tip_revenue_minor,tip_currency\n")
+                            append("${stats.followersTotal},${stats.paidSubscribers},${stats.tipRevenueMinor},${stats.tipCurrency}\n")
+                            append("\nsource,count\n")
+                            stats.followerSources.forEach { append("${it.first},${it.second}\n") }
+                        }
+                        val share = Intent(Intent.ACTION_SEND).setType("text/csv").putExtra(Intent.EXTRA_SUBJECT,"Pulse creator analytics").putExtra(Intent.EXTRA_TEXT,csv)
+                        context.startActivity(Intent.createChooser(share,"Экспорт аналитики автора"))
+                    }) { Text("Экспортировать CSV") }
                     Text("Охват и просмотры рассчитываются по зарегистрированным пользователям приложения.", color = FeedMuted, fontSize = 10.sp)
                 }
             },
@@ -696,6 +942,8 @@ private fun SocialPostCard(
     onQuote: () -> Unit,
     onReport: () -> Unit,
     onHashtag: (String) -> Unit,
+    onFollow: () -> Unit,
+    onFeedFeedback: (String) -> Unit,
     onShare: () -> Unit
 ) {
     var actionsExpanded by remember { mutableStateOf(false) }
@@ -716,12 +964,17 @@ private fun SocialPostCard(
                 if (post.postKind == "clip") Surface(color = FeedPrimary.copy(alpha=.1f), shape = RoundedCornerShape(9.dp)) {
                     Text("КЛИП", color = FeedPrimary, fontWeight = FontWeight.Bold, fontSize = 9.sp, modifier = Modifier.padding(horizontal=7.dp, vertical=4.dp))
                 }
+                if (post.authorId.isNotBlank()) TextButton(onClick=onFollow,contentPadding=PaddingValues(horizontal=4.dp)) {
+                    Text(if(post.isFollowing) "Вы подписаны" else "Подписаться",fontSize=9.sp)
+                }
                 Box {
                     IconButton(onClick = { actionsExpanded = true }) { Icon(Icons.Default.MoreVert, contentDescription = "Действия", tint = FeedMuted) }
                     DropdownMenu(expanded = actionsExpanded, onDismissRequest = { actionsExpanded = false }) {
                         DropdownMenuItem(text={Text("Цитировать")},onClick={actionsExpanded=false;onQuote()})
                         DropdownMenuItem(text={Text("Репост")},onClick={actionsExpanded=false;onRepost()})
                         DropdownMenuItem(text={Text("Поделиться…")},onClick={actionsExpanded=false;onShare()})
+                        DropdownMenuItem(text={Text("Не интересно")},onClick={actionsExpanded=false;onFeedFeedback("not_interested")})
+                        DropdownMenuItem(text={Text("Скрыть публикации автора")},onClick={actionsExpanded=false;onFeedFeedback("hide_author")})
                         DropdownMenuItem(text={Text("Пожаловаться")},onClick={actionsExpanded=false;onReport()})
                     }
                 }
@@ -809,12 +1062,16 @@ private fun SocialVideoPlayer(url: String, isClip: Boolean) {
 @Composable
 private fun SocialClipsViewer(
     posts: List<SocialPostUi>,
+    initialPostId: String? = null,
     onDismiss: () -> Unit,
+    onAuthor: (SocialPostUi) -> Unit,
     onLike: (SocialPostUi) -> Unit,
-    onShare: (SocialPostUi) -> Unit
+    onShare: (SocialPostUi) -> Unit,
+    onWatch: (String, String, Long, Long, Boolean, Boolean) -> Unit
 ) {
     if (posts.isEmpty()) return
-    val pagerState = rememberPagerState(pageCount = { posts.size })
+    val initialPage = remember(posts, initialPostId) { posts.indexOfFirst { it.id == initialPostId }.coerceAtLeast(0) }
+    val pagerState = rememberPagerState(initialPage = initialPage, pageCount = { posts.size })
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Box(Modifier.fillMaxSize().background(Color.Black)) {
             VerticalPager(
@@ -830,7 +1087,9 @@ private fun SocialClipsViewer(
                         videoUrl = video.url,
                         active = pagerState.currentPage == page,
                         onLike = { onLike(post) },
-                        onShare = { onShare(post) }
+                        onShare = { onShare(post) },
+                        onAuthor = { onAuthor(post) },
+                        onWatch = onWatch
                     )
                 }
             }
@@ -855,27 +1114,70 @@ private fun SocialClipPage(
     videoUrl: String,
     active: Boolean,
     onLike: () -> Unit,
-    onShare: () -> Unit
+    onShare: () -> Unit,
+    onAuthor: () -> Unit,
+    onWatch: (String, String, Long, Long, Boolean, Boolean) -> Unit
 ) {
     val context = LocalContext.current
     val player = remember(videoUrl) {
         ExoPlayer.Builder(context).build().apply {
             setMediaItem(MediaItem.fromUri(videoUrl))
-            repeatMode = Player.REPEAT_MODE_ONE
+            // A clip must reach STATE_ENDED so completion/watch-ratio analytics are recorded.
+            repeatMode = Player.REPEAT_MODE_OFF
             playWhenReady = false
             prepare()
         }
     }
-    LaunchedEffect(active, player) {
+    val watchSessionId = remember(post.id) { java.util.UUID.randomUUID().toString() }
+    var watchedMs by remember(post.id) { mutableLongStateOf(0L) }
+    var durationMs by remember(post.id) { mutableLongStateOf(0L) }
+    var completionReported by remember(post.id) { mutableStateOf(false) }
+    var startedViewing by remember(post.id) { mutableStateOf(false) }
+    val onWatchState = rememberUpdatedState(onWatch)
+    DisposableEffect(player, post.id) {
+        val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                val duration = player.duration.takeIf { it > 0L }?.coerceAtMost(90_000L) ?: return
+                durationMs = duration
+                if (playbackState == Player.STATE_ENDED && !completionReported) {
+                    completionReported = true
+                    // STATE_ENDED is emitted after natural playback; it also covers short clips
+                    // that finish before the periodic watch sampler's first tick.
+                    onWatchState.value(post.id, watchSessionId, duration, duration, true, false)
+                }
+            }
+        }
+        player.addListener(listener)
+        onDispose { player.removeListener(listener); player.release() }
+    }
+    LaunchedEffect(active, player, post.id) {
         if (active) {
+            startedViewing = true
             player.playWhenReady = true
             player.play()
+            var lastPosition = player.currentPosition.coerceAtLeast(0L)
+            while (true) {
+                kotlinx.coroutines.delay(5_000L)
+                val duration = player.duration.takeIf { it > 0L }?.coerceAtMost(90_000L) ?: continue
+                durationMs = duration
+                val position = player.currentPosition.coerceAtLeast(0L)
+                if (player.isPlaying) {
+                    val delta = position - lastPosition
+                    if (delta in 0L..10_000L) watchedMs = (watchedMs + delta).coerceAtMost(duration)
+                    if (watchedMs > 0L) onWatchState.value(post.id, watchSessionId, watchedMs, duration, false, false)
+                }
+                lastPosition = position
+                if (player.playbackState == Player.STATE_ENDED) break
+            }
         } else {
             player.pause()
             player.playWhenReady = false
+            val duration = player.duration.takeIf { it > 0L }?.coerceAtMost(90_000L) ?: durationMs
+            if (startedViewing && duration > 0L) {
+                if (!completionReported) onWatchState.value(post.id, watchSessionId, watchedMs.coerceAtMost(duration), duration, false, watchedMs < 10_000L)
+            }
         }
     }
-    DisposableEffect(player) { onDispose { player.release() } }
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         AndroidView(
             factory = { viewContext -> PlayerView(viewContext).apply {
@@ -891,7 +1193,8 @@ private fun SocialClipPage(
             Modifier.align(Alignment.BottomStart).fillMaxWidth()
                 .background(Color.Black.copy(alpha = 0.48f)).padding(horizontal = 18.dp, vertical = 20.dp)
         ) {
-            Text(post.authorName, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            Text(post.authorName, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.clickable(onClick = onAuthor))
             if (post.body.isNotBlank()) Text(post.body, color = Color.White, fontSize = 13.sp,
                 maxLines = 4, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 5.dp))
             if (post.hashtags.isNotEmpty()) Text(post.hashtags.take(6).joinToString(" ") { "#$it" },

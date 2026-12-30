@@ -23,7 +23,8 @@ import javax.crypto.spec.GCMParameterSpec
 class EncryptedConversationCache(context: Context) {
     private val app = context.applicationContext
     private val root = File(app.noBackupFilesDir, "pulse_conversation_cache").apply { mkdirs() }
-    private val alias = "pulse_conversation_cache_v1"
+    private val legacyAlias = "pulse_conversation_cache_v1"
+    private val inboxAlias = "pulse_conversation_cache_inbox_v2"
 
     @Synchronized fun saveInbox(userId: String, chats: List<ChatUi>) {
         require(userId.isNotBlank())
@@ -36,41 +37,69 @@ class EncryptedConversationCache(context: Context) {
                 .put("muted", chat.muted).put("archived", chat.archived).put("favorite", chat.favorite)
                 .put("folderName", chat.folderName ?: JSONObject.NULL).put("kind", chat.kind.name)
                 .put("otherUserId", chat.otherUserId ?: JSONObject.NULL)
-                .put("isBackupArchive", chat.isBackupArchive).put("syncRevision", chat.syncRevision))
+                .put("isBackupArchive", chat.isBackupArchive).put("syncRevision", chat.syncRevision)
+                .put("hidden", chat.hidden).put("hideNotificationContent", chat.hideNotificationContent)
+                .put("isE2EProtected", chat.isE2EProtected))
         }
-        write("inbox_${safe(userId)}", aad(userId, "inbox"), json.toString())
+        val fileKey = "inbox_${safe(userId)}"
+        check(!isCorrupt(userId, fileKey)) { "Локальная копия списка чатов повреждена; исходные байты сохранены." }
+        write(fileKey, aad(userId, "inbox"), json.toString())
     }
 
-    @Synchronized fun loadInbox(userId: String): List<ChatUi> = runCatching {
-        val raw = read("inbox_${safe(userId)}", aad(userId, "inbox")) ?: return emptyList()
-        val array = JSONArray(raw)
-        (0 until array.length()).mapNotNull { i ->
-            val row = array.optJSONObject(i) ?: return@mapNotNull null
-            val id = row.optString("id")
-            if (id.isBlank()) return@mapNotNull null
-            ChatUi(
-                id = id, title = row.optString("title"), initials = row.optString("initials"),
-                subtitle = row.optString("subtitle"), lastMessage = row.optString("lastMessage"),
-                time = row.optString("time"), unread = row.optInt("unread"), online = row.optBoolean("online"),
-                pinned = row.optBoolean("pinned"), muted = row.optBoolean("muted"), archived = row.optBoolean("archived"),
-                favorite = row.optBoolean("favorite"), folderName = row.optString("folderName").takeUnless { it.isBlank() || it == "null" },
-                kind = runCatching { ChatKind.valueOf(row.optString("kind")) }.getOrDefault(ChatKind.PERSONAL),
-                otherUserId = row.optString("otherUserId").takeUnless { it.isBlank() || it == "null" },
-                isBackupArchive = row.optBoolean("isBackupArchive"), syncRevision = row.optLong("syncRevision"),
-                messages = loadMessages(userId, id)
-            )
+    @Synchronized fun loadInbox(userId: String): List<ChatUi> {
+        val fileKey = "inbox_${safe(userId)}"
+        return try {
+            val raw = read(fileKey, aad(userId, "inbox")) ?: return emptyList()
+            val array = JSONArray(raw)
+            (0 until array.length()).mapNotNull { i ->
+                val row = array.optJSONObject(i) ?: return@mapNotNull null
+                val id = row.optString("id")
+                if (id.isBlank()) return@mapNotNull null
+                ChatUi(
+                    id = id, title = row.optString("title"), initials = row.optString("initials"),
+                    subtitle = row.optString("subtitle"), lastMessage = "Подключитесь к сети для проверки безопасности",
+                    time = row.optString("time"), unread = 0, online = false,
+                    pinned = row.optBoolean("pinned"), muted = row.optBoolean("muted"), archived = row.optBoolean("archived"),
+                    favorite = row.optBoolean("favorite"), folderName = row.optString("folderName").takeUnless { it.isBlank() || it == "null" },
+                    kind = runCatching { ChatKind.valueOf(row.optString("kind")) }.getOrDefault(ChatKind.PERSONAL),
+                    otherUserId = row.optString("otherUserId").takeUnless { it.isBlank() || it == "null" },
+                    isBackupArchive = row.optBoolean("isBackupArchive"), syncRevision = row.optLong("syncRevision"),
+                    hidden = row.optBoolean("hidden"), hideNotificationContent = row.optBoolean("hideNotificationContent"),
+                    isE2EProtected = row.optBoolean("isE2EProtected"),
+                    // A previous process may have cached an older E2E flag. Until a fresh
+                    // authenticated inbox check succeeds, do not show previews or open history.
+                    isSecurityStateVerified = false,
+                    messages = emptyList()
+                )
+            }
+        } catch (_: Exception) {
+            markCorrupt(userId, fileKey)
+            emptyList()
         }
-    }.getOrDefault(emptyList())
+    }
 
-    @Synchronized fun loadMessages(userId: String, chatId: String): List<MessageUi> = runCatching {
-        val raw = read(messageFileKey(userId, chatId), aad(userId, chatId)) ?: return emptyList()
-        val array = JSONArray(raw)
-        (0 until array.length()).mapNotNull { i -> array.optJSONObject(i)?.toMessageUi() }
-    }.getOrDefault(emptyList())
+    @Synchronized fun loadMessages(userId: String, chatId: String): List<MessageUi> {
+        val fileKey = messageFileKey(userId, chatId)
+        return try {
+            val raw = read(fileKey, aad(userId, chatId)) ?: return emptyList()
+            val array = JSONArray(raw)
+            (0 until array.length()).mapNotNull { i -> array.optJSONObject(i)?.toMessageUi() }
+        } catch (_: Exception) {
+            markCorrupt(userId, fileKey)
+            emptyList()
+        }
+    }
+
+    @Synchronized fun hasCorruptStorage(userId: String): Boolean =
+        app.getSharedPreferences(INTEGRITY_PREFS, Context.MODE_PRIVATE).all.keys
+            .any { it.startsWith("${integrityPrefix(userId)}_") }
 
     /** Merge by stable server/client identity. Confirmed server state wins over queued local state. */
     @Synchronized fun mergeMessages(userId: String, chatId: String, incoming: List<MessageUi>): List<MessageUi> {
         val current = loadMessages(userId, chatId)
+        check(!isCorrupt(userId, messageFileKey(userId, chatId))) {
+            "Локальная история этого чата повреждена; запись поверх неё запрещена."
+        }
         val map = LinkedHashMap<String, MessageUi>()
         (current + incoming).forEach { candidate ->
             val key = candidate.serverId?.let { "s:$it" }
@@ -97,12 +126,39 @@ class EncryptedConversationCache(context: Context) {
     }
 
     @Synchronized fun hydrateChats(userId: String, chats: List<ChatUi>): List<ChatUi> = chats.map { chat ->
-        val cached = loadMessages(userId, chat.id)
-        chat.copy(messages = mergeForDisplay(cached, chat.messages))
+        if (chat.isE2EProtected) {
+            // Old plaintext cache entries must not be reattached after the server marks a chat
+            // protected. This is a local purge, not a cryptographic remote-revocation guarantee.
+            clearChat(userId, chat.id)
+            chat.copy(messages = emptyList())
+        } else {
+            val cached = loadMessages(userId, chat.id)
+            chat.copy(messages = mergeForDisplay(cached, chat.messages))
+        }
+    }
+
+    @Synchronized fun clearChat(userId: String, chatId: String) {
+        val fileKey = messageFileKey(userId, chatId)
+        AtomicFile(file(fileKey)).delete()
+        deleteKey(keyAliasFor(fileKey))
+        val integrity = app.getSharedPreferences(INTEGRITY_PREFS, Context.MODE_PRIVATE)
+        check(integrity.edit().remove("${integrityPrefix(userId)}_${safe(fileKey)}").commit()) {
+            "Не удалось очистить метаданные кеша чата."
+        }
     }
 
     @Synchronized fun clearUser(userId: String) {
-        root.listFiles()?.filter { it.name.startsWith("${safe(userId)}_") || it.name == "inbox_${safe(userId)}.bin" }?.forEach { it.delete() }
+        root.listFiles()?.filter { it.name.startsWith("${safe(userId)}_") || it.name == "inbox_${safe(userId)}.bin" }?.forEach { file ->
+            if (file.extension == "bin") {
+                AtomicFile(file).delete()
+                deleteKey(keyAliasFor(file.name.removeSuffix(".bin")))
+            } else file.delete()
+        }
+        app.getSharedPreferences("pulse_history_sync", Context.MODE_PRIVATE).edit().remove("offset_${safe(userId)}").commit()
+        val integrity = app.getSharedPreferences(INTEGRITY_PREFS, Context.MODE_PRIVATE)
+        val edit = integrity.edit()
+        integrity.all.keys.filter { it.startsWith("${integrityPrefix(userId)}_") }.forEach(edit::remove)
+        check(edit.commit()) { "Не удалось очистить метаданные локального кеша." }
     }
 
     private fun mergeForDisplay(cached: List<MessageUi>, remote: List<MessageUi>): List<MessageUi> {
@@ -127,16 +183,19 @@ class EncryptedConversationCache(context: Context) {
     private fun write(name: String, aad: ByteArray, plaintext: String) {
         require(plaintext.toByteArray(Charsets.UTF_8).size <= MAX_FILE_BYTES) { "Локальная история превышает лимит кэша." }
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, key())
+        cipher.init(Cipher.ENCRYPT_MODE, key(keyAliasFor(name)))
         cipher.updateAAD(aad)
-        val encrypted = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
-        val packed = ByteArray(1 + cipher.iv.size + encrypted.size)
-        packed[0] = 1
-        System.arraycopy(cipher.iv, 0, packed, 1, cipher.iv.size)
-        System.arraycopy(encrypted, 0, packed, 1 + cipher.iv.size, encrypted.size)
-        val atomic = AtomicFile(file(name))
+        val plaintextBytes = plaintext.toByteArray(Charsets.UTF_8)
+        var encrypted: ByteArray? = null
+        var packed: ByteArray? = null
         var stream: java.io.FileOutputStream? = null
+        val atomic = AtomicFile(file(name))
         try {
+            encrypted = cipher.doFinal(plaintextBytes)
+            packed = ByteArray(1 + cipher.iv.size + encrypted.size)
+            packed[0] = 1
+            System.arraycopy(cipher.iv, 0, packed, 1, cipher.iv.size)
+            System.arraycopy(encrypted, 0, packed, 1 + cipher.iv.size, encrypted.size)
             stream = atomic.startWrite()
             stream.write(packed)
             stream.fd.sync()
@@ -144,7 +203,11 @@ class EncryptedConversationCache(context: Context) {
         } catch (error: Exception) {
             stream?.let { atomic.failWrite(it) }
             throw error
-        } finally { packed.fill(0); encrypted.fill(0) }
+        } finally {
+            packed?.fill(0)
+            encrypted?.fill(0)
+            plaintextBytes.fill(0)
+        }
     }
 
     private fun read(name: String, aad: ByteArray): String? {
@@ -154,28 +217,66 @@ class EncryptedConversationCache(context: Context) {
         require(packed.size in (1 + 12 + 16)..MAX_FILE_BYTES && packed[0].toInt() == 1) { "Повреждён локальный кэш истории." }
         val nonce = packed.copyOfRange(1, 13)
         val ciphertext = packed.copyOfRange(13, packed.size)
+        var decrypted: ByteArray? = null
         return try {
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, nonce))
-            cipher.updateAAD(aad)
-            String(cipher.doFinal(ciphertext), Charsets.UTF_8)
-        } finally { packed.fill(0); ciphertext.fill(0); nonce.fill(0) }
+            val clearBytes = try {
+                decryptWith(name, aad, nonce, ciphertext, keyAliasFor(name))
+            } catch (newKeyError: Exception) {
+                // One-time migration from the old shared cache key to a distinct Keystore key
+                // per chat (and a separate inbox key). Never overwrite the source until AEAD
+                // verification under the legacy key succeeds.
+                val legacy = decryptWith(name, aad, nonce, ciphertext, legacyAlias)
+                val migratedText = String(legacy, Charsets.UTF_8)
+                write(name, aad, migratedText)
+                legacy.fill(0)
+                migratedText.toByteArray(Charsets.UTF_8)
+            }
+            decrypted = clearBytes
+            String(clearBytes, Charsets.UTF_8)
+        } finally { packed.fill(0); ciphertext.fill(0); nonce.fill(0); decrypted?.fill(0) }
     }
 
+    private fun markCorrupt(userId: String, scope: String) {
+        app.getSharedPreferences(INTEGRITY_PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean("${integrityPrefix(userId)}_${safe(scope)}", true).commit()
+    }
+
+    private fun isCorrupt(userId: String, scope: String): Boolean =
+        app.getSharedPreferences(INTEGRITY_PREFS, Context.MODE_PRIVATE)
+            .getBoolean("${integrityPrefix(userId)}_${safe(scope)}", false)
+
+    private fun integrityPrefix(userId: String) = "cache_${safe(userId)}"
     private fun file(name: String) = File(root, "${name}.bin")
     private fun safe(value: String) = Base64.encodeToString(MessageDigest.getInstance("SHA-256").digest(value.toByteArray()), Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING).take(32)
     private fun messageFileKey(userId: String, chatId: String) = "${safe(userId)}_chat_${safe(chatId)}"
     private fun aad(userId: String, scope: String) = "pulse-local-history-v1|$userId|$scope".toByteArray(Charsets.UTF_8)
 
-    private fun key(): SecretKey {
+    private fun decryptWith(name: String, aad: ByteArray, nonce: ByteArray, ciphertext: ByteArray, keyAlias: String): ByteArray {
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (store.getKey(alias, null) as? SecretKey)?.let { return it }
+        val secret = store.getKey(keyAlias, null) as? SecretKey ?: throw IllegalStateException("cache_key_missing")
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, secret, GCMParameterSpec(128, nonce))
+        cipher.updateAAD(aad)
+        return cipher.doFinal(ciphertext)
+    }
+
+    private fun key(keyAlias: String): SecretKey {
+        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (store.getKey(keyAlias, null) as? SecretKey)?.let { return it }
         return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").run {
-            init(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+            init(KeyGenParameterSpec.Builder(keyAlias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
                 .setRandomizedEncryptionRequired(true).build())
             generateKey()
         }
+    }
+
+    private fun keyAliasFor(name: String): String = if (name.contains("_chat_")) {
+        "pulse_cache_chat_${safe(name)}_v2"
+    } else inboxAlias
+
+    private fun deleteKey(keyAlias: String) {
+        runCatching { KeyStore.getInstance("AndroidKeyStore").apply { load(null); deleteEntry(keyAlias) } }
     }
 
     private fun MessageUi.toJson() = JSONObject().apply {
@@ -237,5 +338,6 @@ class EncryptedConversationCache(context: Context) {
         const val MAX_MESSAGES = 10_000
         private const val MAX_CHATS = 500
         private const val MAX_FILE_BYTES = 16 * 1024 * 1024
+        private const val INTEGRITY_PREFS = "pulse_cache_integrity_v1"
     }
 }

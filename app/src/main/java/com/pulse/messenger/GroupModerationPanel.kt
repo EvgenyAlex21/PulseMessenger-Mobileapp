@@ -94,6 +94,7 @@ fun GroupModerationPanel(
     var overrideLoading by remember(chatId) { mutableStateOf(false) }
     var showRequests by remember(chatId) { mutableStateOf(true) }
     var showReports by remember(chatId) { mutableStateOf(true) }
+    var reportReviewNotes by remember(chatId) { mutableStateOf<Map<String, String>>(emptyMap()) }
     var slowSeconds by remember(chatId, permissions.slowModeSeconds) { mutableStateOf(permissions.slowModeSeconds.toFloat()) }
     var maxPerWindow by remember(chatId, permissions.maxMessagesPer10Seconds) { mutableStateOf(permissions.maxMessagesPer10Seconds.toFloat()) }
     var effectiveCanInvite by remember(chatId, session.userId) { mutableStateOf(false) }
@@ -138,8 +139,12 @@ fun GroupModerationPanel(
 
     fun reviewReport(report: GroupReportUi, status: String) {
         scope.launch {
-            val result = gateway.reviewGroupReport(session, chatId, report.id, status)
-            if (result.value == true) refreshModeration() else result.error?.let(onError)
+            val note = reportReviewNotes[report.id].orEmpty().trim()
+            val result = gateway.reviewGroupReport(session, chatId, report.id, status, note)
+            if (result.value == true) {
+                reportReviewNotes = reportReviewNotes - report.id
+                refreshModeration()
+            } else result.error?.let(onError)
         }
     }
 
@@ -355,9 +360,21 @@ fun GroupModerationPanel(
                             Text(if (report.messageId != null) "На сообщение" else "На участника: ${report.reportedUserName ?: "неизвестно"}", color = ModMuted, fontSize = 10.sp)
                             Text("От: ${report.reporterName}", color = ModMuted, fontSize = 10.sp)
                             if (report.details.isNotBlank()) Text(report.details, color = ModMuted, fontSize = 10.sp)
-                            Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
-                                TextButton(onClick = { reviewReport(report, "dismissed") }) { Text("Отклонить", color = ModMuted, fontSize = 10.sp) }
-                                TextButton(onClick = { reviewReport(report, "resolved") }) { Text("Решено", color = ModGreen, fontSize = 10.sp) }
+                            if (report.reviewNote.isNotBlank()) Text("Комментарий модератора: ${report.reviewNote}", color = ModMuted, fontSize = 10.sp)
+                            if (report.status == "open" || report.status == "reviewing") {
+                                OutlinedTextField(
+                                    value = reportReviewNotes[report.id].orEmpty(),
+                                    onValueChange = { value -> reportReviewNotes = reportReviewNotes + (report.id to value.take(1000)) },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    label = { Text("Комментарий к решению") },
+                                    placeholder = { Text("Причина решения, контекст или дальнейшие действия") },
+                                    minLines = 1,
+                                    maxLines = 3
+                                )
+                                Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
+                                    TextButton(onClick = { reviewReport(report, "dismissed") }) { Text("Отклонить", color = ModMuted, fontSize = 10.sp) }
+                                    TextButton(onClick = { reviewReport(report, "resolved") }) { Text("Решено", color = ModGreen, fontSize = 10.sp) }
+                                }
                             }
                         }
                     }

@@ -1,4 +1,5 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { requireAal2WhenEnrolled } from "../_shared/mfa.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -37,6 +38,8 @@ Deno.serve(async (req) => {
   });
   const { data: userData, error: userError } = await userClient.auth.getUser();
   if (userError || !userData.user) return json({ error: "unauthorized" }, 401);
+  const mfa = await requireAal2WhenEnrolled(supabaseUrl, anonKey, auth);
+  if (!mfa.allowed) return json({ error: mfa.error }, mfa.status);
 
   let body: { storage_path?: string };
   try { body = await req.json(); } catch { return json({ error: "invalid_json" }, 400); }

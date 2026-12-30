@@ -55,6 +55,7 @@ fun PulseAuthScreen(
 ) {
     var authMethod by remember { mutableStateOf("email") }
     var isSignUp by remember { mutableStateOf(false) }
+    var isPhoneSignUp by remember { mutableStateOf(false) }
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var confirmPassword by remember { mutableStateOf("") }
@@ -105,17 +106,29 @@ fun PulseAuthScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     FilterChip(
                         selected = authMethod == "email",
-                        onClick = { authMethod = "email"; otpRequested = false; resendCooldown = 0; message = "" },
+                        onClick = { authMethod = "email"; otpRequested = false; otp = ""; resendCooldown = 0; message = ""; isPhoneSignUp = false },
                         label = { Text("Почта") }
                     )
                     FilterChip(
                         selected = authMethod == "phone",
-                        onClick = { authMethod = "phone"; isSignUp = false; otpRequested = false; resendCooldown = 0; message = "" },
+                        onClick = { authMethod = "phone"; otpRequested = false; otp = ""; resendCooldown = 0; message = "" },
                         label = { Text("Телефон") }
                     )
                 }
 
                 if (authMethod == "phone") {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        FilterChip(
+                            selected = !isPhoneSignUp,
+                            onClick = { isPhoneSignUp = false; otpRequested = false; otp = ""; resendCooldown = 0; message = "" },
+                            label = { Text("Вход") }
+                        )
+                        FilterChip(
+                            selected = isPhoneSignUp,
+                            onClick = { isPhoneSignUp = true; otpRequested = false; otp = ""; resendCooldown = 0; message = "" },
+                            label = { Text("Регистрация") }
+                        )
+                    }
                     OutlinedTextField(
                         value = phone,
                         onValueChange = { phone = it; otpRequested = false; otp = ""; resendCooldown = 0 },
@@ -135,23 +148,28 @@ fun PulseAuthScreen(
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword)
                         )
                     }
-                    OutlinedTextField(
-                        value = displayName,
-                        onValueChange = { displayName = it },
-                        label = { Text("Имя в Pulse (необязательно)") },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true
-                    )
+                    if (isPhoneSignUp) {
+                        OutlinedTextField(
+                            value = displayName,
+                            onValueChange = { displayName = it.take(80) },
+                            label = { Text("Имя в Pulse") },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true
+                        )
+                    }
                     Button(
                         onClick = {
                             if (!gateway.isConfigured) {
                                 messageIsError = true
                                 message = "Сначала настройте подключение к Supabase."
+                            } else if (!AuthInputPolicy.isValidPhone(phone) || (isPhoneSignUp && !AuthInputPolicy.isValidDisplayName(displayName))) {
+                                messageIsError = true
+                                message = if (isPhoneSignUp) "Введите номер в международном формате и имя длиной 2–80 символов." else "Введите номер в международном формате, например +31612345678."
                             } else if (!otpRequested) {
                                 loading = true
                                 message = ""
                                 scope.launch {
-                                    val result = gateway.requestPhoneOtp(phone)
+                                    val result = gateway.requestPhoneOtp(phone, createUser = isPhoneSignUp, displayName = displayName.takeIf { isPhoneSignUp })
                                     loading = false
                                     if (result.error == null) {
                                         otpRequested = true
@@ -164,7 +182,7 @@ fun PulseAuthScreen(
                                 loading = true
                                 message = ""
                                 scope.launch {
-                                    when (val result = gateway.verifyPhoneOtp(phone, otp, displayName)) {
+                                    when (val result = gateway.verifyPhoneOtp(phone, otp, if (isPhoneSignUp) displayName else "")) {
                                         is AuthOutcome.SignedIn -> onAuthenticated(result.session)
                                         is AuthOutcome.NeedsEmailConfirmation -> { messageIsError = false; message = result.message }
                                         is AuthOutcome.Failed -> { messageIsError = true; message = result.message }
@@ -174,17 +192,18 @@ fun PulseAuthScreen(
                             }
                         },
                         modifier = Modifier.fillMaxWidth(),
-                        enabled = !loading && gateway.isConfigured && phone.isNotBlank() && (!otpRequested || otp.length >= 6)
+                        enabled = !loading && gateway.isConfigured && AuthInputPolicy.isValidPhone(phone) &&
+                            (!isPhoneSignUp || AuthInputPolicy.isValidDisplayName(displayName)) && (!otpRequested || AuthInputPolicy.isValidOtp(otp))
                     ) {
                         if (loading) CircularProgressIndicator(modifier = Modifier.width(20.dp), strokeWidth = 2.dp)
-                        else Text(if (otpRequested) "Подтвердить код и войти" else "Отправить SMS-код")
+                        else Text(if (otpRequested) { if (isPhoneSignUp) "Подтвердить код и создать аккаунт" else "Подтвердить код и войти" } else "Отправить SMS-код")
                     }
                     if (otpRequested) {
                         TextButton(
                             onClick = {
                                 loading = true
                                 scope.launch {
-                                    val result = gateway.requestPhoneOtp(phone)
+                                    val result = gateway.requestPhoneOtp(phone, createUser = isPhoneSignUp, displayName = displayName.takeIf { isPhoneSignUp })
                                     loading = false
                                     if (result.error == null) {
                                         resendCooldown = 60
@@ -200,7 +219,8 @@ fun PulseAuthScreen(
                         ) { Text(if (resendCooldown > 0) "Повторить через ${resendCooldown} с" else "Отправить код повторно") }
                     }
                     Text(
-                        "Для входа по SMS в Supabase нужно включить Phone Auth и настроить провайдера SMS (Twilio, Vonage, MessageBird или другой поддерживаемый сервис).",
+                        if (isPhoneSignUp) "Режим регистрации: Supabase создаст аккаунт после успешной проверки SMS. Для уже существующего номера используйте режим «Вход»."
+                        else "Режим входа: новый аккаунт не создаётся. Номер должен быть заранее зарегистрирован. В Supabase необходимо включить Phone Auth и настроить SMS-провайдера.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

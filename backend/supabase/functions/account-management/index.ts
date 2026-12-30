@@ -1,4 +1,5 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { requireAal2WhenEnrolled } from "../_shared/mfa.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -257,7 +258,7 @@ async function exportAccount(admin: any, userId: string, authUser: any) {
     channels,
     channel_messages: allChannelMessages,
     call_sessions: ownCallSessions.map(({ offer_sdp: _offer, answer_sdp: _answer, ...row }) => row),
-    group_call_rooms: allGroupCallRooms,
+    group_call_rooms: allGroupCallRooms.map(({ livekit_room: _livekitRoom, ...row }) => row),
     group_call_participants: allGroupCallParticipants,
     group_topics: topics,
     group_polls: polls,
@@ -547,7 +548,7 @@ async function removeUserStorage(admin: any, userId: string, emptyChatIds: strin
     if (!availableBuckets.has(bucket)) continue;
     const prefixed: string[] = [];
     let completed = false;
-    for (let offset = 0; offset < 10000; offset += 1000) {
+    for (let offset = 0; offset < 12000; offset += 1000) {
       const { data, error } = await admin.storage.from(bucket).list(userId, { limit: 1000, offset });
       if (error) throw new Error(`storage_list_${bucket}: ${error.message}`);
       const page = data ?? [];
@@ -586,20 +587,60 @@ function safeBackupFileName(value: unknown): string {
   return cleanBackupText(value, 160).split(/[\\/]/).pop()!.replace(/[^\p{L}\p{N}._-]/gu, "_").slice(0, 100) || "attachment.bin";
 }
 
+
+async function abortRestoreStaging(admin: any, userId: string, restoreId: string) {
+  if (!/^[0-9a-f-]{36}$/i.test(restoreId)) return { error: "invalid_restore_id" };
+  const { data: job, error: jobError } = await admin.from("account_backup_restore_jobs")
+    .select("status").eq("user_id", userId).eq("restore_id", restoreId).maybeSingle();
+  if (jobError) throw new Error(`backup_restore_abort_job_check:${jobError.message}`);
+  // Once restore processing has started, keep the staged source objects. They are required
+  // for the idempotent retry/partial-archive cleanup path.
+  if (job && job.status !== "completed") return { error: "restore_already_started", status: 409 };
+  if (job?.status === "completed") return { deleted: 0, already_completed: true };
+
+  const prefix = `${userId}/${restoreId}`;
+  const paths: string[] = [];
+  for (let offset = 0; offset < 12000; offset += 1000) {
+    const { data, error } = await admin.storage.from("pulse-backup-staging").list(prefix, { limit: 1000, offset });
+    if (error) throw new Error(`backup_restore_abort_storage_list:${error.message}`);
+    const rows = data ?? [];
+    for (const item of rows) {
+      const name = String(item.name ?? "");
+      if (!name || name.includes("/") || name === "." || name === ".." || name.includes("\\")) continue;
+      // Do not recurse into folders: the client contract only uploads a flat restore folder.
+      if (item.id != null) paths.push(`${prefix}/${name}`);
+    }
+    if (rows.length < 1000) break;
+  }
+  let deleted = 0;
+  for (let offset = 0; offset < paths.length; offset += 100) {
+    const batch = paths.slice(offset, offset + 100);
+    const { error } = await admin.storage.from("pulse-backup-staging").remove(batch);
+    if (error) throw new Error(`backup_restore_abort_storage_delete:${error.message}`);
+    deleted += batch.length;
+  }
+  return { deleted, aborted: true };
+}
+
 /**
  * Restores a portable backup into isolated read-only archives. Source IDs and auth identities are
  * never reused. Messages keep their timestamps, display-name snapshots, reply links, reactions,
  * and attachments, while every sender is remapped to the importing account at the SQL level.
  */
 async function restoreFullArchive(admin: any, userId: string, restoreId: string, snapshotPath: string, stagedInput: any) {
-  if (!/^[0-9a-f-]{36}$/i.test(restoreId) || !snapshotPath.startsWith(`${userId}/${restoreId}/`) ||
-      snapshotPath.includes("..") || !Array.isArray(stagedInput) || stagedInput.length > 10000) {
+  if (!/^[0-9a-f-]{36}$/i.test(restoreId) || snapshotPath !== `${userId}/${restoreId}/snapshot.json` ||
+      !Array.isArray(stagedInput) || stagedInput.length > 10000) {
     return { error: "invalid_restore_manifest" };
   }
   const { data: priorJob, error: priorJobError } = await admin.from("account_backup_restore_jobs")
     .select("status,result").eq("user_id", userId).eq("restore_id", restoreId).maybeSingle();
   if (priorJobError) throw new Error(`backup_restore_job_read:${priorJobError.message}`);
   if (priorJob?.status === "completed" && priorJob.result) return priorJob.result;
+  const { data: restoreClaimed, error: restoreClaimError } = await admin.rpc("pulse_claim_account_backup_restore", {
+    p_user_id: userId, p_restore_id: restoreId,
+  });
+  if (restoreClaimError) throw new Error(`backup_restore_claim:${restoreClaimError.message}`);
+  if (restoreClaimed !== true) return { error: "restore_in_progress", status: 409 };
 
   // A retry first removes any partial archive from a previous interrupted attempt.
   const { data: partialChats, error: partialChatsError } = await admin.from("chats")
@@ -611,7 +652,7 @@ async function restoreFullArchive(admin: any, userId: string, restoreId: string,
     // database insert. Archive paths are always chatId/messageId/fileName.
     const listStorageTree = async (path: string): Promise<string[]> => {
       const found: string[] = [];
-      for (let offset = 0; offset < 10000; offset += 1000) {
+      for (let offset = 0; offset < 12000; offset += 1000) {
         const { data, error } = await admin.storage.from("pulse-media").list(path, { limit: 1000, offset });
         if (error) throw new Error(`backup_restore_storage_list:${error.message}`);
         const rows = data ?? [];
@@ -648,17 +689,16 @@ async function restoreFullArchive(admin: any, userId: string, restoreId: string,
     const { error: deletePartialError } = await admin.from("chats").delete().in("id", partialIds);
     if (deletePartialError) throw new Error(`backup_restore_partial_cleanup:${deletePartialError.message}`);
   }
-  const { error: jobStartError } = await admin.from("account_backup_restore_jobs").upsert({
-    user_id: userId, restore_id: restoreId, status: "started", result: null, error_code: null, updated_at: new Date().toISOString()
-  }, { onConflict: "user_id,restore_id" });
-  if (jobStartError) throw new Error(`backup_restore_job_start:${jobStartError.message}`);
-
   const { data: snapshotBlob, error: snapshotError } = await admin.storage.from("pulse-backup-staging").download(snapshotPath);
   if (snapshotError || !snapshotBlob) throw new Error(`backup_snapshot_download:${snapshotError?.message ?? "missing"}`);
   if (snapshotBlob.size > 16 * 1024 * 1024) throw new Error("backup_snapshot_too_large");
   const snapshot = JSON.parse(await snapshotBlob.text());
   if (snapshot?.kind !== VALID_BACKUP_KIND || snapshot?.schema_version !== VALID_SCHEMA_VERSION || !snapshot?.user_id) {
-    return { error: "unsupported_backup_format" };
+    const { error: markFailedError } = await admin.from("account_backup_restore_jobs").update({
+      status: "failed", error_code: "unsupported_backup_format", updated_at: new Date().toISOString(),
+    }).eq("user_id", userId).eq("restore_id", restoreId);
+    if (markFailedError) throw new Error(`backup_restore_mark_failed:${markFailedError.message}`);
+    return { error: "unsupported_backup_format", status: 400 };
   }
   const data = snapshot.data ?? {};
   const mediaRows = stagedInput.map((row: any) => {
@@ -666,16 +706,49 @@ async function restoreFullArchive(admin: any, userId: string, restoreId: string,
     const sourcePath = String(row?.source_path ?? "");
     const stagingPath = String(row?.staging_path ?? "");
     if (!new Set(["pulse-media", "pulse-social-media", "pulse-social-media-v2", "pulse-channel-media", "pulse-stories", "pulse-avatars", "pulse-stickers"]).has(bucket) ||
-        !sourcePath || sourcePath.startsWith("/") || sourcePath.split("/").some((part: string) => !part || part === "." || part === "..") ||
-        !stagingPath.startsWith(`${userId}/${restoreId}/`) || stagingPath.includes("..")) {
+        !sourcePath || sourcePath.startsWith("/") || sourcePath.includes("\\") ||
+        sourcePath.split("/").some((part: string) => !part || part === "." || part === "..") ||
+        stagingPath.split("/").length !== 3 || !stagingPath.startsWith(`${userId}/${restoreId}/`) ||
+        stagingPath.includes("..") || stagingPath.includes("\\")) {
       throw new Error("invalid_staged_media_path");
     }
-    return { bucket, sourcePath, stagingPath, fileName: safeBackupFileName(row.file_name), mimeType: cleanBackupText(row.mime_type, 120) || "application/octet-stream", size: Number(row.size_bytes ?? 0) };
+    const size = Number(row.size_bytes ?? 0);
+    const sha256 = String(row.sha256 ?? "").toLowerCase();
+    if (!Number.isSafeInteger(size) || size <= 0 || size > 32 * 1024 * 1024 || !/^[a-f0-9]{64}$/.test(sha256)) {
+      throw new Error("invalid_staged_media_integrity");
+    }
+    return { bucket, sourcePath, stagingPath, fileName: safeBackupFileName(row.file_name), mimeType: cleanBackupText(row.mime_type, 120) || "application/octet-stream", size, sha256 };
   });
+  const stagedPaths = mediaRows.map((row: any) => row.stagingPath);
+  if (new Set(stagedPaths).size !== stagedPaths.length) throw new Error("duplicate_staged_media_path");
   const stagedByKey = new Map<string, any>();
-  for (const row of mediaRows) stagedByKey.set(`${row.bucket}/${row.sourcePath}`, row);
+  for (const row of mediaRows) {
+    const key = `${row.bucket}/${row.sourcePath}`;
+    if (stagedByKey.has(key)) throw new Error("duplicate_staged_media_source");
+    stagedByKey.set(key, row);
+  }
+  // Reject files that are not referenced by the signed-in user's submitted restore manifest.
+  const stagingPrefix = `${userId}/${restoreId}`;
+  const actualStagingPaths: string[] = [];
+  for (let offset = 0; offset < 12000; offset += 1000) {
+    const { data: listed, error: listError } = await admin.storage.from("pulse-backup-staging")
+      .list(stagingPrefix, { limit: 1000, offset });
+    if (listError) throw new Error(`backup_staging_inventory:${listError.message}`);
+    const rows = listed ?? [];
+    for (const item of rows) {
+      const name = String(item.name ?? "");
+      if (!name || name.includes("/") || name.includes("\\") || name === "." || name === "..") continue;
+      if (item.id != null) actualStagingPaths.push(`${stagingPrefix}/${name}`);
+    }
+    if (rows.length < 1000) break;
+  }
+  const expectedStagingPaths = new Set([snapshotPath, ...stagedPaths]);
+  if (actualStagingPaths.length !== expectedStagingPaths.size ||
+      actualStagingPaths.some((path) => !expectedStagingPaths.has(path))) {
+    throw new Error("backup_staging_manifest_mismatch");
+  }
   const uploaded = new Map<string, string>();
-  const counts = { chats: 0, messages: 0, attachments: 0, socialItems: 0, skippedViewOnce: 0, missingMedia: 0 };
+  const counts = { chats: 0, messages: 0, attachments: 0, socialItems: 0, calls: 0, skippedViewOnce: 0, missingMedia: 0 };
   const sourceChats = asArray(data.chats).slice(0, 5000);
   const sourceMemberships = asArray(data.chat_memberships);
   const profiles = new Map<string, string>(asArray(data.sender_profiles ?? data.member_profiles)
@@ -743,6 +816,9 @@ async function restoreFullArchive(admin: any, userId: string, restoreId: string,
     const { data: blob, error: downloadError } = await admin.storage.from("pulse-backup-staging").download(staged.stagingPath);
     if (downloadError || !blob) throw new Error(`staged_media_download:${downloadError?.message ?? "missing"}`);
     if (blob.size !== staged.size || blob.size > 32 * 1024 * 1024) throw new Error("staged_media_size_mismatch");
+    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", await blob.arrayBuffer()));
+    const actualHash = [...digest].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+    if (actualHash !== staged.sha256) throw new Error("staged_media_hash_mismatch");
     const destination = `${chatId}/${messageId}/${safeBackupFileName(fileName || staged.fileName)}`;
     const { error: uploadError } = await admin.storage.from("pulse-media").upload(destination, blob, { contentType: mimeType || staged.mimeType, upsert: false });
     if (uploadError) throw new Error(`archive_media_upload:${uploadError.message}`);
@@ -790,6 +866,52 @@ async function restoreFullArchive(admin: any, userId: string, restoreId: string,
     if (pinnedSource.has(String(row.id))) pinInserts.push({ chat_id: targetChat, message_id: newId, pinned_by: userId });
   }
   await insertArchivedRows(messageRows);
+
+  // Preserve call history without importing SDP, ICE candidates, room tokens or live sessions.
+  // Calls are represented as inert system entries in a separate read-only archive chat.
+  const oneToOneCalls = asArray(data.call_sessions).slice(0, 10000);
+  const groupCalls = asArray(data.group_call_rooms).slice(0, 10000);
+  const callHistoryRows: any[] = [];
+  if (oneToOneCalls.length || groupCalls.length) {
+    const callArchiveChat = await createArchiveChat("", "История звонков");
+    const statusLabels: Record<string, string> = {
+      ringing: "не завершён", accepted: "был принят", rejected: "отклонён", ended: "завершён", missed: "пропущен",
+      created: "создан", active: "активен",
+    };
+    for (const row of oneToOneCalls) {
+      const caller = String(row.caller_id ?? "");
+      const peerId = caller === userId ? String(row.callee_id ?? "") : caller;
+      const direction = caller === userId ? "Исходящий" : "Входящий";
+      const type = row.call_type === "video" ? "видеозвонок" : "аудиозвонок";
+      const peer = profiles.get(peerId) ?? "Участник";
+      const rawStatus = String(row.status ?? "");
+      const status = ["ringing", "accepted"].includes(rawStatus) ? "прерван при создании резервной копии" : (statusLabels[rawStatus] ?? "без статуса");
+      callHistoryRows.push({
+        id: crypto.randomUUID(), chat_id: callArchiveChat, sender_id: userId,
+        body: `${direction} ${type} · ${peer} · ${status}`.slice(0, 500),
+        message_type: "system", reply_to: null, created_at: backupDate(row.created_at), edited_at: null,
+        archived_sender_name: "Pulse Messenger", archived_reactions: [], is_archive_import: true,
+      });
+    }
+    const sourceChatTitles = new Map(asArray(data.chats).map((row: any) => [String(row.id), cleanBackupText(row.title, 80) || "Группа"]));
+    const participatingRoomIds = new Set(asArray(data.group_call_participants)
+      .filter((row: any) => String(row.user_id) === userId).map((row: any) => String(row.room_id)));
+    for (const row of groupCalls) {
+      if (!participatingRoomIds.has(String(row.id)) && String(row.created_by ?? "") !== userId) continue;
+      const chatTitle = sourceChatTitles.get(String(row.chat_id)) ?? "Группа";
+      const rawStatus = String(row.status ?? "");
+      const status = ["created", "active"].includes(rawStatus) ? "прерван при создании резервной копии" : (statusLabels[rawStatus] ?? "без статуса");
+      callHistoryRows.push({
+        id: crypto.randomUUID(), chat_id: callArchiveChat, sender_id: userId,
+        body: `Групповой звонок · ${chatTitle} · ${status}`.slice(0, 500),
+        message_type: "system", reply_to: null, created_at: backupDate(row.started_at ?? row.created_at), edited_at: null,
+        archived_sender_name: "Pulse Messenger", archived_reactions: [], is_archive_import: true,
+      });
+    }
+    callHistoryRows.sort((left, right) => Date.parse(left.created_at) - Date.parse(right.created_at));
+    await insertArchivedRows(callHistoryRows);
+    counts.calls = callHistoryRows.length;
+  }
 
   for (const row of messages) {
     const newMessageId = importedMessageIds.get(String(row.id));
@@ -875,7 +997,7 @@ async function restoreFullArchive(admin: any, userId: string, restoreId: string,
   if (snapshotRemoveError) throw new Error(`backup_snapshot_cleanup:${snapshotRemoveError.message}`);
   const result = {
     ok: true, counts,
-    note: `Восстановлено ${counts.chats} архивных чатов и ${counts.messages} сообщений. ${counts.attachments} медиафайлов перенесено в хранилище нового аккаунта. Архивные копии доступны только для чтения.`,
+    note: `Восстановлено ${counts.chats} архивных чатов, ${counts.messages} сообщений и ${counts.calls} записей истории звонков. ${counts.attachments} медиафайлов перенесено в хранилище нового аккаунта. Архивные копии доступны только для чтения.`,
     skipped_view_once: counts.skippedViewOnce, missing_media: counts.missingMedia,
   };
   const { error: completeError } = await admin.from("account_backup_restore_jobs").update({
@@ -911,6 +1033,8 @@ Deno.serve(async (req) => {
   const userClient = createClient(supabaseUrl, anonKey, { global: { headers: { Authorization: authorization } } });
   const { data: userData, error: userError } = await userClient.auth.getUser();
   if (userError || !userData.user) return json({ error: "unauthorized" }, 401);
+  const mfa = await requireAal2WhenEnrolled(supabaseUrl, anonKey, authorization);
+  if (!mfa.allowed) return json({ error: mfa.error }, mfa.status);
   const userId = userData.user.id;
   const admin = createClient(supabaseUrl, serviceRole, { auth: { persistSession: false, autoRefreshToken: false } });
 
@@ -939,13 +1063,19 @@ Deno.serve(async (req) => {
 
     if (action === "restore") {
       const restored = await restoreAccount(admin, userId, body?.backup);
-      if (restored.error) return json(restored, 400);
+      if (restored.error) return json(restored, Number(restored.status ?? 400));
       return json({ ok: true, ...restored });
+    }
+
+    if (action === "abort_restore_staging") {
+      const result = await abortRestoreStaging(admin, userId, String(body?.restore_id ?? ""));
+      if (result.error) return json(result, Number(result.status ?? 400));
+      return json({ ok: true, ...result });
     }
 
     if (action === "restore_full_archive") {
       const restored = await restoreFullArchive(admin, userId, String(body?.restore_id ?? ""), String(body?.snapshot_path ?? ""), body?.staged_media);
-      if (restored.error) return json(restored, 400);
+      if (restored.error) return json(restored, Number(restored.status ?? 400));
       return json({ ok: true, ...restored });
     }
 
