@@ -131,7 +131,7 @@ Deno.serve(async (request) => {
 
   try {
     const event = await request.json();
-    if (event?.type !== "INSERT" || !event?.record?.id) return Response.json({ ignored: true });
+    if (event?.type !== "INSERT" || !event?.record) return Response.json({ ignored: true });
     const record = event.record as Record<string, unknown>;
     const serviceAccount = JSON.parse(serviceAccountJson) as Record<string, string>;
 
@@ -159,6 +159,81 @@ Deno.serve(async (request) => {
         body: isVideo ? "Входящий видеозвонок" : "Входящий аудиозвонок",
       }, serviceAccount, 65);
       return Response.json({ sent: result.sent, invalidTokensRemoved: result.invalidTokens.length, event: "incoming_call" });
+    }
+
+    // Social and community notifications. All recipient lists are resolved server-side
+    // with the service-role client; the client never chooses arbitrary recipients.
+    if (event.table === "social_post_comments" || event.table === "social_post_likes") {
+      const postId = String(record.post_id ?? "");
+      const actorId = String(record.author_id ?? record.user_id ?? "");
+      if (!postId || !actorId) return Response.json({ ignored: true });
+      const [{ data: post }, { data: actor }] = await Promise.all([
+        adminDb.from("social_posts").select("author_id,body").eq("id", postId).maybeSingle(),
+        adminDb.from("profiles").select("display_name,username").eq("id", actorId).maybeSingle(),
+      ]);
+      const recipientId = String(post?.author_id ?? "");
+      if (!recipientId || recipientId === actorId) return Response.json({ sent: 0, reason: "self_event" });
+      const { data: tokenRows, error: tokenError } = await adminDb.from("push_tokens").select("token").eq("user_id", recipientId);
+      if (tokenError) throw tokenError;
+      const actorName = String(actor?.display_name || actor?.username || "Пользователь").slice(0, 80);
+      const isComment = event.table === "social_post_comments";
+      const commentBody = isComment ? String(record.body ?? "").trim().slice(0, 140) : "";
+      const result = await sendToTokens(
+        [...new Set((tokenRows ?? []).map((row) => row.token as string).filter(Boolean))],
+        {
+          event_type: isComment ? "social_comment" : "social_like",
+          title: isComment ? `${actorName} прокомментировал публикацию` : `${actorName} поставил отметку «Нравится»`,
+          body: isComment ? (commentBody || "Новый комментарий") : String(post?.body ?? "Ваша публикация").slice(0, 140),
+          post_id: postId,
+        },
+        serviceAccount,
+        3600,
+      );
+      return Response.json({ sent: result.sent, event: isComment ? "social_comment" : "social_like" });
+    }
+
+    if (event.table === "friend_requests") {
+      if (record.status !== "pending" || !record.receiver_id || !record.sender_id) return Response.json({ ignored: true });
+      const receiverId = String(record.receiver_id);
+      const senderId = String(record.sender_id);
+      if (receiverId === senderId) return Response.json({ ignored: true });
+      const [{ data: sender }, { data: tokenRows, error: tokenError }] = await Promise.all([
+        adminDb.from("profiles").select("display_name,username").eq("id", senderId).maybeSingle(),
+        adminDb.from("push_tokens").select("token").eq("user_id", receiverId),
+      ]);
+      if (tokenError) throw tokenError;
+      const senderName = String(sender?.display_name || sender?.username || "Пользователь").slice(0, 80);
+      const result = await sendToTokens(
+        [...new Set((tokenRows ?? []).map((row) => row.token as string).filter(Boolean))],
+        { event_type: "friend_request", title: "Новая заявка в друзья", body: `${senderName} хочет добавить вас в друзья`, request_id: String(record.id ?? "") },
+        serviceAccount,
+        3600,
+      );
+      return Response.json({ sent: result.sent, event: "friend_request" });
+    }
+
+    if (event.table === "pulse_channel_messages") {
+      const channelId = String(record.channel_id ?? "");
+      const authorId = String(record.author_id ?? "");
+      if (!channelId || !authorId) return Response.json({ ignored: true });
+      const [{ data: channel }, { data: author }, { data: members, error: membersError }] = await Promise.all([
+        adminDb.from("pulse_channels").select("title").eq("id", channelId).maybeSingle(),
+        adminDb.from("profiles").select("display_name").eq("id", authorId).maybeSingle(),
+        adminDb.from("pulse_channel_members").select("user_id").eq("channel_id", channelId).neq("user_id", authorId),
+      ]);
+      if (membersError) throw membersError;
+      const recipientIds = (members ?? []).map((member) => member.user_id as string);
+      if (!recipientIds.length) return Response.json({ sent: 0 });
+      const { data: tokenRows, error: tokenError } = await adminDb.from("push_tokens").select("token").in("user_id", recipientIds);
+      if (tokenError) throw tokenError;
+      const authorName = String(author?.display_name || "Администратор").slice(0, 80);
+      const result = await sendToTokens(
+        [...new Set((tokenRows ?? []).map((row) => row.token as string).filter(Boolean))],
+        { event_type: "channel_post", title: String(channel?.title || "Pulse — канал").slice(0, 80), body: `${authorName}: ${String(record.body ?? "Новая публикация").slice(0, 140)}`, channel_id: channelId },
+        serviceAccount,
+        3600,
+      );
+      return Response.json({ sent: result.sent, event: "channel_post" });
     }
 
     if (event.table !== "messages" || !record.chat_id || !record.sender_id) {

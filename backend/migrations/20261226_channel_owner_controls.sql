@@ -1,4 +1,4 @@
--- Pulse Messenger 1.0.0: owner controls for channel metadata, ownership and deletion.
+-- Pulse Messenger 3.0.0: owner controls for channel metadata, ownership and deletion.
 -- Apply after 20261226_channel_membership_management.sql.
 
 create or replace function public.update_channel_details(

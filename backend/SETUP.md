@@ -78,7 +78,7 @@ supabase functions deploy send-push --no-verify-jwt
 
 В Supabase Dashboard откройте Database → Webhooks и создайте webhook:
 
-Создайте **два Database Webhook** на один и тот же Edge Function endpoint:
+Создайте **шесть Database Webhook** на один и тот же Edge Function endpoint:
 
 **Webhook сообщений**
 - Table: `public.messages`
@@ -88,12 +88,28 @@ supabase functions deploy send-push --no-verify-jwt
 - Table: `public.call_sessions`
 - Event: `INSERT`
 
-Для обоих:
+**Webhook комментариев к публикациям**
+- Table: `public.social_post_comments`
+- Event: `INSERT`
+
+**Webhook лайков публикаций**
+- Table: `public.social_post_likes`
+- Event: `INSERT`
+
+**Webhook заявок в друзья**
+- Table: `public.friend_requests`
+- Event: `INSERT`
+
+**Webhook публикаций в каналах**
+- Table: `public.pulse_channel_messages`
+- Event: `INSERT`
+
+Для всех шести:
 - Type: Supabase Edge Function / HTTP POST
 - Function URL: `https://YOUR_PROJECT_REF.supabase.co/functions/v1/send-push`
 - Custom header: `x-pulse-webhook-secret: YOUR_RANDOM_SECRET` (тот же secret, что установлен в Edge Function)
 
-Edge Function различает события по имени таблицы. Для сообщения она адресует push всем остальным участникам чата; для нового вызова — только `callee_id` и только при `status = ringing`. Для звонка уходит data-only FCM с приоритетом HIGH и TTL 65 секунд. Android создаёт отдельное уведомление категории CALL с действиями «Ответить» и «Отклонить». Невалидные/отозванные токены удаляются. Секрет webhook и сервисный JSON хранятся только в Supabase secrets.
+Edge Function различает события по имени таблицы. Для сообщения push получают остальные участники чата; для вызова — только `callee_id` при `status = ringing`; для комментария и лайка — автор публикации (кроме случая, когда автор взаимодействует со своей записью); для заявки в друзья — получатель; для публикации в канале — остальные участники канала. Все получатели и токены определяются на сервере. Для звонка Android создаёт отдельное уведомление категории CALL с действиями «Ответить» и «Отклонить». Для остальных событий используется общий канал «Сообщения». Невалидные/отозванные токены удаляются. Секрет webhook и сервисный JSON хранятся только в Supabase secrets.
 
 ## 7. Realtime, реакции, закрепления и presence
 
