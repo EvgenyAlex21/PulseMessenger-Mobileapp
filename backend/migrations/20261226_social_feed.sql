@@ -1,4 +1,4 @@
--- Pulse Messenger 1.0.0: authenticated social text feed.
+-- Pulse Messenger 2.2.0: authenticated social text feed.
 create table if not exists public.social_posts (
     id uuid primary key default gen_random_uuid(),
     author_id uuid not null references auth.users(id) on delete cascade,

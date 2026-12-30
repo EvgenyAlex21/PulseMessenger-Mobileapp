@@ -50,6 +50,7 @@ import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Chat
+import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.material.icons.filled.Contacts
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Done
@@ -131,6 +132,7 @@ import com.pulse.messenger.cloud.CloudUserProfile
 import com.pulse.messenger.cloud.FriendUi
 import com.pulse.messenger.cloud.FriendRequestUi
 import com.pulse.messenger.cloud.SocialPostUi
+import com.pulse.messenger.cloud.SocialCommentUi
 import com.pulse.messenger.cloud.SupabaseSession
 import java.util.UUID
 import java.io.File
@@ -1288,6 +1290,10 @@ private fun SocialFeedScreen(gateway: SupabaseGateway, session: SupabaseSession)
     var loading by remember { mutableStateOf(true) }
     var publishing by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    var expandedComments by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var commentsByPost by remember { mutableStateOf<Map<String, List<SocialCommentUi>>>(emptyMap()) }
+    var commentDrafts by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var commentBusy by remember { mutableStateOf<Set<String>>(emptySet()) }
     suspend fun refresh() {
         loading = true
         val result = gateway.loadSocialFeed(session)
@@ -1347,6 +1353,48 @@ private fun SocialFeedScreen(gateway: SupabaseGateway, session: SupabaseSession)
                                 Icon(Icons.Default.Favorite, contentDescription = null, tint = if (post.likedByMe) Color(0xFFE34B68) else PulseMuted)
                                 Spacer(Modifier.width(5.dp))
                                 Text(post.likes.toString(), color = PulseMuted)
+                            }
+                            TextButton(onClick = {
+                                val open = post.id !in expandedComments
+                                expandedComments = if (open) expandedComments + post.id else expandedComments - post.id
+                                if (open && commentsByPost[post.id] == null) scope.launch {
+                                    val result = gateway.loadSocialComments(session, post.id)
+                                    if (result.error != null) error = result.error else commentsByPost = commentsByPost + (post.id to result.value.orEmpty())
+                                }
+                            }) {
+                                Icon(Icons.Default.ChatBubbleOutline, contentDescription = null, tint = PulseMuted)
+                                Spacer(Modifier.width(5.dp))
+                                Text("Комментарии", color = PulseMuted)
+                            }
+                        }
+                        if (post.id in expandedComments) {
+                            Divider(color = PulseLine)
+                            commentsByPost[post.id].orEmpty().forEach { comment ->
+                                Column(Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
+                                    Text(comment.authorName + (comment.username?.let { " · @$it" } ?: ""), color = PulseInk, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                    Text(comment.body, color = PulseInk, fontSize = 13.sp)
+                                }
+                            }
+                            if (commentsByPost[post.id] == null) Text("Загружаем комментарии…", color = PulseMuted, fontSize = 12.sp)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                OutlinedTextField(
+                                    value = commentDrafts[post.id].orEmpty(),
+                                    onValueChange = { value -> commentDrafts = commentDrafts + (post.id to value.take(1000)) },
+                                    modifier = Modifier.weight(1f), placeholder = { Text("Ваш комментарий") },
+                                    maxLines = 3, singleLine = false
+                                )
+                                IconButton(enabled = commentDrafts[post.id].orEmpty().isNotBlank() && post.id !in commentBusy, onClick = {
+                                    scope.launch {
+                                        commentBusy = commentBusy + post.id
+                                        val result = gateway.createSocialComment(session, post.id, commentDrafts[post.id].orEmpty())
+                                        if (result.error != null) error = result.error else {
+                                            commentDrafts = commentDrafts - post.id
+                                            val updated = gateway.loadSocialComments(session, post.id)
+                                            if (updated.error == null) commentsByPost = commentsByPost + (post.id to updated.value.orEmpty())
+                                        }
+                                        commentBusy = commentBusy - post.id
+                                    }
+                                }) { Icon(Icons.Default.Send, contentDescription = "Отправить комментарий", tint = PulsePrimary) }
                             }
                         }
                     }

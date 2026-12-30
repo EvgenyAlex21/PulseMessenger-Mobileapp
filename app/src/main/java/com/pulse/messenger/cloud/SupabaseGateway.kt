@@ -41,6 +41,7 @@ data class CloudProfile(val id: String, val displayName: String, val username: S
 data class FriendUi(val id: String, val displayName: String, val username: String?, val avatarUrl: String? = null)
 data class FriendRequestUi(val requestId: String, val user: FriendUi, val incoming: Boolean)
 data class SocialPostUi(val id: String, val authorId: String, val authorName: String, val username: String?, val body: String, val createdAt: String, val likes: Int, val likedByMe: Boolean)
+data class SocialCommentUi(val id: String, val authorName: String, val username: String?, val body: String, val createdAt: String)
 data class CloudUserProfile(
     val id: String,
     val displayName: String,
@@ -624,6 +625,25 @@ class SupabaseGateway(
         val response = request("POST", "rest/v1/rpc/toggle_social_post_like", session = session, body = JSONObject().put("p_post_id", postId))
         if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
         GatewayResult(value = response.second.trim().equals("true", ignoreCase = true))
+    }
+
+    suspend fun loadSocialComments(session: SupabaseSession, postId: String): GatewayResult<List<SocialCommentUi>> = withContext(Dispatchers.IO) {
+        val response = request("POST", "rest/v1/rpc/list_social_comments", session = session, body = JSONObject().put("p_post_id", postId))
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        val array = runCatching { JSONArray(response.second) }.getOrElse { return@withContext GatewayResult(error = "Не удалось разобрать комментарии.") }
+        GatewayResult(value = (0 until array.length()).mapNotNull { i ->
+            val row = array.optJSONObject(i) ?: return@mapNotNull null
+            SocialCommentUi(row.optString("comment_id"), row.optString("author_name", "Пользователь"), row.optString("username").takeIf { it.isNotBlank() && it != "null" }, row.optString("body"), row.optString("created_at"))
+        })
+    }
+
+    suspend fun createSocialComment(session: SupabaseSession, postId: String, body: String): GatewayResult<String> = withContext(Dispatchers.IO) {
+        val clean = body.trim()
+        if (clean.isBlank()) return@withContext GatewayResult(error = "Введите комментарий.")
+        if (clean.length > 1000) return@withContext GatewayResult(error = "Комментарий не должен превышать 1000 символов.")
+        val response = request("POST", "rest/v1/rpc/create_social_comment", session = session, body = JSONObject().put("p_post_id", postId).put("p_body", clean))
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        GatewayResult(value = response.second.trim().trim('"').takeIf { it.isNotBlank() })
     }
 
     suspend fun createChat(session: SupabaseSession, type: String, title: String?, memberIds: List<String>): GatewayResult<String> = withContext(Dispatchers.IO) {
