@@ -63,6 +63,7 @@ enum class MainTab(val label: String) {
     CHATS("Чаты"),
     FEED("Лента"),
     CHANNELS("Каналы"),
+    NOTIFICATIONS("Уведомления"),
     CONTACTS("Контакты"),
     CALLS("Звонки"),
     PROFILE("Профиль")

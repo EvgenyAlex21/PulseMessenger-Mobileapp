@@ -134,6 +134,7 @@ import com.pulse.messenger.cloud.CloudUserProfile
 import com.pulse.messenger.cloud.ChannelUi
 import com.pulse.messenger.cloud.ChannelMessageUi
 import com.pulse.messenger.cloud.ChannelMemberUi
+import com.pulse.messenger.cloud.AppNotificationUi
 import com.pulse.messenger.cloud.FriendUi
 import com.pulse.messenger.cloud.FriendRequestUi
 import com.pulse.messenger.cloud.SocialPostUi
@@ -819,6 +820,7 @@ private fun MessengerApp(
                                         MainTab.CHATS -> Icons.Default.Chat
                                         MainTab.FEED -> Icons.Default.Home
                                         MainTab.CHANNELS -> Icons.Default.Groups
+                                        MainTab.NOTIFICATIONS -> Icons.Default.Notifications
                                         MainTab.CONTACTS -> Icons.Default.Contacts
                                         MainTab.CALLS -> Icons.Default.Call
                                         MainTab.PROFILE -> Icons.Default.Person
@@ -1059,6 +1061,14 @@ private fun MessengerApp(
                         Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
                             Text("Социальная лента", color = PulseInk, fontSize = 23.sp, fontWeight = FontWeight.Bold)
                             Text("Войдите в облачный аккаунт, чтобы публиковать записи и видеть ленту.", color = PulseMuted, modifier = Modifier.padding(top = 8.dp))
+                        }
+                    }
+                    MainTab.NOTIFICATIONS -> if (session != null && gateway != null) {
+                        NotificationCenterScreen(gateway = gateway, session = session)
+                    } else {
+                        Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center) {
+                            Text("Уведомления", color = PulseInk, fontSize = 23.sp, fontWeight = FontWeight.Bold)
+                            Text("Войдите в облачный аккаунт, чтобы получать уведомления о событиях.", color = PulseMuted, modifier = Modifier.padding(top = 8.dp))
                         }
                     }
                     MainTab.CONTACTS -> if (session != null && gateway != null) {
@@ -2789,4 +2799,110 @@ private fun avatarColor(seed: String): Color {
     )
     val index = (seed.hashCode().toLong().and(0x7FFFFFFF) % palette.size).toInt()
     return palette[index]
+}
+
+
+@Composable
+private fun NotificationCenterScreen(
+    gateway: SupabaseGateway,
+    session: SupabaseSession
+) {
+    var notifications by remember(session.userId) { mutableStateOf<List<AppNotificationUi>>(emptyList()) }
+    var loading by remember(session.userId) { mutableStateOf(true) }
+    var error by remember(session.userId) { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+
+    suspend fun refresh() {
+        loading = true
+        val result = gateway.loadNotifications(session)
+        notifications = result.value.orEmpty()
+        error = result.error
+        loading = false
+    }
+
+    LaunchedEffect(session.userId) { refresh() }
+
+    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.weight(1f)) {
+                Text("Уведомления", color = PulseInk, fontSize = 23.sp, fontWeight = FontWeight.Bold)
+                val unread = notifications.count { !it.isRead }
+                Text(if (unread == 0) "Все события просмотрены" else "$unread непрочитанных", color = PulseMuted, fontSize = 12.sp)
+            }
+            TextButton(
+                enabled = notifications.any { !it.isRead },
+                onClick = {
+                    scope.launch {
+                        val result = gateway.markAllNotificationsRead(session)
+                        if (result.value == true) refresh() else error = result.error
+                    }
+                }
+            ) { Text("Прочитать всё") }
+            IconButton(onClick = { scope.launch { refresh() } }) {
+                Icon(Icons.Default.Notifications, contentDescription = "Обновить")
+            }
+        }
+        error?.let { Text(it, color = Color(0xFFB3261E), fontSize = 12.sp, modifier = Modifier.padding(vertical = 8.dp)) }
+        when {
+            loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                androidx.compose.material3.CircularProgressIndicator()
+            }
+            notifications.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(Icons.Default.Notifications, contentDescription = null, tint = PulseMuted, modifier = Modifier.size(42.dp))
+                    Text("Пока нет уведомлений", color = PulseInk, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 12.dp))
+                    Text("Здесь появятся заявки в друзья, реакции и события каналов.", color = PulseMuted, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
+                }
+            }
+            else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(notifications, key = { it.id }) { item ->
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = if (item.isRead) Color.White else Color(0xFFEAF1FF))
+                    ) {
+                        Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                Modifier.size(38.dp).clip(CircleShape).background(if (item.isRead) Color(0xFFF0F2F7) else Color(0xFFDCE7FF)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = when (item.type) {
+                                        "social_like" -> Icons.Default.Favorite
+                                        "social_comment" -> Icons.Default.ChatBubbleOutline
+                                        "friend_request" -> Icons.Default.Person
+                                        "channel_post" -> Icons.Default.Groups
+                                        else -> Icons.Default.Notifications
+                                    },
+                                    contentDescription = null,
+                                    tint = PulsePrimary
+                                )
+                            }
+                            Column(Modifier.weight(1f).padding(start = 11.dp).clickable {
+                                if (!item.isRead) scope.launch {
+                                    val result = gateway.markNotificationRead(session, item.id)
+                                    if (result.value == true) notifications = notifications.map { if (it.id == item.id) it.copy(isRead = true) else it }
+                                    else error = result.error
+                                }
+                            }) {
+                                Text(item.title, color = PulseInk, fontWeight = if (item.isRead) FontWeight.Medium else FontWeight.Bold, fontSize = 13.sp)
+                                if (item.body.isNotBlank()) Text(item.body, color = PulseMuted, fontSize = 12.sp, modifier = Modifier.padding(top = 3.dp))
+                                Text(item.createdAt.replace("T", " ").take(16), color = PulseMuted, fontSize = 10.sp, modifier = Modifier.padding(top = 5.dp))
+                            }
+                            if (!item.isRead) {
+                                Box(Modifier.padding(end = 4.dp).size(7.dp).clip(CircleShape).background(PulsePrimary))
+                            }
+                            IconButton(onClick = {
+                                scope.launch {
+                                    val result = gateway.deleteNotification(session, item.id)
+                                    if (result.value == true) notifications = notifications.filterNot { it.id == item.id }
+                                    else error = result.error
+                                }
+                            }) { Icon(Icons.Default.Close, contentDescription = "Удалить уведомление", tint = PulseMuted) }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
