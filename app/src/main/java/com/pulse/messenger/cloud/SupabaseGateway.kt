@@ -857,7 +857,7 @@ class SupabaseGateway(
         val httpsSocketUrl = base.newBuilder()
             .addPathSegments("realtime/v1/websocket")
             .addQueryParameter("apikey", publishableKey)
-            .addQueryParameter("vsn", "2.0.0")
+            .addQueryParameter("vsn", "1.0.0")
             .build()
             .toString()
         val wsUrl = httpsSocketUrl.replaceFirst("https://", "wss://")

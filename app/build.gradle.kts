@@ -76,9 +76,10 @@ dependencies {
     implementation("androidx.media3:media3-ui:1.11.1")
     implementation("io.github.webrtc-sdk:android:150.7871.10")
     implementation("io.livekit:livekit-android:2.32.0")
+    implementation("io.livekit:livekit-android-compose-components:2.4.2")
     implementation(platform("com.google.firebase:firebase-bom:35.3.0"))
     implementation("com.google.firebase:firebase-messaging")
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.0.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
