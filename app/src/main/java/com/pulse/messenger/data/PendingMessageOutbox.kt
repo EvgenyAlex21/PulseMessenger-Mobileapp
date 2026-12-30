@@ -30,7 +30,10 @@ data class PendingChatMutation(
     val createdAtEpochMs: Long = System.currentTimeMillis(),
     val attempts: Int = 0,
     val nextAttemptAtEpochMs: Long = 0L,
-    val lastError: String? = null
+    val lastError: String? = null,
+    val baseRevision: Long? = null,
+    val payloadJson: String? = null,
+    val serverRevision: Long? = null
 )
 
 /** Encrypted, account-scoped durable outbox for text and file messages. */
@@ -50,6 +53,7 @@ data class PendingTextMessage(
     val resumableUploadUrl: String? = null,
     val resumableUploadOffset: Long = 0L,
     val albumUploadStates: Map<String, PendingAlbumUploadState> = emptyMap(),
+    val viewOnce: Boolean = false,
     val attempts: Int = 0,
     val nextAttemptAtEpochMs: Long = 0L,
     val lastError: String? = null
@@ -57,10 +61,27 @@ data class PendingTextMessage(
 
 /** Deterministic last-intent-wins coalescing for offline mutations. */
 internal fun coalesceChatMutations(current: List<PendingChatMutation>, mutation: PendingChatMutation): List<PendingChatMutation> {
-    require(mutation.kind in setOf("edit", "delete", "reaction", "pin", "chat_settings", "read_chat", "delivered_chat"))
+    require(mutation.kind in setOf("edit", "delete", "reaction", "pin", "chat_settings", "read_chat", "delivered_chat", "group_member_role", "group_member_remove", "group_rename", "group_permissions", "group_invite_revoke", "retention_policy"))
     if (mutation.kind == "chat_settings") return current.filterNot { it.kind == "chat_settings" && it.chatId == mutation.chatId } + mutation
     if (mutation.kind in setOf("read_chat", "delivered_chat")) return current.filterNot { it.kind == mutation.kind && it.chatId == mutation.chatId } + mutation
     if (mutation.kind == "pin") return current.filterNot { it.kind == "pin" && it.chatId == mutation.chatId && it.messageId == mutation.messageId } + mutation
+    if (mutation.kind in setOf("group_member_role", "group_member_remove", "group_rename", "group_permissions", "group_invite_revoke", "retention_policy")) {
+        fun operationTarget(item: PendingChatMutation): String = runCatching {
+            val payload = org.json.JSONObject(item.payloadJson ?: "{}")
+            when (item.kind) {
+                "group_member_role", "group_member_remove" -> payload.optString("target_user_id")
+                "group_invite_revoke" -> payload.optString("invite_id")
+                "retention_policy" -> payload.optString("category", "all")
+                else -> ""
+            }
+        }.getOrDefault("")
+        val target = operationTarget(mutation)
+        return current.filterNot { old ->
+            if (old.chatId != mutation.chatId) false
+            else if (old.kind == mutation.kind) operationTarget(old) == target
+            else mutation.kind == "group_member_remove" && old.kind == "group_member_role" && operationTarget(old) == target
+        } + mutation
+    }
     require(!mutation.messageId.isNullOrBlank()) { "Для изменения сообщения нужен messageId." }
     if (mutation.kind == "delete") return current.filterNot { it.messageId == mutation.messageId } + mutation
     if (current.any { it.messageId == mutation.messageId && it.kind == "delete" }) return current
@@ -76,7 +97,7 @@ class PendingMessageOutbox(context: Context) {
 
     @Synchronized
     fun enqueueMutation(userId: String, mutation: PendingChatMutation) {
-        require(mutation.kind in setOf("edit", "delete", "reaction", "pin", "chat_settings", "read_chat", "delivered_chat"))
+        require(mutation.kind in setOf("edit", "delete", "reaction", "pin", "chat_settings", "read_chat", "delivered_chat", "group_member_role", "group_member_remove", "group_rename", "group_permissions", "group_invite_revoke", "retention_policy"))
         require(mutation.chatId.isNotBlank())
         if (mutation.kind in setOf("edit", "delete", "reaction", "pin")) require(!mutation.messageId.isNullOrBlank())
         val current = readMutations(userId)
@@ -130,6 +151,26 @@ class PendingMessageOutbox(context: Context) {
     fun removeMutation(userId: String, operationId: String) {
         writeMutations(userId, readMutations(userId).filterNot { it.operationId == operationId })
     }
+
+    @Synchronized
+    fun updateMutationBaseRevision(userId: String, operationId: String, revision: Long) {
+        writeMutations(userId, readMutations(userId).map { item ->
+            if (item.operationId == operationId && item.lastError?.startsWith("CONFLICT:") != true) item.copy(baseRevision = revision) else item
+        })
+    }
+
+    @Synchronized
+    fun markMutationConflict(userId: String, operationId: String, error: String) {
+        val serverRevision = Regex("revision=(\\d+)").find(error)?.groupValues?.getOrNull(1)?.toLongOrNull()
+        val frozen = readMutations(userId).map { item ->
+            if (item.operationId == operationId) item.copy(lastError = error.take(1000), nextAttemptAtEpochMs = Long.MAX_VALUE, serverRevision = serverRevision) else item
+        }
+        writeMutations(userId, frozen)
+    }
+
+    @Synchronized
+    fun mutationConflicts(userId: String): List<PendingChatMutation> =
+        readMutations(userId).filter { it.lastError?.startsWith("CONFLICT:") == true }
 
     @Synchronized
     fun deferMutation(userId: String, operationId: String, error: String?) {
@@ -286,6 +327,7 @@ class PendingMessageOutbox(context: Context) {
                 attachmentSizeBytes = item.optLong("attachmentSizeBytes"),
                 resumableUploadUrl = item.optString("resumableUploadUrl").takeIf { it.isNotBlank() && it != "null" },
                 resumableUploadOffset = item.optLong("resumableUploadOffset"),
+                viewOnce = item.optBoolean("viewOnce", false),
                 albumUploadStates = albumStates,
                 attempts = item.optInt("attempts"),
                 nextAttemptAtEpochMs = item.optLong("nextAttemptAtEpochMs"),
@@ -315,6 +357,7 @@ class PendingMessageOutbox(context: Context) {
                 .put("attachmentSizeBytes", item.attachmentSizeBytes)
                 .put("resumableUploadUrl", item.resumableUploadUrl)
                 .put("resumableUploadOffset", item.resumableUploadOffset)
+                .put("viewOnce", item.viewOnce)
                 .put("albumUploadStates", JSONObject().apply {
                     item.albumUploadStates.forEach { (path, state) ->
                         put(path, JSONObject().put("uploadUrl", state.uploadUrl).put("confirmedOffset", state.confirmedOffset))
@@ -357,8 +400,11 @@ class PendingMessageOutbox(context: Context) {
                 pinned = if (row.has("pinned") && !row.isNull("pinned")) row.optBoolean("pinned") else null,
                 createdAtEpochMs = row.optLong("createdAtEpochMs"), attempts = row.optInt("attempts"),
                 nextAttemptAtEpochMs = row.optLong("nextAttemptAtEpochMs"),
-                lastError = row.optString("lastError").takeUnless { it == "null" || it.isBlank() }
-            ).takeIf { it.operationId.isNotBlank() && it.kind in setOf("edit", "delete", "reaction", "pin", "chat_settings", "read_chat", "delivered_chat") && it.chatId.isNotBlank() && (it.kind in setOf("chat_settings", "read_chat", "delivered_chat") || !it.messageId.isNullOrBlank()) }
+                lastError = row.optString("lastError").takeUnless { it == "null" || it.isBlank() },
+                baseRevision = if (row.isNull("baseRevision")) null else row.optLong("baseRevision"),
+                payloadJson = row.optString("payloadJson").takeUnless { it.isBlank() || it == "null" },
+                serverRevision = if (row.isNull("serverRevision")) null else row.optLong("serverRevision")
+            ).takeIf { it.operationId.isNotBlank() && it.kind in setOf("edit", "delete", "reaction", "pin", "chat_settings", "read_chat", "delivered_chat", "group_member_role", "group_member_remove", "group_rename", "group_permissions", "group_invite_revoke", "retention_policy") && it.chatId.isNotBlank() && (it.kind in setOf("chat_settings", "read_chat", "delivered_chat", "group_member_role", "group_member_remove", "group_rename", "group_permissions", "group_invite_revoke", "retention_policy") || !it.messageId.isNullOrBlank()) }
         }
     }.getOrDefault(emptyList())
 
@@ -372,7 +418,9 @@ class PendingMessageOutbox(context: Context) {
             .put("desiredReactionState", item.desiredReactionState)
             .put("archived", item.archived).put("favorite", item.favorite).put("folderName", item.folderName).put("pinned", item.pinned)
             .put("createdAtEpochMs", item.createdAtEpochMs).put("attempts", item.attempts)
-            .put("nextAttemptAtEpochMs", item.nextAttemptAtEpochMs).put("lastError", item.lastError)) }
+            .put("nextAttemptAtEpochMs", item.nextAttemptAtEpochMs).put("lastError", item.lastError)
+            .put("baseRevision", item.baseRevision ?: JSONObject.NULL).put("payloadJson", item.payloadJson ?: JSONObject.NULL)
+            .put("serverRevision", item.serverRevision ?: JSONObject.NULL)) }
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, key())
         val packed = Base64.encodeToString(cipher.iv, Base64.NO_WRAP) + ":" +

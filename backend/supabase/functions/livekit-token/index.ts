@@ -45,7 +45,17 @@ Deno.serve(async (req) => {
   const apiSecret = Deno.env.get("LIVEKIT_API_SECRET")!;
   const livekitUrl = Deno.env.get("LIVEKIT_URL")!;
   if (![supabaseUrl, anonKey, serviceKey, apiKey, apiSecret, livekitUrl].every(Boolean)) {
-    return json({ error: "server_not_configured" }, 503);
+    return json({ error: "server_not_configured", missing: [
+      !supabaseUrl ? "SUPABASE_URL" : null,
+      !anonKey ? "SUPABASE_ANON_KEY" : null,
+      !serviceKey ? "SUPABASE_SERVICE_ROLE_KEY" : null,
+      !apiKey ? "LIVEKIT_API_KEY" : null,
+      !apiSecret ? "LIVEKIT_API_SECRET" : null,
+      !livekitUrl ? "LIVEKIT_URL" : null,
+    ].filter(Boolean) }, 503);
+  }
+  if (!/^wss:\/\//i.test(livekitUrl) && !/^https:\/\//i.test(livekitUrl)) {
+    return json({ error: "invalid_livekit_url", hint: "LIVEKIT_URL должен начинаться с wss:// или https://" }, 503);
   }
 
   const userClient = createClient(supabaseUrl, anonKey, { global: { headers: { Authorization: auth } } });

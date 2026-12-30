@@ -8,6 +8,7 @@ import java.io.File
 import java.util.UUID
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
@@ -84,6 +85,54 @@ class MlsEncryptedRecordVaultTest {
         }
     }
 
+
+    @Test
+    fun transactionHandleCannotEscapeItsBlockOrTouchSqliteAfterCommit() {
+        val name = newDatabaseName()
+        val account = "account-escaped-transaction".toByteArray()
+        val group = "escaped-transaction-group".toByteArray()
+        val key = "late-write".toByteArray()
+        lateinit var escaped: MlsEncryptedRecordVault.Transaction
+
+        MlsEncryptedRecordVault(context, name).use { vault ->
+            vault.transaction {
+                escaped = this
+            }
+
+            assertThrows(IllegalStateException::class.java) {
+                escaped.put(account, group, "group_state", key, byteArrayOf(1, 2, 3))
+            }
+            assertNull(vault.get(account, group, "group_state", key))
+        }
+    }
+
+    @Test
+    fun transactionHandleRejectsCrossThreadAccessWhileBlockIsActive() {
+        val name = newDatabaseName()
+        val account = "account-cross-thread".toByteArray()
+        val group = "cross-thread-group".toByteArray()
+        val key = "foreign-thread-write".toByteArray()
+
+        MlsEncryptedRecordVault(context, name).use { vault ->
+            vault.transaction {
+                val escaped = this
+                val failure = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
+                val thread = Thread {
+                    try {
+                        escaped.put(account, group, "group_state", key, byteArrayOf(9))
+                    } catch (error: Throwable) {
+                        failure.set(error)
+                    }
+                }
+                thread.start()
+                thread.join(5_000)
+                assertFalse("Cross-thread probe did not finish", thread.isAlive)
+                assertTrue(failure.get() is IllegalStateException)
+            }
+            assertNull(vault.get(account, group, "group_state", key))
+        }
+    }
+
     @Test
     fun groupDeletionRemovesOnlyTheSelectedGroup() {
         val name = newDatabaseName()
@@ -131,6 +180,51 @@ class MlsEncryptedRecordVaultTest {
             assertThrows(MlsVaultIntegrityException::class.java) {
                 vault.get(account, group, "group_state", key)
             }
+        }
+    }
+
+
+    @Test
+    fun indexedEnumerationReturnsOnlyAuthenticatedKeysForRequestedAccountGroupAndType() {
+        val name = newDatabaseName()
+        val account = "account-enumeration".toByteArray()
+        val otherAccount = "account-enumeration-other".toByteArray()
+        val group = "enumeration-group".toByteArray()
+
+        MlsEncryptedRecordVault(context, name).use { vault ->
+            vault.transaction {
+                put(account, group, "queued_proposal", "proposal-a".toByteArray(), byteArrayOf(1, 2))
+                put(account, group, "queued_proposal", "proposal-b".toByteArray(), byteArrayOf(3, 4))
+                put(account, group, "group_state", "state".toByteArray(), byteArrayOf(5))
+                put(otherAccount, group, "queued_proposal", "foreign".toByteArray(), byteArrayOf(6))
+            }
+
+            val records = vault.listRecords(account, group, "queued_proposal")
+                .associate { it.recordKey.decodeToString() to it.value.toList() }
+            assertEquals(mapOf("proposal-a" to listOf<Byte>(1, 2), "proposal-b" to listOf<Byte>(3, 4)), records)
+        }
+    }
+
+    @Test
+    fun accountKeyDestructionInvalidatesOnlyThatAccountsScopedState() {
+        val name = newDatabaseName()
+        val accountA = "account-crypto-shred-A".toByteArray()
+        val accountB = "account-crypto-shred-B".toByteArray()
+        val group = "crypto-shred-group".toByteArray()
+        val key = "state".toByteArray()
+
+        MlsEncryptedRecordVault(context, name).use { vault ->
+            vault.put(accountA, group, "group_state", key, byteArrayOf(10, 11))
+            vault.put(accountB, group, "group_state", key, byteArrayOf(20, 21))
+            assertEquals(1, vault.destroyAccountScopedState(accountA))
+            assertNull(vault.get(accountA, group, "group_state", key))
+            assertArrayEquals(byteArrayOf(20, 21), vault.get(accountB, group, "group_state", key))
+
+            // A new account key may be created only after the previous account-scoped rows
+            // have been removed; the new key cannot decrypt the former ciphertext.
+            vault.put(accountA, group, "group_state", key, byteArrayOf(30, 31))
+            assertArrayEquals(byteArrayOf(30, 31), vault.get(accountA, group, "group_state", key))
+            assertArrayEquals(byteArrayOf(20, 21), vault.get(accountB, group, "group_state", key))
         }
     }
 

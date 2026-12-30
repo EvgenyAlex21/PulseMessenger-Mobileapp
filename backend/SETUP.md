@@ -1,5 +1,23 @@
 # Backend setup: Supabase + Firebase Push
 
+## Social Feed v2 (3.3, Android 4.42.0)
+
+Перед выполнением сделайте резервную копию БД и bucket `pulse-social-media`, затем обновите **все** Android-клиенты до 4.42.0. Новая миграция отключает старые RPC `list_social_feed`, `create_social_post`, `create_social_post_with_media` и переводит старый bucket `pulse-social-media` в private; клиенты 4.41.0 и старше после этого не совместимы с социальной лентой. Старые media objects не копируются и остаются в bucket, но доступ к ним выполняется только через signed URL после server-side проверки аудитории.
+
+В SQL Editor выполните `migrations/20261226230000_social_feed_v2.sql` после предшествующих migrations (social feed/media/comments, friend graph/user blocks и каналов 4.41.0). Миграция создаёт private bucket `pulse-social-media-v2`, Storage RLS, `social_post_media`, audience/exclusions, hashtags, impressions, shares, reports, moderator registry и audit log; она обновляет глобальные `search_pulse`/`search_pulse_advanced`, чтобы закрытые посты не попадали в поиск.
+
+Новые Android клиенты должны иметь `SUPABASE_URL` и публичный `SUPABASE_PUBLISHABLE_KEY`. Не помещайте service-role/secret key в APK. Для ручной модерации добавьте только доверенные UUID:
+
+```sql
+insert into public.social_moderators(moderator_id)
+values ('<AUTH_USER_UUID>')
+on conflict (moderator_id) do nothing;
+```
+
+После миграции проверьте, что оба storage bucket private, и выполните все негативные проверки приватности из `../ACCEPTANCE_4.42.0.md`. Новых Edge Functions, Database Webhooks и Cron для Social Feed 3.3 не требуется.
+
+Подписанные ссылки медиа имеют TTL 15 минут и являются bearer URLs: выданную ссылку нельзя индивидуально отозвать; она может работать до истечения TTL даже после изменения блокировки/аудитории. Это ограничение нужно учитывать при проверке privacy. Анонимные web views и видео watch-time не собираются.
+
 ## 1. Supabase project
 
 1. Создайте Supabase project.
@@ -164,7 +182,9 @@ supabase functions deploy send-push --no-verify-jwt
 - Android-клиент использует STUN `stun:stun.l.google.com:19302` по умолчанию. Для надёжной работы через мобильные сети, корпоративные NAT и строгие маршрутизаторы поднимите TURN (например, coturn).
 - В `secrets.properties` задайте только публичный `WEBRTC_TURN_URL`; временные credentials выдаёт функция `turn-credentials` на серверной стороне.
 - Signaling SDP/ICE передаётся по защищённому Supabase REST с RLS. Клиенты опрашивают сигналинг во время звонка, а медиапоток передаётся WebRTC P2P.
-- Пока приложение должно быть запущено для показа входящего звонка. FCM data push с полноэкранным CallStyle уведомлением и CallKit/Android Telecom интеграция остаются отдельным production-этапом.
+- В версии 4.44.0 добавлен high-priority FCM data push для входящего звонка и AndroidX `NotificationCompat.CallStyle` с Answer/Decline actions. Если процесс приложения завершён обычным способом, FCM может запустить messaging service и показать call notification при настроенном Firebase; после нажатия действие открывает Activity, восстанавливает сессию и находит конкретный `call_id`.
+- Это не гарантия доставки после **Force stop** из системных настроек: Android блокирует работу приложения до ручного запуска. Показ на экране блокировки зависит от `POST_NOTIFICATIONS`, важности notification channel, системного разрешения Full-screen intent на Android 14+ и OEM политики. UI профиля открывает системный экран Full-screen intent.
+- `PulseCallForegroundService` продолжает принятый звонок в поддерживаемом фоне с актуальными foreground-service types. Это не заменяет Android Telecom `ConnectionService` / `MANAGE_OWN_CALLS`; нативная интеграция системного журнала/взаимодействия с dialer не заявляется.
 
 ### TURN credentials function
 
@@ -275,7 +295,7 @@ supabase functions deploy send-push --no-verify-jwt
 Краткий порядок:
 
 1. В Authentication → Providers включить Phone и настроить реального SMS-провайдера; задать серверные rate limits/anti-bot protection.
-2. Включить Google и Apple OAuth, указать credentials у Supabase и добавить `pulse://auth/callback` в Redirect URLs.
+2. Включить Google и Apple OAuth, указать credentials у Supabase и добавить `com.pulse.messenger://auth/callback` и legacy `pulse://auth/callback` в Redirect URLs.
 3. Для passkeys открыть Authentication → Passkeys, включить экспериментальную возможность, задать постоянные RP Display Name/ID и разрешённые origins.
 4. Для Android использовать origin `android:apk-key-hash:<base64url SHA-256 signing certificate>`. Не путать его со стандартным `sha256_cert_fingerprints` в `assetlinks.json` — это два разных представления сертификата.
 5. Разместить `backend/passkeys/assetlinks.json.example` после заполнения fingerprint по адресу `https://<RP-ID>/.well-known/assetlinks.json`.
@@ -417,3 +437,61 @@ Apply `20261226210000_group_call_quality_sampling.sql`. The Android LiveKit room
 ### 4.35.0 release gates
 
 Run `backend/tests/release_435_acceptance.md`. A successful migration/Edge Function deployment is not equivalent to Android compilation, two-device sync, MLS audit, TURN traversal, or LiveKit failover. All of those remain separate acceptance gates. Do not mark the app E2E-enabled or production-ready based only on the current schema/worker foundations.
+
+
+## Calls and push hardening — Android 4.44.0 (3.6–3.7)
+
+Apply `migrations/20261227110000_call_push_hardening.sql` after `20261226_call_reconnect.sql` and the notification category/quiet-hours migrations. It adds `relay_restart_request` to call signaling and an account-wide `user_notification_settings` record with authenticated read/write RPCs. The notification master switch is synchronized to the account; per-category preferences and quiet-hours remain separate controls.
+
+### TURN and relay fallback
+
+Configure coturn with REST shared-secret authentication. Keep the shared secret server-side only:
+
+```bash
+supabase secrets set TURN_URLS="turn:turn-a.example.com:3478?transport=udp,turn:turn-a.example.com:3478?transport=tcp,turns:turn-b.example.com:5349?transport=tcp"
+supabase secrets set TURN_SHARED_SECRET="YOUR_RANDOM_COTURN_REST_SHARED_SECRET"
+supabase secrets set TURN_TTL_SECONDS="3600"
+supabase functions deploy turn-credentials
+```
+
+The Edge Function validates RFC 7065 TURN URI form, checks the authenticated Supabase user and returns coturn REST credentials with a bounded lifetime. The Android client fetches the complete UDP/TCP/TLS URI set at call setup and refreshes credentials immediately before enabling relay-only ICE. It first tries ordinary ICE (STUN/P2P plus configured TURN candidates); after bounded ICE recovery, the call initiator requests a TURN-only ICE restart. This is a **relay fallback within the same WebRTC P2P call**, not a P2P-to-LiveKit SFU handoff. TURN availability in the function response does not prove that coturn listeners, firewall, TLS certificate or public routes are reachable; validate them from real devices and networks.
+
+### LiveKit group calls
+
+Set `LIVEKIT_URL` to the public `wss://` address and set `LIVEKIT_API_KEY` / `LIVEKIT_API_SECRET` only in Supabase Function secrets. Deploy:
+
+```bash
+supabase functions deploy livekit-token
+```
+
+The function validates the current Supabase identity, room membership and ban status before issuing a short-lived participant token. It now fails fast with names of missing server settings and rejects malformed non-WebSocket URLs. This is configuration validation, not a health probe of the SFU, media ports, TURN relay or regional routing.
+
+### FCM incoming-call notifications
+
+For Firebase, add `app/google-services.json` matching package `com.pulse.messenger`; this file is intentionally not shipped. Configure the Firebase Admin service-account JSON and webhook secret in Supabase secrets, then deploy:
+
+```bash
+supabase secrets set FIREBASE_SERVICE_ACCOUNT="$(cat /secure/path/firebase-admin.json)" PULSE_WEBHOOK_SECRET="YOUR_WEBHOOK_SECRET"
+supabase functions deploy send-push --no-verify-jwt
+```
+
+Configure a database webhook for `public.call_sessions` INSERT to call `send-push` with `x-pulse-webhook-secret`. The Edge Function sends high-priority, data-only FCM for new `ringing` rows after checking global/category preferences and quiet hours. Android uses `NotificationCompat.CallStyle`; on Android 14+ full-screen presentation also requires the user/system to allow the app's Full-screen intent. The Profile screen exposes the system setting when available.
+
+### Device acceptance required
+
+Run `ACCEPTANCE_4.44.0.md` on at least two physical Android devices: same Wi-Fi, different Wi-Fi networks, LTE/5G, restrictive/corporate NAT, screen locked, app backgrounded, process reclaimed and user Force stop. Include tests with TURN enabled/disabled, expired credentials, LiveKit token rejection and group SFU reconnect. No field test or production deployment is claimed by this source release.
+
+
+## 4.47.0 — подтверждение установки и MLS activation gate
+
+Перед обновлением сделайте резервную копию БД. После базовой миграции `20261226_next_generation_messaging.sql` примените `migrations/20261227180000_device_proof_and_e2e_activation_gate.sql` в SQL Editor. Миграция закрывает прямую authenticated запись в старый MLS directory, KeyPackage и event transport; ранее вручную отмеченные `active` E2E чаты переводятся в `pending`, поскольку Android 4.47.0 не имеет MLS decrypt client.
+
+Разверните Edge Function с включённой JWT-проверкой:
+
+```bash
+supabase functions deploy device-enrollment
+```
+
+Функция использует штатные `SUPABASE_URL`, `SUPABASE_ANON_KEY` и `SUPABASE_SERVICE_ROLE_KEY` из Edge Runtime. Не задавайте service-role key в Android и не помещайте его в `secrets.properties`. Клиент вызывает функцию после авторизации, получает короткоживущий challenge, подписывает его Android Keystore P-256 ключом и получает server-side запись установки. Rate limit выдачи challenge (5 на установку за 5 минут) обеспечивается service-role SQL RPC с advisory transaction lock. В профиле → «Доверенные устройства» можно просмотреть fingerprint и отозвать другие установки. Отзыв proof registry не завершает Supabase Auth session; для принудительного выхода используйте отдельное управление активными сеансами.
+
+Полная staging-приёмка: `backend/tests/device_proof_acceptance_4_47.md` и `../ACCEPTANCE_4.47.0.md`. Не создавайте `pulse_mls_release_attestations` с `approved=true`, пока все acceptance флаги не проверены и независимый аудит не пройден. 4.47.0 не включает настоящее E2E-шифрование.

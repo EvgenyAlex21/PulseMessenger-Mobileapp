@@ -96,11 +96,27 @@ function dedupeRows(rows: any[], key: string) {
 
 async function exportAccount(admin: any, userId: string, authUser: any) {
   const profileRows = await eqRows(admin, "profiles", "id", userId, 10);
-  const memberships = await eqRows(admin, "chat_members", "user_id", userId);
-  const chatIds = uniqueStrings(memberships.map((row) => row.chat_id));
-  const chats = await inRows(admin, "chats", "id", chatIds);
-  const messages = await inRows(admin, "messages", "chat_id", chatIds, MAX_ROWS_PER_TABLE);
+  const ownMemberships = await eqRows(admin, "chat_members", "user_id", userId);
+  const candidateChatIds = uniqueStrings(ownMemberships.map((row) => row.chat_id));
+  const candidateChats = await inRows(admin, "chats", "id", candidateChatIds);
+  const candidateChatById = new Map(candidateChats.map((row) => [String(row.id), row]));
+  const e2eRows = candidateChatIds.length
+    ? await inRows(admin, "pulse_e2e_conversations", "chat_id", candidateChatIds, 5000)
+    : [];
+  const activeE2eIds = new Set(e2eRows.filter((row) => row.state === "active").map((row) => String(row.chat_id)));
+  // Imported encrypted MLS payloads cannot be decrypted without the original device-bound
+  // identity/key packages. Exclude active MLS chats instead of exporting unreadable ciphertext.
+  const chatIds = candidateChatIds.filter((id) => !activeE2eIds.has(id) && candidateChatById.get(id)?.is_backup_archive !== true);
+  const chats = candidateChats.filter((row) => chatIds.includes(String(row.id)));
+  // Retain participant snapshots for archive labels, but never export authentication credentials.
+  const memberships = chatIds.length ? await inRows(admin, "chat_members", "chat_id", chatIds) : [];
+  // View-once media and already expired/deleted messages are intentionally never included,
+  // even when the exporting user was the sender.
+  const messages = (await inRows(admin, "messages", "chat_id", chatIds, MAX_ROWS_PER_TABLE))
+    .filter((row) => row.view_once !== true && row.deleted_at == null && (row.expires_at == null || Date.parse(row.expires_at) > Date.now()));
   const messageIds = uniqueStrings(messages.map((row) => row.id));
+  const senderIds = uniqueStrings([...messages.map((row) => row.sender_id), ...memberships.map((row) => row.user_id)]);
+  const senderProfiles = senderIds.length ? await inRows(admin, "profiles", "id", senderIds, 5000) : [];
   const attachments = await inRows(admin, "message_attachments", "message_id", messageIds);
   const reactions = await inRows(admin, "message_reactions", "message_id", messageIds);
   const ownReceipts = await eqRows(admin, "message_receipts", "user_id", userId);
@@ -210,6 +226,8 @@ async function exportAccount(admin: any, userId: string, authUser: any) {
       last_sign_in_at: authUser?.last_sign_in_at ?? null,
     },
     profile: profileRows[0] ?? null,
+    sender_profiles: senderProfiles,
+    member_profiles: senderProfiles,
     chats,
     chat_memberships: memberships,
     messages,
@@ -257,8 +275,9 @@ async function exportAccount(admin: any, userId: string, authUser: any) {
 
   const mediaManifest = [
     ...attachments.map((row) => ({ bucket: "pulse-media", path: row.storage_path, file_name: row.file_name, mime_type: row.mime_type, size_bytes: row.size_bytes })),
-    ...posts.filter((row) => row.media_path).map((row) => ({ bucket: "pulse-social-media", path: row.media_path, mime_type: row.media_type ?? null })),
-    ...stories.map((row) => ({ bucket: "pulse-stories", path: row.media_path, mime_type: row.media_type ?? null })),
+    ...posts.filter((row) => row.media_path).map((row) => ({ bucket: row.storage_bucket === "pulse-social-media-v2" ? row.storage_bucket : "pulse-social-media", path: row.media_path, mime_type: row.media_type ?? null })),
+    ...stories.filter((row) => row.media_path).map((row) => ({ bucket: "pulse-stories", path: row.media_path, mime_type: row.media_type ?? null })),
+    ...allChannelMessages.flatMap((row) => Array.isArray(row.media_items) ? row.media_items.filter((media: any) => media?.storage_path).map((media: any) => ({ bucket: media.bucket === "pulse-channel-media" ? media.bucket : "pulse-channel-media", path: media.storage_path, file_name: media.file_name, mime_type: media.mime_type })) : row.media_path ? [{ bucket: "pulse-channel-media", path: row.media_path, file_name: row.file_name, mime_type: row.media_type }] : []),
     ...ownStickers.map((row) => ({ bucket: "pulse-stickers", path: row.storage_path, file_name: row.storage_path.split("/").pop(), mime_type: row.mime_type })),
     ...(profileRows[0]?.avatar_url ? [{ bucket: "pulse-avatars", path: profileRows[0].avatar_url }] : []),
   ];
@@ -267,6 +286,9 @@ async function exportAccount(admin: any, userId: string, authUser: any) {
     schema_version: VALID_SCHEMA_VERSION,
     exported_at: new Date().toISOString(),
     user_id: userId,
+    export_warnings: activeE2eIds.size
+      ? [`${activeE2eIds.size} активных MLS/E2E чатов не включены: для их восстановления требуются исходные device identity и ключевые пакеты, которые не переносятся в этом формате.`]
+      : [],
     media_note: "Медиафайлы не встраиваются в JSON-экспорт. Их storage-пути и метаданные включены; исходные файлы остаются в облачном Storage до удаления аккаунта.",
     media_manifest: mediaManifest,
     data,
@@ -545,6 +567,324 @@ async function removeUserStorage(admin: any, userId: string, emptyChatIds: strin
   }
 }
 
+function chunks<T>(items: T[], size = 200): T[][] {
+  const result: T[][] = [];
+  for (let i = 0; i < items.length; i += size) result.push(items.slice(i, i + size));
+  return result;
+}
+
+function cleanBackupText(value: unknown, max = 20000): string {
+  return typeof value === "string" ? value.replace(/\u0000/g, "").slice(0, max) : "";
+}
+
+function backupDate(value: unknown): string {
+  const parsed = typeof value === "string" ? Date.parse(value) : Number.NaN;
+  return Number.isFinite(parsed) ? new Date(parsed).toISOString() : new Date().toISOString();
+}
+
+function safeBackupFileName(value: unknown): string {
+  return cleanBackupText(value, 160).split(/[\\/]/).pop()!.replace(/[^\p{L}\p{N}._-]/gu, "_").slice(0, 100) || "attachment.bin";
+}
+
+/**
+ * Restores a portable backup into isolated read-only archives. Source IDs and auth identities are
+ * never reused. Messages keep their timestamps, display-name snapshots, reply links, reactions,
+ * and attachments, while every sender is remapped to the importing account at the SQL level.
+ */
+async function restoreFullArchive(admin: any, userId: string, restoreId: string, snapshotPath: string, stagedInput: any) {
+  if (!/^[0-9a-f-]{36}$/i.test(restoreId) || !snapshotPath.startsWith(`${userId}/${restoreId}/`) ||
+      snapshotPath.includes("..") || !Array.isArray(stagedInput) || stagedInput.length > 10000) {
+    return { error: "invalid_restore_manifest" };
+  }
+  const { data: priorJob, error: priorJobError } = await admin.from("account_backup_restore_jobs")
+    .select("status,result").eq("user_id", userId).eq("restore_id", restoreId).maybeSingle();
+  if (priorJobError) throw new Error(`backup_restore_job_read:${priorJobError.message}`);
+  if (priorJob?.status === "completed" && priorJob.result) return priorJob.result;
+
+  // A retry first removes any partial archive from a previous interrupted attempt.
+  const { data: partialChats, error: partialChatsError } = await admin.from("chats")
+    .select("id").eq("created_by", userId).eq("backup_restore_id", restoreId).eq("is_backup_archive", true);
+  if (partialChatsError) throw new Error(`backup_restore_partial_query:${partialChatsError.message}`);
+  const partialIds = (partialChats ?? []).map((row: any) => String(row.id)).filter(Boolean);
+  if (partialIds.length) {
+    // Include orphaned Storage objects from an upload that succeeded just before an interrupted
+    // database insert. Archive paths are always chatId/messageId/fileName.
+    const listStorageTree = async (path: string): Promise<string[]> => {
+      const found: string[] = [];
+      for (let offset = 0; offset < 10000; offset += 1000) {
+        const { data, error } = await admin.storage.from("pulse-media").list(path, { limit: 1000, offset });
+        if (error) throw new Error(`backup_restore_storage_list:${error.message}`);
+        const rows = data ?? [];
+        for (const item of rows) {
+          const child = `${path}/${String(item.name ?? "")}`;
+          if (!item.name || String(item.name).includes("..") || String(item.name).includes("/")) continue;
+          if (item.id == null) found.push(...await listStorageTree(child));
+          else found.push(child);
+        }
+        if (rows.length < 1000) break;
+      }
+      return found;
+    };
+    const orphanAndLinkedPaths: string[] = [];
+    for (const chatId of partialIds) orphanAndLinkedPaths.push(...await listStorageTree(chatId));
+    for (let index = 0; index < orphanAndLinkedPaths.length; index += 100) {
+      const { error } = await admin.storage.from("pulse-media").remove(orphanAndLinkedPaths.slice(index, index + 100));
+      if (error) throw new Error(`backup_restore_partial_storage_cleanup:${error.message}`);
+    }
+    const { data: partialMessages, error: partialMessagesError } = await admin.from("messages").select("id")
+      .in("chat_id", partialIds).limit(100000);
+    if (partialMessagesError) throw new Error(`backup_restore_partial_messages:${partialMessagesError.message}`);
+    const messageIds = (partialMessages ?? []).map((row: any) => String(row.id));
+    if (messageIds.length) {
+      const { data: partialAttachments, error: partialAttachmentsError } = await admin.from("message_attachments")
+        .select("storage_path").in("message_id", messageIds).limit(100000);
+      if (partialAttachmentsError) throw new Error(`backup_restore_partial_attachments:${partialAttachmentsError.message}`);
+      const paths = (partialAttachments ?? []).map((row: any) => String(row.storage_path)).filter(Boolean);
+      for (let index = 0; index < paths.length; index += 100) {
+        const { error } = await admin.storage.from("pulse-media").remove(paths.slice(index, index + 100));
+        if (error) throw new Error(`backup_restore_partial_media_cleanup:${error.message}`);
+      }
+    }
+    const { error: deletePartialError } = await admin.from("chats").delete().in("id", partialIds);
+    if (deletePartialError) throw new Error(`backup_restore_partial_cleanup:${deletePartialError.message}`);
+  }
+  const { error: jobStartError } = await admin.from("account_backup_restore_jobs").upsert({
+    user_id: userId, restore_id: restoreId, status: "started", result: null, error_code: null, updated_at: new Date().toISOString()
+  }, { onConflict: "user_id,restore_id" });
+  if (jobStartError) throw new Error(`backup_restore_job_start:${jobStartError.message}`);
+
+  const { data: snapshotBlob, error: snapshotError } = await admin.storage.from("pulse-backup-staging").download(snapshotPath);
+  if (snapshotError || !snapshotBlob) throw new Error(`backup_snapshot_download:${snapshotError?.message ?? "missing"}`);
+  if (snapshotBlob.size > 16 * 1024 * 1024) throw new Error("backup_snapshot_too_large");
+  const snapshot = JSON.parse(await snapshotBlob.text());
+  if (snapshot?.kind !== VALID_BACKUP_KIND || snapshot?.schema_version !== VALID_SCHEMA_VERSION || !snapshot?.user_id) {
+    return { error: "unsupported_backup_format" };
+  }
+  const data = snapshot.data ?? {};
+  const mediaRows = stagedInput.map((row: any) => {
+    const bucket = String(row?.bucket ?? "");
+    const sourcePath = String(row?.source_path ?? "");
+    const stagingPath = String(row?.staging_path ?? "");
+    if (!new Set(["pulse-media", "pulse-social-media", "pulse-social-media-v2", "pulse-channel-media", "pulse-stories", "pulse-avatars", "pulse-stickers"]).has(bucket) ||
+        !sourcePath || sourcePath.startsWith("/") || sourcePath.split("/").some((part: string) => !part || part === "." || part === "..") ||
+        !stagingPath.startsWith(`${userId}/${restoreId}/`) || stagingPath.includes("..")) {
+      throw new Error("invalid_staged_media_path");
+    }
+    return { bucket, sourcePath, stagingPath, fileName: safeBackupFileName(row.file_name), mimeType: cleanBackupText(row.mime_type, 120) || "application/octet-stream", size: Number(row.size_bytes ?? 0) };
+  });
+  const stagedByKey = new Map<string, any>();
+  for (const row of mediaRows) stagedByKey.set(`${row.bucket}/${row.sourcePath}`, row);
+  const uploaded = new Map<string, string>();
+  const counts = { chats: 0, messages: 0, attachments: 0, socialItems: 0, skippedViewOnce: 0, missingMedia: 0 };
+  const sourceChats = asArray(data.chats).slice(0, 5000);
+  const sourceMemberships = asArray(data.chat_memberships);
+  const profiles = new Map<string, string>(asArray(data.sender_profiles ?? data.member_profiles)
+    .map((row: any) => [String(row.id), cleanBackupText(row.display_name, 80) || "Участник"] as [string, string]));
+  const membersByChat = new Map<string, any[]>();
+  for (const member of sourceMemberships) {
+    const chatId = String(member.chat_id ?? "");
+    if (!membersByChat.has(chatId)) membersByChat.set(chatId, []);
+    membersByChat.get(chatId)!.push({ name: profiles.get(String(member.user_id)) ?? "Участник", role: cleanBackupText(member.role, 20) || "member" });
+  }
+  const chatMap = new Map<string, string>();
+  const createArchiveChat = async (sourceId: string, title: string) => {
+    if (sourceId && chatMap.has(sourceId)) return chatMap.get(sourceId)!;
+    const memberLabels = sourceId ? (membersByChat.get(sourceId) ?? []).slice(0, 200) : [];
+    const insert = {
+      type: "group", title: `Архив • ${cleanBackupText(title, 80) || "История чата"}`.slice(0, 120),
+      created_by: userId, created_at: new Date().toISOString(), is_backup_archive: true,
+      backup_restore_id: restoreId, backup_source_chat_id: sourceId || null,
+      archived_member_labels: memberLabels,
+    };
+    const { data: chat, error } = await admin.from("chats").insert(insert).select("id").single();
+    if (error || !chat?.id) throw new Error(`archive_chat_create:${error?.message ?? "missing_id"}`);
+    const newId = String(chat.id);
+    const { error: memberError } = await admin.from("chat_members").insert({ chat_id: newId, user_id: userId, role: "owner" });
+    if (memberError) throw new Error(`archive_chat_member:${memberError.message}`);
+    if (sourceId) chatMap.set(sourceId, newId);
+    counts.chats++;
+    return newId;
+  };
+  for (const chat of sourceChats) {
+    const oldId = String(chat.id ?? "");
+    if (!oldId) continue;
+    await createArchiveChat(oldId, String(chat.title ?? chat.type ?? "Чат"));
+  }
+  const messages = asArray(data.messages).filter((row: any) => {
+    if (row?.view_once === true) { counts.skippedViewOnce++; return false; }
+    return row?.deleted_at == null;
+  }).slice(0, 100000);
+  const messageIdMap = new Map<string, string>();
+  for (const row of messages) messageIdMap.set(String(row.id), crypto.randomUUID());
+  const attachmentsByMessage = new Map<string, any[]>();
+  for (const row of asArray(data.message_attachments)) {
+    const messageId = String(row.message_id ?? "");
+    if (!attachmentsByMessage.has(messageId)) attachmentsByMessage.set(messageId, []);
+    attachmentsByMessage.get(messageId)!.push(row);
+  }
+  const reactionsByMessage = new Map<string, any[]>();
+  for (const row of asArray(data.message_reactions)) {
+    const messageId = String(row.message_id ?? "");
+    if (!reactionsByMessage.has(messageId)) reactionsByMessage.set(messageId, []);
+    reactionsByMessage.get(messageId)!.push(row);
+  }
+  const pinnedSource = new Set(asArray(data.pinned_messages).map((row: any) => String(row.message_id)));
+  const importedMessageIds = new Map<string, string>();
+  const attachmentInserts: any[] = [];
+  const pinInserts: any[] = [];
+
+  const ensureStorageCopy = async (bucket: string, sourcePath: string, chatId: string, messageId: string, fileName: string, mimeType: string) => {
+    const key = `${bucket}/${sourcePath}`;
+    const existing = uploaded.get(key);
+    if (existing) return existing;
+    const staged = stagedByKey.get(key);
+    if (!staged) { counts.missingMedia++; return null; }
+    if (staged.size <= 0 || staged.size > 32 * 1024 * 1024) throw new Error("staged_media_size_invalid");
+    const { data: blob, error: downloadError } = await admin.storage.from("pulse-backup-staging").download(staged.stagingPath);
+    if (downloadError || !blob) throw new Error(`staged_media_download:${downloadError?.message ?? "missing"}`);
+    if (blob.size !== staged.size || blob.size > 32 * 1024 * 1024) throw new Error("staged_media_size_mismatch");
+    const destination = `${chatId}/${messageId}/${safeBackupFileName(fileName || staged.fileName)}`;
+    const { error: uploadError } = await admin.storage.from("pulse-media").upload(destination, blob, { contentType: mimeType || staged.mimeType, upsert: false });
+    if (uploadError) throw new Error(`archive_media_upload:${uploadError.message}`);
+    uploaded.set(key, destination);
+    return destination;
+  };
+
+  const insertArchivedRows = async (rows: any[]) => {
+    for (const batch of chunks(rows, 200)) {
+      const { error } = await admin.from("messages").insert(batch);
+      if (error) throw new Error(`archive_messages_insert:${error.message}`);
+      counts.messages += batch.length;
+    }
+  };
+
+  // First create messages with remapped IDs, then create attachment links and reply references.
+  const messageRows: any[] = [];
+  for (const row of messages) {
+    const sourceChat = String(row.chat_id ?? "");
+    let targetChat = chatMap.get(sourceChat);
+    if (!targetChat) targetChat = await createArchiveChat(sourceChat, "Импортированная история");
+    const newId = messageIdMap.get(String(row.id))!;
+    importedMessageIds.set(String(row.id), newId);
+    const allowedType = new Set(["text", "image", "video", "audio", "file", "voice", "system"]);
+    const sourceType = String(row.message_type ?? "text");
+    const type = allowedType.has(sourceType) ? sourceType : "text";
+    let body = cleanBackupText(row.body, 20000);
+    const attachments = attachmentsByMessage.get(String(row.id)) ?? [];
+    if (!body && !["image", "video", "audio", "file", "voice", "system"].includes(type)) body = "[Пустое сообщение]";
+    if (!body && attachments.length === 0) body = "[Вложение отсутствует в резервной копии]";
+    const reactionRows = reactionsByMessage.get(String(row.id)) ?? [];
+    const grouped = new Map<string, number>();
+    for (const reaction of reactionRows) {
+      const emoji = cleanBackupText(reaction.reaction, 16);
+      if (emoji) grouped.set(emoji, (grouped.get(emoji) ?? 0) + 1);
+    }
+    const archivedReactions = [...grouped.entries()].map(([emoji, count]) => ({ emoji, count }));
+    const senderName = profiles.get(String(row.sender_id)) ?? "Участник";
+    messageRows.push({
+      id: newId, chat_id: targetChat, sender_id: userId, body: body || null, message_type: type,
+      reply_to: messageIdMap.get(String(row.reply_to ?? "")) ?? null,
+      created_at: backupDate(row.created_at), edited_at: row.edited_at ? backupDate(row.edited_at) : null,
+      archived_sender_name: senderName, archived_reactions: archivedReactions, is_archive_import: true,
+    });
+    if (pinnedSource.has(String(row.id))) pinInserts.push({ chat_id: targetChat, message_id: newId, pinned_by: userId });
+  }
+  await insertArchivedRows(messageRows);
+
+  for (const row of messages) {
+    const newMessageId = importedMessageIds.get(String(row.id));
+    const newChatId = chatMap.get(String(row.chat_id));
+    if (!newMessageId || !newChatId) continue;
+    for (const attachment of attachmentsByMessage.get(String(row.id)) ?? []) {
+      const sourcePath = String(attachment.storage_path ?? "");
+      const bucket = String(attachment.bucket_id ?? attachment.bucket ?? "pulse-media");
+      if (!sourcePath) continue;
+      const destination = await ensureStorageCopy(bucket, sourcePath, newChatId, newMessageId,
+        safeBackupFileName(attachment.file_name), String(attachment.mime_type ?? "application/octet-stream"));
+      if (!destination) continue;
+      attachmentInserts.push({ message_id: newMessageId, storage_path: destination,
+        file_name: safeBackupFileName(attachment.file_name), mime_type: String(attachment.mime_type ?? "application/octet-stream").slice(0,120),
+        size_bytes: Math.max(0, Number(attachment.size_bytes ?? 0)) });
+    }
+  }
+  for (const batch of chunks(attachmentInserts, 200)) {
+    const { error } = await admin.from("message_attachments").insert(batch);
+    if (error) throw new Error(`archive_attachments_insert:${error.message}`);
+    counts.attachments += batch.length;
+  }
+  for (const batch of chunks(pinInserts, 200)) {
+    const { error } = await admin.from("pinned_messages").insert(batch);
+    if (error && !String(error.message).includes("duplicate")) throw new Error(`archive_pins_insert:${error.message}`);
+  }
+
+  // Social posts, stories and channel publications are preserved as a second read-only timeline.
+  const socialRows: any[] = [];
+  for (const row of asArray(data.social_posts)) socialRows.push({ kind: "Публикация", title: "", body: cleanBackupText(row.body ?? row.text ?? row.caption), created_at: row.created_at, bucket: row.storage_bucket === "pulse-social-media-v2" ? row.storage_bucket : "pulse-social-media", path: row.media_path, mimeType: row.media_type, name: profiles.get(String(row.author_id)) ?? "Автор" });
+  for (const row of asArray(data.social_stories)) socialRows.push({ kind: "История", title: "", body: cleanBackupText(row.caption ?? row.text), created_at: row.created_at, bucket: "pulse-stories", path: row.media_path, mimeType: row.media_type, name: profiles.get(String(row.author_id)) ?? "Автор" });
+  const channelTitle = new Map(asArray(data.channels).map((row: any) => [String(row.id), cleanBackupText(row.title, 100)]));
+  for (const row of asArray(data.channel_messages)) {
+    socialRows.push({ kind: `Канал: ${channelTitle.get(String(row.channel_id)) ?? "Канал"}`, body: cleanBackupText(row.body ?? row.text), created_at: row.created_at, bucket: "pulse-channel-media", path: row.media_path, mimeType: row.media_type, name: profiles.get(String(row.author_id)) ?? "Автор" });
+    for (const media of Array.isArray(row.media_items) ? row.media_items : []) {
+      if (media?.storage_path) socialRows.push({ kind: "Вложение канала", body: cleanBackupText(row.body ?? row.text), created_at: row.created_at, bucket: "pulse-channel-media", path: media.storage_path, mimeType: media.mime_type, fileName: media.file_name, name: profiles.get(String(row.author_id)) ?? "Автор" });
+    }
+  }
+  for (const row of asArray(data.social_post_comments)) socialRows.push({ kind: "Комментарий к публикации", body: cleanBackupText(row.body ?? row.text), created_at: row.created_at, name: profiles.get(String(row.author_id)) ?? "Автор" });
+  for (const row of asArray(data.group_topics)) socialRows.push({ kind: "Тема группы", body: cleanBackupText(row.title ?? row.name), created_at: row.created_at, name: "Система" });
+  const pollOptionMap = new Map<string, string[]>();
+  for (const option of asArray(data.group_poll_options)) {
+    const pollId = String(option.poll_id ?? "");
+    if (!pollOptionMap.has(pollId)) pollOptionMap.set(pollId, []);
+    pollOptionMap.get(pollId)!.push(cleanBackupText(option.text ?? option.label ?? option.title, 160));
+  }
+  for (const row of asArray(data.group_polls)) socialRows.push({ kind: "Опрос", body: `${cleanBackupText(row.question)}\n${(pollOptionMap.get(String(row.id)) ?? []).map((value, index) => `${index + 1}. ${value}`).join("\n")}`, created_at: row.created_at, name: "Система" });
+  for (const row of asArray(data.group_events)) socialRows.push({ kind: "Событие", body: cleanBackupText(row.title ?? row.description), created_at: row.created_at, name: "Система" });
+  for (const row of asArray(data.sticker_packs)) socialRows.push({ kind: "Стикерпак", body: cleanBackupText(row.title ?? row.name), created_at: row.created_at, name: "Вы" });
+  for (const row of asArray(data.stickers)) socialRows.push({ kind: "Стикер из пользовательского пака", body: cleanBackupText(row.alt_text ?? row.emoji ?? row.name), created_at: row.created_at, bucket: "pulse-stickers", path: row.storage_path, mimeType: row.mime_type, name: "Вы" });
+  if (socialRows.length) {
+    const socialChat = await createArchiveChat(`social-${restoreId}`, "Публикации, истории и каналы");
+    const synthetic: any[] = [];
+    const syntheticAttachments: any[] = [];
+    for (const row of socialRows.slice(0, 20000).sort((a, b) => Date.parse(a.created_at ?? "") - Date.parse(b.created_at ?? ""))) {
+      const id = crypto.randomUUID();
+      let body = `[${row.kind}] ${row.name}: ${row.body || ""}`.trim().slice(0, 20000);
+      const newRow: any = { id, chat_id: socialChat, sender_id: userId, body: body || `[${row.kind}]`, message_type: "text",
+        created_at: backupDate(row.created_at), archived_sender_name: row.name || "Участник", archived_reactions: [], is_archive_import: true };
+      synthetic.push(newRow);
+      if (row.path && row.bucket) {
+        const mimeType = cleanBackupText(row.mimeType, 120) || "application/octet-stream";
+        const fileName = safeBackupFileName(row.fileName ?? (mimeType.startsWith("image/") ? "media.jpg" : mimeType.startsWith("video/") ? "media.mp4" : "media.bin"));
+        const destination = await ensureStorageCopy(String(row.bucket), String(row.path), socialChat, id, fileName, mimeType);
+        if (destination) syntheticAttachments.push({ message_id: id, storage_path: destination, file_name: fileName, mime_type: mimeType, size_bytes: 0 });
+      }
+    }
+    await insertArchivedRows(synthetic);
+    for (const batch of chunks(syntheticAttachments, 200)) {
+      const { error } = await admin.from("message_attachments").insert(batch);
+      if (error) throw new Error(`archive_social_media_links:${error.message}`);
+      counts.attachments += batch.length;
+    }
+    counts.socialItems = synthetic.length;
+  }
+
+  // Remove temporary objects only after all DB rows and permanent media objects are committed.
+  for (const batch of chunks(mediaRows.map((row: any) => row.stagingPath), 100)) {
+    const { error } = await admin.storage.from("pulse-backup-staging").remove(batch);
+    if (error) throw new Error(`backup_staging_cleanup:${error.message}`);
+  }
+  const { error: snapshotRemoveError } = await admin.storage.from("pulse-backup-staging").remove([snapshotPath]);
+  if (snapshotRemoveError) throw new Error(`backup_snapshot_cleanup:${snapshotRemoveError.message}`);
+  const result = {
+    ok: true, counts,
+    note: `Восстановлено ${counts.chats} архивных чатов и ${counts.messages} сообщений. ${counts.attachments} медиафайлов перенесено в хранилище нового аккаунта. Архивные копии доступны только для чтения.`,
+    skipped_view_once: counts.skippedViewOnce, missing_media: counts.missingMedia,
+  };
+  const { error: completeError } = await admin.from("account_backup_restore_jobs").update({
+    status: "completed", result, error_code: null, updated_at: new Date().toISOString()
+  }).eq("user_id", userId).eq("restore_id", restoreId);
+  if (completeError) throw new Error(`backup_restore_job_complete:${completeError.message}`);
+  return result;
+}
+
 async function deleteEmptyChats(admin: any, userId: string, chatIds: string[]) {
   for (const chatId of chatIds) {
     const { data: survivor, error: survivorError } = await admin.from("chat_members")
@@ -603,6 +943,12 @@ Deno.serve(async (req) => {
       return json({ ok: true, ...restored });
     }
 
+    if (action === "restore_full_archive") {
+      const restored = await restoreFullArchive(admin, userId, String(body?.restore_id ?? ""), String(body?.snapshot_path ?? ""), body?.staged_media);
+      if (restored.error) return json(restored, 400);
+      return json({ ok: true, ...restored });
+    }
+
     if (action === "delete") {
       if (body?.confirmation !== "DELETE") return json({ error: "confirmation_required" }, 400);
       const lastSignIn = Date.parse(userData.user.last_sign_in_at ?? "");
@@ -619,6 +965,14 @@ Deno.serve(async (req) => {
 
     return json({ error: "unsupported_action" }, 400);
   } catch (error) {
+    if (action === "restore_full_archive") {
+      const restoreId = String(body?.restore_id ?? "");
+      if (/^[0-9a-f-]{36}$/i.test(restoreId)) {
+        await admin.from("account_backup_restore_jobs").update({
+          status: "failed", error_code: "restore_interrupted", updated_at: new Date().toISOString()
+        }).eq("user_id", userId).eq("restore_id", restoreId);
+      }
+    }
     console.error("account-management failed", error);
     return json({ error: "account_management_failed", message: error instanceof Error ? error.message : "unexpected_error" }, 500);
   }

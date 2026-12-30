@@ -10,6 +10,7 @@ class CallQualityRecoveryPolicyTest {
         assertFalse(policy.observe(CallQualityBand.POOR, 1_000))
         assertFalse(policy.observe(CallQualityBand.CRITICAL, 16_000))
         assertTrue(policy.observe(CallQualityBand.POOR, 31_000))
+        assertFalse(policy.hasReachedLimit())
     }
 
     @Test fun goodSampleResetsConsecutiveFailureCounter() {
@@ -30,6 +31,7 @@ class CallQualityRecoveryPolicyTest {
         assertFalse(policy.observe(CallQualityBand.CRITICAL, 61_000))
         assertFalse(policy.observe(CallQualityBand.CRITICAL, 76_000))
         assertTrue(policy.observe(CallQualityBand.CRITICAL, 91_000))
+        assertTrue(policy.hasReachedLimit())
         assertFalse(policy.observe(CallQualityBand.POOR, 106_000))
         assertFalse(policy.observe(CallQualityBand.POOR, 121_000))
         assertFalse(policy.observe(CallQualityBand.POOR, 136_000))

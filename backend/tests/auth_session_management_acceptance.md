@@ -9,7 +9,7 @@ Migration: `backend/migrations/20261226_auth_session_management.sql`.
 1. Сделайте schema backup.
 2. Примените migration от имени владельца Supabase проекта.
 3. Проверьте, что четыре RPC доступны только роли `authenticated`, а прямые table permissions для `anon`/`authenticated` отсутствуют.
-4. Соберите 1.0.0 с test `secrets.properties`; войдите тестовым аккаунтом на два устройства (A и B).
+4. Соберите 4.40.0 с test `secrets.properties`; войдите тестовым аккаунтом на два устройства (A и B).
 5. На каждом устройстве откройте профиль и дождитесь регистрации session metadata.
 
 ## Expected behavior

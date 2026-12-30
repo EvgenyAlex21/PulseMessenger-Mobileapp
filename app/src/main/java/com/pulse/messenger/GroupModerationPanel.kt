@@ -36,6 +36,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -48,6 +49,14 @@ import com.pulse.messenger.cloud.GroupPermissionsUi
 import com.pulse.messenger.cloud.GroupReportUi
 import com.pulse.messenger.cloud.SupabaseGateway
 import com.pulse.messenger.cloud.SupabaseSession
+import com.pulse.messenger.data.PendingChatMutation
+import com.pulse.messenger.data.PendingMessageOutbox
+import com.pulse.messenger.data.OutboxSyncWorker
+import com.pulse.messenger.data.OutboxRetryPolicy
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.util.UUID
 import kotlinx.coroutines.launch
 
 private val ModInk = Color(0xFF20243A)
@@ -60,6 +69,8 @@ fun GroupModerationPanel(
     gateway: SupabaseGateway,
     session: SupabaseSession,
     chatId: String,
+    outbox: PendingMessageOutbox? = null,
+    baseRevision: Long? = null,
     members: List<GroupMemberUi>,
     isOwner: Boolean,
     canManage: Boolean,
@@ -70,6 +81,7 @@ fun GroupModerationPanel(
     onError: (String) -> Unit
 ) {
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     var requests by remember(chatId) { mutableStateOf<List<GroupJoinRequestUi>>(emptyList()) }
     var reports by remember(chatId) { mutableStateOf<List<GroupReportUi>>(emptyList()) }
@@ -225,7 +237,17 @@ fun GroupModerationPanel(
                                 TextButton(onClick = {
                                     scope.launch {
                                         val result = gateway.revokeGroupInviteLink(session, chatId, link.id)
-                                        if (result.value == true) refreshInvites() else result.error?.let(onError)
+                                        if (result.value == true) refreshInvites()
+                                        else if (OutboxRetryPolicy.isRetryableNetworkError(result.error) && outbox != null) {
+                                            withContext(Dispatchers.IO) {
+                                                outbox.enqueueMutation(session.userId, PendingChatMutation(
+                                                    operationId = UUID.randomUUID().toString(), kind = "group_invite_revoke", chatId = chatId,
+                                                    baseRevision = baseRevision, payloadJson = JSONObject().put("invite_id", link.id).toString()
+                                                ))
+                                            }
+                                            OutboxSyncWorker.enqueue(context)
+                                            onError("Отзыв приглашения поставлен в очередь и завершится после восстановления сети.")
+                                        } else result.error?.let(onError)
                                     }
                                 }) { Text("Отозвать", color = ModRed, fontSize = 10.sp) }
                             }

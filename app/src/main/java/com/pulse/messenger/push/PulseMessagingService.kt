@@ -10,6 +10,7 @@ import android.media.RingtoneManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.app.Person
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
 import com.pulse.messenger.BuildConfig
@@ -45,6 +46,15 @@ class PulseMessagingService : FirebaseMessagingService() {
         val eventType = data["event_type"]?.takeIf { it in SUPPORTED_EVENT_TYPES }
             ?: if (data["call_id"].isNullOrBlank()) "new_message" else "incoming_call"
         val userId = SecureSessionStore(this).read()?.userId
+        // Tokens are account-bound. Drop queued messages after sign-out instead of
+        // displaying notifications for a session that is no longer active locally.
+        if (userId.isNullOrBlank()) return
+        val masterRevision = data["notification_master_updated_at_ms"]?.toLongOrNull()
+        if (!userId.isNullOrBlank() && masterRevision != null) {
+            // FCM only targets users whose server preference is enabled. The timestamp
+            // prevents a previously queued push from overriding a newer local disable.
+            NotificationSettingsCache.cacheServerMasterEnabled(this, userId, true, masterRevision)
+        }
         val fallback = readCachedDeliverySettings(userId, eventType)
         val deliverySettings = DeliverySettings(
             soundEnabled = data["sound_enabled"]?.toBooleanStrictOrNull() ?: fallback.soundEnabled,
@@ -87,6 +97,9 @@ class PulseMessagingService : FirebaseMessagingService() {
             }
         }
 
+        // A disabled master switch suppresses the local presentation on this device.
+        // The server also filters recipients, but this cache closes the short sync race.
+        if (!NotificationSettingsCache.isMasterEnabled(this, userId)) return
         if (NotificationQuietHours.shouldSuppress(this, userId, eventType, deliverySettings.importance)) return
         if (eventType == "incoming_call") showIncomingCall(data, deliverySettings)
         else showCategoryNotification(data, eventType, deliverySettings)
@@ -167,20 +180,27 @@ class PulseMessagingService : FirebaseMessagingService() {
         val openPending = callIntent("open")
         val acceptPending = callIntent("accept")
         val declinePending = callIntent("decline")
+        val caller = Person.Builder().setName(callerName).setImportant(true).build()
+        val callStyle = NotificationCompat.CallStyle.forIncomingCall(caller, declinePending, acceptPending)
+            .setIsVideo(callType == "video")
+            .setAnswerButtonColor(0xFF2DBE88.toInt())
+            .setDeclineButtonColor(0xFFB3261E.toInt())
+        val fullScreenAllowed = if (Build.VERSION.SDK_INT >= 34) {
+            getSystemService(NotificationManager::class.java)?.canUseFullScreenIntent() == true
+        } else true
         val notification = NotificationCompat.Builder(this, channelId)
             .setSmallIcon(android.R.drawable.sym_action_call)
             .setContentTitle(callerName)
             .setContentText(body)
             .setCategory(NotificationCompat.CATEGORY_CALL)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .setPriority(compatPriority(settings.importance))
+            .setPriority(NotificationCompat.PRIORITY_MAX)
             .setOngoing(true)
             .setAutoCancel(false)
             .setTimeoutAfter(55_000L)
             .setContentIntent(openPending)
-            .setFullScreenIntent(openPending, settings.importance == 3)
-            .addAction(android.R.drawable.sym_action_call, "Ответить", acceptPending)
-            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Отклонить", declinePending)
+            .setFullScreenIntent(openPending, fullScreenAllowed && settings.importance == 3)
+            .setStyle(callStyle)
             .applyLegacyAlertSettings(settings, isCall = true)
             .build()
         runCatching { NotificationManagerCompat.from(this).notify(callId.hashCode(), notification) }

@@ -73,6 +73,8 @@ class WebRtcCallClient(
     private var remoteVideoTrack: VideoTrack? = null
     @Volatile private var remoteDescriptionReady = false
     private val pendingRemoteCandidates = mutableListOf<IceCandidate>()
+    private val configuredIceServers = mutableListOf<PeerConnection.IceServer>()
+    @Volatile private var relayOnlyTransport = false
     @Volatile private var lastConnectionState = "new"
 
     init {
@@ -92,24 +94,18 @@ class WebRtcCallClient(
             .setVideoDecoderFactory(DefaultVideoDecoderFactory(eglBase.eglBaseContext))
             .createPeerConnectionFactory()
 
-        val iceServers = mutableListOf(
-            PeerConnection.IceServer.builder(stunUrl.ifBlank { "stun:stun.l.google.com:19302" })
-                .createIceServer()
-        )
+        configuredIceServers += PeerConnection.IceServer.builder(stunUrl.ifBlank { "stun:stun.l.google.com:19302" })
+            .createIceServer()
         // Keep every TURN URI returned by the credential service. Providers often
         // return UDP/TCP/TLS alternatives; using only the first silently removes
         // fallback transports on restrictive networks.
         turnUrls.filter { it.isNotBlank() }.distinct().forEach { uri ->
-            iceServers += PeerConnection.IceServer.builder(uri)
+            configuredIceServers += PeerConnection.IceServer.builder(uri)
                 .setUsername(turnUsername)
                 .setPassword(turnCredential)
                 .createIceServer()
         }
-        val rtcConfig = PeerConnection.RTCConfiguration(iceServers).apply {
-            sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
-            continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
-            iceTransportsType = PeerConnection.IceTransportsType.ALL
-        }
+        val rtcConfig = buildRtcConfiguration(relayOnly = false)
         peerConnection = factory.createPeerConnection(rtcConfig, this)
             ?: error("WebRTC не удалось создать PeerConnection")
 
@@ -119,6 +115,52 @@ class WebRtcCallClient(
 
         if (videoEnabled) createCameraTrack()
     }
+
+    private fun buildRtcConfiguration(relayOnly: Boolean): PeerConnection.RTCConfiguration =
+        PeerConnection.RTCConfiguration(configuredIceServers).apply {
+            sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
+            continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
+            iceTransportsType = if (relayOnly) PeerConnection.IceTransportsType.RELAY else PeerConnection.IceTransportsType.ALL
+        }
+
+    /** Replaces short-lived TURN credentials while retaining the configured STUN server. */
+    fun updateTurnServers(urls: List<String>, username: String, credential: String): Boolean {
+        if (disposed.get() || urls.isEmpty() || username.isBlank() || credential.isBlank()) return false
+        return runCatching {
+            val refreshed = mutableListOf<PeerConnection.IceServer>()
+            configuredIceServers.firstOrNull()?.let(refreshed::add)
+            urls.filter { it.startsWith("turn:") || it.startsWith("turns:") }.distinct().forEach { uri ->
+                refreshed += PeerConnection.IceServer.builder(uri)
+                    .setUsername(username)
+                    .setPassword(credential)
+                    .createIceServer()
+            }
+            if (refreshed.size <= 1) return false
+            val config = PeerConnection.RTCConfiguration(refreshed).apply {
+                sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
+                continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
+                iceTransportsType = if (relayOnlyTransport) PeerConnection.IceTransportsType.RELAY else PeerConnection.IceTransportsType.ALL
+            }
+            val accepted = peerConnection.setConfiguration(config)
+            if (accepted) {
+                configuredIceServers.clear()
+                configuredIceServers.addAll(refreshed)
+            }
+            accepted
+        }.getOrDefault(false)
+    }
+
+    /** Switches ICE to TURN-only before a new ICE-restart offer. Returns false when TURN is absent. */
+    fun preferRelayTransport(): Boolean {
+        if (disposed.get() || configuredIceServers.size <= 1) return false
+        return runCatching {
+            val accepted = peerConnection.setConfiguration(buildRtcConfiguration(relayOnly = true))
+            if (accepted) relayOnlyTransport = true
+            accepted
+        }.getOrDefault(false)
+    }
+
+    fun isUsingRelayOnlyPolicy(): Boolean = relayOnlyTransport
 
     private fun createCameraTrack() {
         val enumerator = Camera2Enumerator(appContext)

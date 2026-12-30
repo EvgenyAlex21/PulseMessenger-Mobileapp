@@ -1,24 +1,137 @@
 # Pulse Messenger — Android 1.0.0
 
-**Актуальная версия:** `1.0.0` (`versionCode 71`). Kotlin + Jetpack Compose, Supabase backend.
+**Актуальная версия:** `1.0.0` (`versionCode 81`). Kotlin + Jetpack Compose, Supabase backend.
 
-Pulse Messenger объединяет личные и групповые чаты, сообщения и медиа, поиск, каналы, социальную ленту, истории, контакты, звонки, уведомления и инструменты модерации.
+Pulse Messenger объединяет личные и групповые чаты, сообщения и медиа, поиск, каналы вещания, социальную ленту, истории, контакты, звонки, уведомления и инструменты модерации.
+
+## 1.0.0 — Passkeys, session security и MLS vault hardening
+
+- Passkey gateway проверяет challenge/key IDs, обязательные поля registration/authentication options и credential response перед verify-запросами; входные JSON ограничены по размеру.
+- Friendly name проверяется строго: 1–120 символов без управляющих символов; значение больше лимита не обрезается молча.
+- Удаление Passkey подтверждается отдельным диалогом; при удалении последнего ключа пользователь предупреждается о необходимости рабочего fallback-входа. Показывается последнее использование, если его возвращает Supabase.
+- В интерфейсе явно указано, что Passkey не означает автоматическую MFA.
+- `Transaction` receiver MLS vault привязан к owner thread и времени жизни callback-блока; receiver отключается в `finally` до `endTransaction()`.
+- Добавлены unit/instrumentation test sources на input policy Passkey и lifetime/thread-affinity MLS transaction receiver.
+
+**Критические границы:** Supabase Passkeys остаются experimental. Production WebAuthn зависит от домена/RP ID, release signing certificate, Android origin, `assetlinks.json`, настроек Supabase и реальной проверки Credential Manager — они не предоставлены/не проверены здесь. TOTP enrollment/recovery и единый server-side `aal2` enforcement ещё не реализованы. На MLS стороне OpenMLS `StorageProvider`, JNI/UniFFI и forward-secrecy deletion также не завершены; E2E остаётся fail-closed. Подробности: `PASSKEYS_ANDROID_SETUP.md`, `PASSKEYS_SECURITY_1.0.0.md`, `MLS_STORAGE_1.0.0.md`, `SECURITY_E2E_1.0.0.md`, `ACCEPTANCE_1.0.0.md`, `RELEASE_VALIDATION_1.0.0.md`.
+
+## 4.49.0 — account-scoped MLS vault и storage hardening
+
+- Новые записи MLS vault используют отдельный AES-256-GCM ключ Android Keystore для каждого аккаунта; сырой account ID не входит в alias.
+- AAD привязывает ciphertext к account/group/type/row и версии формата. Record key хранится только внутри зашифрованного payload.
+- Добавлены HMAC-индексы account/type и аутентифицированное `listRecords()` с ограничением 10 000 записей.
+- Добавлен `destroyAccountScopedState()`: сначала удаляет account AES alias, затем очищает новые v2-записи аккаунта транзакционно. Потеря ключа при оставшихся строках завершается fail-closed.
+- SQLite migration v1→v2 сохраняет старые ciphertext и прежний путь расшифрования; legacy v1 записи не объявляются удалёнными account wipe операцией.
+- Добавлены instrumentation test sources на enumeration scoping и изоляцию при account key deletion.
+
+**Критическая граница:** vault пока не реализует `openmls_traits::storage::StorageProvider`, не вызывается OpenMLS и не имеет JNI/UniFFI. Удаление account key не заменяет удаление каждого старого epoch/ratchet secret для forward secrecy. Android SDK instrumentation, Rust тесты и реальные устройства в этой среде не проверены; E2E остаётся fail-closed. Подробности: `MLS_STORAGE_4.49.0.md`, `SECURITY_E2E_4.49.0.md`, `ACCEPTANCE_4.49.0.md`.
+
+## 4.48.0 — MLS Remove Commit regression tests
+
+- Native OpenMLS test suite расширена проверками удаления участника, неактивности удалённого члена, отказа от старой эпохи и продолжения обмена оставшимся участником.
+- Это протокольные тесты на in-memory provider, а не Android E2E runtime; JNI/UniFFI, durable StorageProvider и message/media integration отсутствуют.
+
+## 4.47.0 — подтверждение устройств и E2E security gate (3.12)
+
+- Для каждой установки и аккаунта создаётся отдельный ECDSA P-256 proof-of-possession ключ в Android Keystore; приватная часть не экспортируется. Идентификатор установки — случайный UUID в `noBackupFilesDir`, не аппаратный ID.
+- Enrollment выполняется через `device-enrollment`: сервер выдаёт короткоживущий challenge, проверяет ECDSA подпись, связывает доказательство с аккаунтом/устройством/публичным ключом и атомарно помечает challenge использованным. Выдача ограничена пятью challenge на установку за пять минут через SQL advisory lock; повторный replay отклоняется.
+- В профиле появился список доверенных установок с fingerprint и отзывом других записей. Этот отзыв не завершает Supabase Auth-сеанс; для выхода с устройства используется отдельный раздел «Активные сеансы».
+- Новая SQL миграция закрывает прямую клиентскую запись в dormant MLS directory/KeyPackage/event таблицы и требует service-only release attestation для перевода E2E-чата в `active`; одобренные attestations неизменяемы.
+- Документы: `SECURITY_E2E_4.47.0.md`, `ACCEPTANCE_4.47.0.md`, `RELEASE_VALIDATION_4.47.0.md`, `backend/tests/device_proof_acceptance_4_47.md`.
+
+**Критическая граница:** 4.47.0 не является E2E-мессенджером. ECDSA-ключ подтверждает только владение установкой при регистрации, но не шифрует сообщения и не является MLS credential. В проекте по-прежнему нет Android JNI/UniFFI OpenMLS bridge, production StorageProvider, MLS send/receive и шифрования media. E2E остаётся fail-closed до реализации этих блоков, runtime acceptance и независимого аудита. Миграция и Edge Function не развёрнуты в Supabase из этой среды.
+
+## 4.46.0 — глобальный поиск (3.11)
+
+- Поиск охватывает сообщения, вложения, чаты, социальные публикации, каналы, сообщения каналов и профили; добавлены фильтр области `in:` и исправлен контракт `p_chat_query` между Android RPC и PostgreSQL.
+- Сохранены фильтры по датам, автору, типу сообщения и размеру файла, сортировка, пагинация и recent/saved searches.
+- Миграция `20261227160000_global_search_chat_scope_and_indexes.sql` добавляет поддержку chat scope и trigram индексы.
+
+**Граница готовности:** миграция требует staging-проверки; Android Gradle compile не подтверждён в предыдущей среде из-за недоступности Gradle distribution.
+
+## 4.45.0 — Offline, backup/restore и disappearing messages (3.8–3.10)
+
+- Локальная история и inbox сохраняются в AES-GCM кэше с Android Keystore; WorkManager дозагружает bounded pages, а медиа при включённой автозагрузке хранится как AES-GCM ciphertext.
+- Outbox расширен идемпотентными операциями и revision conflict handling для сообщений, настроек чата, участников/ролей/прав группы, отзыва приглашений и retention policy.
+- Облачные черновики используют отдельную фразу-пароль пользователя (PBKDF2 310k + AES-256-GCM) и CAS revision; Keystore-ключи разных устройств не смешиваются.
+- `.pulsebackup` экспортирует поддерживаемую историю и бинарные медиа; restore проверяет manifest, перемещает медиа, remap-ит ID и создаёт read-only архивы. Это не перенос live group identity или MLS keys.
+- View-once получил одноразовый серверный claim/90-секундный lease, исключён из auto-download/backup; TTL настраивается по категориям и очищается maintenance worker.
+- Подробности и rollout: `OFFLINE_BACKUP_VIEWONCE_4.45.0.md`; staging checklist: `ACCEPTANCE_4.45.0.md`.
+
+**Границы:** локальный кэш ограничен 500 чатами и 10 000 последними сообщениями на чат; облачные черновики синхронизируются вручную с общей фразой-паролем. Portable restore создаёт read-only архивы, не восстанавливает live группы/каналы, active MLS chats или ключи Android Keystore. View-once/TTL не исключают заранее сохранённые копии. Для очистки обязателен deployed `message-maintenance` и Cron. Gradle/JUnit, Supabase staging и two-device acceptance не подтверждены.
 
 ## Документы проекта
 
-- `AUTH_ANDROID_SETUP.md` — настройка email/SMS/OAuth/passkeys, redirect URLs и Auth session migration.
-- `FEATURE_3_1_AUTH_IMPLEMENTATION_1.0.0.md` — технический отчёт по Auth 3.1.
-- `FEATURE_AUDIT_1.0.0.md` — полный функциональный аудит Pulse.
-- `RELEASE_VALIDATION_1.0.0.md` и `AUTH_3_1_VALIDATION_1.0.0.json` — статус проверок и их машинный отчёт.
-- `ACCEPTANCE_1.0.0.md` — ручная приёмка регистрации, восстановления, провайдеров и управления устройствами.
-- `backend/tests/auth_session_management_acceptance.md` — отдельные staging/SQL/negative сценарии для списка и отзыва сессий.
-- `FULL_PROJECT_STATUS.md` — актуальный полный статус проекта.
-- `REMAINING_ROADMAP_1.0.0.md` — следующий план работ и приоритеты.
-- `CHANGELOG.md` — история изменений.
-- `SECURITY_E2E_PASSKEYS_PLAN.md` — границы passkeys и план настоящего E2E.
-- `native/mls-core/ANDROID_STORAGE_VAULT.md` — свойства/ограничения защищённого Android record vault и следующий шаг к OpenMLS StorageProvider.
+- `STORIES_STICKERS_4.43.0.md` — Stories / Status и стикерплатформа 3.4–3.5.
+- `ACCEPTANCE_4.43.0.md` — Android и Supabase staging acceptance.
+- `RELEASE_VALIDATION_4.43.0.md` и `STATIC_VALIDATION_4.43.0.json` — результаты доступных проверок релиза.
 
-## 1.0.0 — Auth 3.1: восстановление, OAuth PKCE и управление сеансами
+- `SOCIAL_FEED_4.42.0.md` — реализация и границы социальной ленты 3.3, privacy, медиа, модерации и метрик.
+- `RELEASE_VALIDATION_4.42.0.md` и `STATIC_VALIDATION_4.42.0.json` — результат доступных проверок релиза.
+- `ACCEPTANCE_4.42.0.md` — staging-приёмка социальной ленты на трёх аккаунтах и модераторе.
+- `REMAINING_ROADMAP_4.42.0.md` — ограничения и следующие задачи.
+- `CHANNEL_BROADCAST_4.41.0.md` — функциональность каналов 3.2, серверная настройка и границы.
+- `RELEASE_VALIDATION_4.41.0.md` и `STATIC_VALIDATION_4.41.0.json` — результат проверок релиза.
+- `ACCEPTANCE_4.41.0.md` — ручная приёмка каналов на staging и двух Android-аккаунтах.
+- `backend/tests/channel_broadcast_acceptance.md` — SQL/RPC/Storage/Edge Function сценарии.
+- `AUTH_ANDROID_SETUP.md` — настройка email/SMS/OAuth/passkeys и управления Auth sessions.
+- `FEATURE_AUDIT_4.40.0.md` — базовый функциональный аудит предыдущего релиза.
+- `FULL_PROJECT_STATUS.md` — общий статус проекта.
+- `REMAINING_ROADMAP_4.41.0.md` — ограничения предыдущего релиза каналов.
+- `CHANGELOG.md` — история изменений.
+- `SECURITY_E2E_PASSKEYS_PLAN.md` — исходная архитектура MLS и критерии настоящего E2E.
+- `SECURITY_E2E_1.0.0.md` — граница транзакции vault и E2E activation gate.
+- `MLS_STORAGE_1.0.0.md` — lifetime/thread-affinity защита `Transaction` receiver.
+- `PASSKEYS_SECURITY_1.0.0.md` — Passkey flow/input hardening, MFA boundary and production blockers.
+- `ACCEPTANCE_1.0.0.md`, `RELEASE_VALIDATION_1.0.0.md`, `REMAINING_ROADMAP_1.0.0.md` — проверки и блокеры 1.0.0.
+- `SECURITY_E2E_4.49.0.md` — account-scoped MLS vault и ограничения crypto-erasure.
+- `MLS_STORAGE_4.49.0.md` — формат vault v2, migration и следующий storage adapter.
+- `ACCEPTANCE_4.49.0.md`, `REMAINING_ROADMAP_4.49.0.md` — проверки и оставшиеся блокеры.
+- `SECURITY_E2E_4.47.0.md` — устройство, доказательство владения ключом и MLS release gate.
+- `ACCEPTANCE_4.47.0.md` — приёмка 4.47.0 и оставшиеся блокеры.
+- `native/mls-core/ANDROID_STORAGE_VAULT.md` — свойства/ограничения защищённого Android record vault.
+
+## 4.44.0 — звонки и push (3.6–3.7)
+
+- Входящий FCM звонок использует AndroidX `NotificationCompat.CallStyle`, high-priority data push, Answer/Decline intents и Full-screen intent с проверкой Android 14+ permission.
+- Общий переключатель уведомлений в профиле синхронизируется с Supabase и фильтрует server-side FCM recipients; payload carries a server revision, stale queued preference snapshots не переопределяют более новое решение, а очередь push после sign-out подавляется. Настройки категорий/тихих часов остаются самостоятельными. Переключатель автозагрузки медиа теперь реально управляет локальным кэшированием открываемых вложений.
+- TURN Edge Function валидирует `turn:`/`turns:` URI, выдаёт short-lived coturn REST credentials; WebRTC сохраняет все транспортные URI, обновляет credentials перед relay fallback и выполняет ограниченный ICE restart в TURN-only режиме.
+- `livekit-token` проверяет секреты/URL конфигурации, авторизацию, членство в группе и блокировку участника до выдачи короткоживущего токена.
+- Новая миграция: `backend/migrations/20261227110000_call_push_hardening.sql`.
+- Документация: `CALLS_PUSH_4.44.0.md`, `ACCEPTANCE_4.44.0.md`, `RELEASE_VALIDATION_4.44.0.md`.
+
+**Границы:** FCM выключен до добавления собственного `app/google-services.json`; TURN/LiveKit требует развернутой инфраструктуры и секретов. Нет P2P→LiveKit handoff, межрегионального SFU failover, Android Telecom `ConnectionService` или доставки после системного Force stop. Wi-Fi/LTE/5G/corporate-NAT полевые тесты не выполнялись; Gradle/JUnit сборка зависит от доступного дистрибутива Gradle и локального Android toolchain.
+
+
+## 4.42.0 — социальная лента (3.3)
+
+- Видео: обычное видео MP4/H.264/AAC до 15 минут; вертикальные клипы — один MP4 до 90 секунд с экспортом кадра 9:16 и полноэкранным свайп-pager с autoplay активной страницы.
+- Редактор: обрезка видео, поворот/кроп/яркость/контраст фото, уменьшение размера и компрессия.
+- Хэштеги: server-side индекс, тренды и фильтр; «Для вас» использует прозрачную эвристику свежести и вовлечения, не ML.
+- Репост/цитата, Android Sharesheet, настройки аудитории `public/friends/only_me`, исключения отдельных друзей и симметричные block checks.
+- Жалобы, ручная очередь модерации, скрытие/удаление/восстановление постов и audit log.
+- Аналитика автора: views, reach, likes, comments, reposts/shares, ежедневный график и топ публикаций.
+- Новый SQL: `backend/migrations/20261226230000_social_feed_v2.sql`. Legacy social feed RPC отключены, глобальный поиск фильтрует социальные посты через audience policy.
+
+**Критический rollout:** обновить все Android клиенты до 4.42.0 до миграции. Она переводит старый `pulse-social-media` bucket в private и отключает legacy RPC 4.41.0; старые клиенты социальной лентой пользоваться не смогут. Перед применением сделать резервную копию Storage. Внести доверенные UUID в `social_moderators`.
+
+**Граница готовности:** миграция не применена к Supabase staging/production; Storage RLS и все privacy сценарии требуют acceptance. Gradle/JUnit сборка не подтвердилась из-за `UnknownHostException: services.gradle.org`. Preloading/watch-time клипов, ML recommendations, полноценный монтаж и анонимная web analytics остаются задачами следующих этапов.
+
+## 4.41.0 — каналы вещания (3.2)
+
+- Публикации: текст, до 10 изображений в альбоме или отдельное видео (MP4/WebM/QuickTime).
+- Вовлечение: реакции, комментарии под публикациями и опросы с изменяемым голосом до закрытия.
+- Планирование: выбор даты/времени, список отложенных текстовых постов и отмена. Автоматический выпуск зависит от настроенного server-side scheduler.
+- Аналитика: число подписчиков, постов, просмотров, пересылок, ежедневные просмотры/подписчики и топ-посты.
+- Команда: owner/admin/editor/member. Редактор публикует контент, но не управляет участниками.
+- Публичные каналы получают отдельную HTML-страницу с метаданными для внешнего открытия и превью.
+
+**Развёртывание обязательно:** применить `backend/migrations/20261226164000_channel_broadcast_v2.sql`, развернуть Edge Functions `public-channel` и `publish-scheduled-channel-posts`, настроить безопасный Cron. До этого новые RPC/Storage/веб-сценарии не будут доступны на сервере. См. `CHANNEL_BROADCAST_4.41.0.md`.
+
+**Граница готовности:** это реализация на уровне исходников, а не подтверждённый production-релиз. Полная Android-сборка в этой среде заблокирована недоступностью `services.gradle.org`; миграция, Storage и Edge Function acceptance требуют staging-проекта.
+
+
+## 4.40.0 — Auth 3.1: восстановление, OAuth PKCE и управление сеансами
 
 - Email/password signup с проверкой полей, confirmation resend и password recovery; после смены пароля требуется повторный вход.
 - SMS OTP с E.164/OTP validation и cooldown; требует включённого Phone Auth и внешнего SMS provider.
@@ -190,7 +303,7 @@ Pulse Messenger объединяет личные и групповые чаты
 ## Что важно в 4.27.0
 
 - SMS OTP через Supabase Phone Auth с повторной отправкой и 60-секундной задержкой между запросами кода.
-- OAuth PKCE через Google и Apple с callback `pulse://auth/callback`; verifier и state хранятся зашифрованными Android Keystore.
+- OAuth PKCE через Google и Apple с основным callback `com.pulse.messenger://auth/callback` (legacy `pulse://auth/callback` оставлен для обратной совместимости); verifier и state хранятся зашифрованными Android Keystore.
 - Вход с помощью passkeys через Android Credential Manager и экспериментальные native two-step endpoints Supabase Auth; в профиле доступны добавление, список, переименование и отзыв ключа.
 - Устойчивый outbox для текста, вложений и голосовых сообщений: локальная копия вложения и метаданные очереди шифруются AES-GCM ключом Android Keystore; WorkManager ожидает сеть и повторяет отправку с backoff.
 - Идемпотентная отправка через `client_message_id`; REST reconciliation и периодическое обновление чатов после возврата сети.
@@ -202,8 +315,9 @@ Pulse Messenger объединяет личные и групповые чаты
 
 ## Важные ограничения 4.27.0
 
-- **Passkeys в Supabase Auth остаются экспериментальной возможностью**. Нужны включение в Dashboard, стабильный RP ID, разрешённый Android origin и корректная ассоциация приложения. До успешного теста на release-подписи нельзя считать вход production-подтверждённым.
-- SMS OTP требует включённого Phone Auth, настроенного SMS-провайдера, квот и защиты от злоупотреблений. OAuth Google/Apple требует включённых провайдеров, credentials и allowlisted redirect URL `pulse://auth/callback`.
+- **Passkeys в Supabase Auth остаются экспериментальной возможностью**. Нужны включение в Dashboard, стабильный RP ID, Android origin опубликованного signing certificate и корректная `assetlinks.json`-ассоциация. Клиент проверяет структуру WebAuthn обмена, но это не заменяет production тест на реальном домене/устройстве.
+- Passkey не является автоматической MFA. В версии 1.0.0 нет законченного TOTP enrollment/challenge/recovery и полного серверного enforcement `aal2`; не заявлять двухфакторную защиту аккаунта.
+- SMS OTP требует включённого Phone Auth, настроенного SMS-провайдера, квот и защиты от злоупотреблений. OAuth Google/Apple требует включённых провайдеров, credentials и allowlisted redirect URL `com.pulse.messenger://auth/callback`.
 - **Сквозное E2E-шифрование сообщений и вложений не реализовано.** AES-GCM в outbox защищает только ожидающие отправки данные на устройстве; Supabase после отправки получает обычное содержимое сообщений. Не позиционировать Pulse как E2E-мессенджер.
 - Offline outbox охватывает исходящие текстовые сообщения, вложения и голосовые сообщения. Редактирование, удаление, реакции, изменения участников, черновики и другие операции не включены в очередь конфликтов.
 - Текущий антиспам — серверные эвристики (лимиты, slow mode, повторы, ссылки, упоминания), а не AI-классификатор и не полноценная глобальная trust-and-safety система.
@@ -217,7 +331,7 @@ Pulse Messenger объединяет личные и групповые чаты
 2. Убедитесь, что все миграции, поставлявшиеся до 4.25.0, применены в порядке, указанном в истории проекта.
 3. Выполните `backend/migrations/20261226_pulse_foundation_hardening.sql` через Supabase SQL Editor.
 4. Настройте Phone Auth и SMS provider, Google OAuth и Apple OAuth, а для passkeys следуйте `PASSKEYS_ANDROID_SETUP.md`.
-5. Для OAuth добавьте `pulse://auth/callback` в redirect URLs. Убедитесь, что client credentials настроены на стороне провайдеров и Supabase.
+5. Для OAuth добавьте `com.pulse.messenger://auth/callback` и legacy `pulse://auth/callback` в Supabase Redirect URLs. Убедитесь, что client credentials настроены на стороне провайдеров и Supabase.
 6. Проверьте отправку сообщений, файлов, голосовых, темы, жалобы, восстановление соединения и конкурентную модерацию двумя и более аккаунтами.
 
 ## Конфигурация и безопасность
@@ -662,3 +776,24 @@ Poll creators can now delete their polls from the group activities screen. The o
 - Расписание хранится в Supabase на уровне аккаунта и учитывает сохранённый часовой пояс IANA; локальная копия используется как резервная проверка на устройстве.
 - Edge Function `send-push` отбрасывает push во время тихих часов до отправки в FCM и передаёт актуальное расписание в payload, чтобы обновлять локальную копию на других устройствах. Сами события продолжают отображаться в центре уведомлений.
 - Новая миграция: `backend/migrations/20261226_notification_quiet_hours.sql` (после `20261226_notification_delivery_preferences.sql`). После миграции необходимо повторно развернуть `send-push`.
+
+
+## Release 4.46.0 — Global Search (3.11)
+
+- Исправлен контракт `in:"Название чата"`: Android уже передавал `p_chat_query`, но предыдущая SQL-функция не принимала этот параметр.
+- Поиск по сообщениям и вложениям теперь ограничивается выбранным чатом на сервере; параметр учитывается в состоянии расширенных фильтров.
+- Добавлены trigram GIN-индексы для поиска по тексту сообщений, названиям чатов, публикациям и сообщениям каналов.
+- Сохранены проверка членства, ограничения приватных каналов, сортировка по релевантности/дате и offset pagination.
+- Миграция: `backend/migrations/20261227160000_global_search_chat_scope_and_indexes.sql`.
+
+Перед выпуском применить миграцию Supabase после предыдущих миграций поиска. Полная Android-сборка и PostgreSQL staging должны быть выполнены в вашей среде.
+
+
+## Release 4.48.0 — MLS protocol regression coverage
+
+- Native OpenMLS integration tests now cover member removal, inactive-state enforcement for the removed member, rejection of an authentic message from an old epoch and continued sending by the remaining member.
+- Added `SECURITY_E2E_4.48.0.md` and `ACCEPTANCE_4.48.0.md`.
+- This is test coverage in the native crate only. It does not add a production Android MLS bridge, persistent OpenMLS storage, media encryption or active E2E chats.
+- E2E activation remains blocked until the complete persistent provider, JNI/UniFFI, message/media integration and independent review are delivered.
+
+Validation report: `RELEASE_VALIDATION_4.48.0.md`; static checks: `tools/validate_release_4_48.py`.

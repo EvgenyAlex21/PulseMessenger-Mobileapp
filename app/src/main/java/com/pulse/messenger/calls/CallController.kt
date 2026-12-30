@@ -67,6 +67,8 @@ internal class CallController(
     private var qualitySamplingJob: Job? = null
     private var automaticRecoveryAttempts = 0
     private var lastAutomaticRecoveryAt = 0L
+    private var turnRelayAvailable = false
+    private var relayFallbackAttempted = false
     private val qualityRecoveryPolicy = CallQualityRecoveryPolicy()
     private var lastSignalCursor = 0L
     @Volatile private var preferredIncomingCallId: String? = null
@@ -102,6 +104,8 @@ internal class CallController(
         callInitiator = true
         automaticRecoveryAttempts = 0
         lastAutomaticRecoveryAt = 0L
+        turnRelayAvailable = false
+        relayFallbackAttempted = false
         qualityRecoveryPolicy.reset()
         scope.launch {
             val created = gateway.createCallSession(session, peerUserId, if (isVideo) "video" else "audio")
@@ -147,6 +151,8 @@ internal class CallController(
         callInitiator = false
         automaticRecoveryAttempts = 0
         lastAutomaticRecoveryAt = 0L
+        turnRelayAvailable = false
+        relayFallbackAttempted = false
         qualityRecoveryPolicy.reset()
         if (!current.incoming) return
         cancelCallNotification(current.id)
@@ -272,7 +278,13 @@ internal class CallController(
             engine?.close()
             // Credentials are issued by the server; do not gate TURN on a static
             // URL compiled into the APK. The server may return several URI fallbacks.
-            val turn = gateway.fetchTurnCredentials(session).value
+            val turnResult = gateway.fetchTurnCredentials(session)
+            val turn = turnResult.value
+            turnRelayAvailable = turn != null && turn.urls.isNotEmpty() && turn.username.isNotBlank() && turn.credential.isNotBlank()
+            relayFallbackAttempted = false
+            if (!turnRelayAvailable) {
+                setStatus("TURN relay не настроен или недоступен. Сначала пробуем прямое WebRTC-соединение; при ограниченной сети звонок может не подключиться. ${turnResult.error.orEmpty()}")
+            }
             engine = WebRtcCallClient(
                 context = appContext,
                 videoEnabled = isVideo,
@@ -351,6 +363,12 @@ internal class CallController(
                 negotiationEvents.forEach { event ->
                     lastNegotiationIdSeen = maxOf(lastNegotiationIdSeen, event.id)
                     when {
+                        event.eventType == "relay_restart_request" && isCaller -> {
+                            if (!relayFallbackAttempted) {
+                                relayFallbackAttempted = true
+                                refreshTurnAndRestart(callId, peerUserId, event.negotiationId)
+                            }
+                        }
                         event.eventType == "restart_request" && isCaller -> createRestartOffer(callId, peerUserId, event.negotiationId)
                         event.eventType == "offer" && !isCaller && !event.sdp.isNullOrBlank() -> {
                             engine?.acceptRenegotiationOffer(
@@ -418,6 +436,8 @@ internal class CallController(
                         gateway.recordCallQualitySample(session, callId, snapshot)
                         if (qualityRecoveryPolicy.observe(band, System.currentTimeMillis())) {
                             requestAutomaticIceRecovery(callId, current.peerUserId)
+                        } else if (qualityRecoveryPolicy.hasReachedLimit() && band in setOf(CallQualityBand.POOR, CallQualityBand.CRITICAL)) {
+                            requestRelayFallback(callId, current.peerUserId)
                         }
                     }
                 }
@@ -527,7 +547,11 @@ internal class CallController(
     private fun requestAutomaticIceRecovery(callId: String, peerUserId: String, networkHandover: Boolean = false) {
         if (activeCall?.id != callId) return
         val now = System.currentTimeMillis()
-        if (now - lastAutomaticRecoveryAt < 12_000L || automaticRecoveryAttempts >= 3) return
+        if (now - lastAutomaticRecoveryAt < 12_000L) return
+        if (automaticRecoveryAttempts >= 3) {
+            requestRelayFallback(callId, peerUserId)
+            return
+        }
         lastAutomaticRecoveryAt = now
         automaticRecoveryAttempts++
         val attempt = automaticRecoveryAttempts
@@ -541,6 +565,42 @@ internal class CallController(
                 val request = gateway.sendCallNegotiationEvent(session, callId, peerUserId, "restart_request", negotiationId)
                 if (request.error != null) setStatus("Не удалось запросить восстановление: ${request.error}")
             }
+        }
+    }
+
+    private fun requestRelayFallback(callId: String, peerUserId: String) {
+        if (activeCall?.id != callId || relayFallbackAttempted) return
+        relayFallbackAttempted = true
+        val negotiationId = java.util.UUID.randomUUID().toString()
+        if (callInitiator) {
+            refreshTurnAndRestart(callId, peerUserId, negotiationId)
+        } else {
+            setStatus("Запрашиваем у собеседника переключение на TURN relay…")
+            scope.launch {
+                val request = gateway.sendCallNegotiationEvent(session, callId, peerUserId, "relay_restart_request", negotiationId)
+                if (request.error != null) setStatus("Не удалось запросить TURN relay: ${request.error}")
+            }
+        }
+    }
+
+    /** Refreshes expiring coturn credentials immediately before enabling relay-only ICE. */
+    private fun refreshTurnAndRestart(callId: String, peerUserId: String, negotiationId: String) {
+        scope.launch {
+            val result = gateway.fetchTurnCredentials(session)
+            val credentials = result.value
+            if (credentials == null) {
+                turnRelayAvailable = false
+                setStatus("TURN relay недоступен. Проверьте TURN_URLS, TURN_SHARED_SECRET и работу Edge Function. ${result.error.orEmpty()}")
+                return@launch
+            }
+            val updated = engine?.updateTurnServers(credentials.urls, credentials.username, credentials.credential) == true
+            turnRelayAvailable = updated
+            if (!updated || engine?.preferRelayTransport() != true) {
+                setStatus("Не удалось обновить TURN relay на устройстве. Проверьте TURN URI и сетевую доступность coturn.")
+                return@launch
+            }
+            setStatus("Прямое соединение нестабильно. Переключаемся на TURN relay…")
+            createRestartOffer(callId, peerUserId, negotiationId)
         }
     }
 
@@ -585,6 +645,8 @@ internal class CallController(
         qualitySamplingJob = null
         automaticRecoveryAttempts = 0
         lastAutomaticRecoveryAt = 0L
+        turnRelayAvailable = false
+        relayFallbackAttempted = false
         qualityRecoveryPolicy.reset()
         engine?.close()
         engine = null
@@ -606,6 +668,8 @@ internal class CallController(
         qualitySamplingJob = null
         automaticRecoveryAttempts = 0
         lastAutomaticRecoveryAt = 0L
+        turnRelayAvailable = false
+        relayFallbackAttempted = false
         qualityRecoveryPolicy.reset()
         engine?.close()
         engine = null

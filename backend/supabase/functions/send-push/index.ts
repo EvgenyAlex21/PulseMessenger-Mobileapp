@@ -79,6 +79,7 @@ type PushTarget = {
   vibrationEnabled: boolean;
   importance: number;
   quietHours?: QuietHoursSchedule;
+  notificationMasterUpdatedAtMs: number;
 };
 
 type QuietHoursSchedule = {
@@ -159,6 +160,8 @@ async function sendToTokens(
               token,
               data: {
                 ...data,
+                notification_master_enabled: "true",
+                notification_master_updated_at_ms: String(target.notificationMasterUpdatedAtMs),
                 sound_enabled: String(target.soundEnabled),
                 vibration_enabled: String(target.vibrationEnabled),
                 importance: String(target.importance),
@@ -202,16 +205,26 @@ async function sendToTokens(
 async function usersWithEnabledPreference(userIds: string[], eventType: string): Promise<string[]> {
   const uniqueIds = [...new Set(userIds.filter(Boolean))];
   if (!uniqueIds.length) return [];
-  const { data, error } = await adminDb
-    .from("app_notification_preferences")
-    .select("user_id,enabled")
-    .in("user_id", uniqueIds)
-    .eq("event_type", eventType);
+  const [{ data, error }, masterResult] = await Promise.all([
+    adminDb.from("app_notification_preferences")
+      .select("user_id,enabled")
+      .in("user_id", uniqueIds)
+      .eq("event_type", eventType),
+    adminDb.from("user_notification_settings")
+      .select("user_id,notifications_enabled")
+      .in("user_id", uniqueIds),
+  ]);
   if (error) throw error;
-  const disabled = new Set((data ?? [])
-    .filter((row) => row.enabled === false)
+  if (masterResult.error) {
+    const code = String((masterResult.error as { code?: string }).code ?? "");
+    const missingRelation = code === "42P01" || code === "PGRST205";
+    if (!missingRelation) throw masterResult.error;
+  }
+  const disabledByCategory = new Set((data ?? []).filter((row) => row.enabled === false).map((row) => String(row.user_id)));
+  const disabledMaster = new Set((masterResult.data ?? [])
+    .filter((row) => row.notifications_enabled === false)
     .map((row) => String(row.user_id)));
-  return uniqueIds.filter((userId) => !disabled.has(userId));
+  return uniqueIds.filter((userId) => !disabledByCategory.has(userId) && !disabledMaster.has(userId));
 }
 
 async function tokensForUsers(userIds: string[], eventType: string): Promise<PushTarget[]> {
@@ -221,6 +234,7 @@ async function tokensForUsers(userIds: string[], eventType: string): Promise<Pus
     { data: tokens, error: tokenError },
     { data: preferences, error: preferenceError },
     { data: schedules, error: scheduleError },
+    masterResult,
   ] = await Promise.all([
     adminDb.from("push_tokens").select("user_id,token").in("user_id", uniqueIds),
     adminDb.from("app_notification_preferences")
@@ -230,12 +244,24 @@ async function tokensForUsers(userIds: string[], eventType: string): Promise<Pus
     adminDb.from("user_notification_quiet_hours")
       .select("user_id,enabled,start_time,end_time,days_mask,allow_calls,allow_high_priority,time_zone")
       .in("user_id", uniqueIds),
+    adminDb.from("user_notification_settings")
+      .select("user_id,updated_at")
+      .in("user_id", uniqueIds),
   ]);
   if (tokenError) throw tokenError;
   // Older deployments can continue to send with defaults until each additive migration is applied.
   const preferenceColumnsAvailable = !preferenceError;
   if (preferenceError && !String(preferenceError.message ?? "").toLowerCase().includes("column")) {
     throw preferenceError;
+  }
+  if (masterResult.error) {
+    const code = String((masterResult.error as { code?: string }).code ?? "");
+    if (code !== "42P01" && code !== "PGRST205") throw masterResult.error;
+  }
+  const masterUpdatedAtByUser = new Map<string, number>();
+  for (const row of masterResult.data ?? []) {
+    const parsed = Date.parse(String(row.updated_at ?? ""));
+    masterUpdatedAtByUser.set(String(row.user_id), Number.isFinite(parsed) ? parsed : 0);
   }
   const scheduleTableAvailable = !scheduleError;
   if (scheduleError) {
@@ -271,6 +297,7 @@ async function tokensForUsers(userIds: string[], eventType: string): Promise<Pus
       soundEnabled: preferenceColumnsAvailable ? prefs?.sound_enabled !== false : true,
       vibrationEnabled: preferenceColumnsAvailable ? prefs?.vibration_enabled !== false : true,
       importance,
+      notificationMasterUpdatedAtMs: masterUpdatedAtByUser.get(userId) ?? 0,
       quietHours: scheduleTableAvailable ? (schedule ?? {
         enabled: false, start_time: "22:00", end_time: "07:00", days_mask: 127,
         allow_calls: true, allow_high_priority: false, time_zone: "UTC",

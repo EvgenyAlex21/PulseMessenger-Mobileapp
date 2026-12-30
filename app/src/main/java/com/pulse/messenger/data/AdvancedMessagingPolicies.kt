@@ -119,6 +119,9 @@ class CallQualityRecoveryPolicy(
     }
 
     @Synchronized
+    fun hasReachedLimit(): Boolean = recoveries >= maxRecoveries
+
+    @Synchronized
     fun reset() {
         consecutiveBadSamples = 0
         recoveries = 0

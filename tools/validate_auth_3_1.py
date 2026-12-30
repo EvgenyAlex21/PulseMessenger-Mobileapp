@@ -20,7 +20,7 @@ def read(rel: str) -> str:
 
 # Release metadata
 build = read("app/build.gradle.kts")
-check("version_name_4_40_0", 'versionName = "1.0.0"' in build)
+check("version_name_4_40_0", 'versionName = "4.40.0"' in build)
 check("version_code_71", "versionCode = 71" in build)
 
 # Input validation and email/password recovery
@@ -108,15 +108,15 @@ check("input_policy_unit_tests", bool(read("app/src/test/java/com/pulse/messenge
 check("refresh_policy_unit_tests", bool(read("app/src/test/java/com/pulse/messenger/cloud/SessionRefreshPolicyTest.kt")))
 check("secure_auth_storage_instrumentation_tests", bool(read("app/src/androidTest/java/com/pulse/messenger/cloud/AuthSecureStorageTest.kt")))
 check("setup_document_exists", bool(read("AUTH_ANDROID_SETUP.md")))
-check("feature_3_1_document_exists", bool(read("FEATURE_3_1_AUTH_IMPLEMENTATION_1.0.0.md")))
+check("feature_3_1_document_exists", bool(read("FEATURE_3_1_AUTH_IMPLEMENTATION_4.40.0.md")))
 check("staging_acceptance_document_exists", bool(read("backend/tests/auth_session_management_acceptance.md")))
-check("acceptance_document_exists", bool(read("ACCEPTANCE_1.0.0.md")))
+check("acceptance_document_exists", bool(read("ACCEPTANCE_4.40.0.md")))
 
 passed = sum(1 for c in checks if c["passed"])
 failed = len(checks) - passed
 result = {
     "project": "Pulse Messenger",
-    "version": "1.0.0",
+    "version": "4.40.0",
     "scope": "feature 3.1 registration and sign-in",
     "validator": "tools/validate_auth_3_1.py",
     "passed": passed,
@@ -124,7 +124,7 @@ result = {
     "total": len(checks),
     "checks": checks,
 }
-out = ROOT / "AUTH_3_1_VALIDATION_1.0.0.json"
+out = ROOT / "AUTH_3_1_VALIDATION_4.40.0.json"
 out.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 print(f"Auth 3.1 static validation: {passed} PASS / {failed} FAIL ({len(checks)} checks)")
 for item in checks:

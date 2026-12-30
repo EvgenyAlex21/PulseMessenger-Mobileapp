@@ -15,9 +15,9 @@ import java.util.zip.ZipOutputStream
 /** Builds a portable encrypted archive with the account snapshot and its binary Storage assets. */
 object AccountBackupArchive {
     private const val MAX_MEDIA_ITEMS = 10_000
-    private const val MAX_SINGLE_MEDIA_BYTES = 250L * 1024L * 1024L
+    private const val MAX_SINGLE_MEDIA_BYTES = 32L * 1024L * 1024L
     private const val MAX_TOTAL_MEDIA_BYTES = 2L * 1024L * 1024L * 1024L
-    private val allowedBuckets = setOf("pulse-media", "pulse-social-media", "pulse-stories", "pulse-avatars", "pulse-stickers")
+    private val allowedBuckets = setOf("pulse-media", "pulse-social-media", "pulse-social-media-v2", "pulse-channel-media", "pulse-stories", "pulse-avatars", "pulse-stickers")
 
     data class BuildResult(val file: File, val mediaCount: Int, val mediaBytes: Long)
     data class RestorePreview(val accountSnapshot: JSONObject, val mediaCount: Int, val mediaBytes: Long)
@@ -86,6 +86,67 @@ object AccountBackupArchive {
         } catch (error: Exception) {
             file.delete()
             throw error
+        }
+    }
+
+
+    data class StagedMedia(val rows: JSONArray, val totalBytes: Long, val count: Int)
+
+    /** Extracts verified archive media to a short-lived file and streams it to private Storage staging. */
+    suspend fun stageMedia(
+        zipFile: File,
+        userId: String,
+        restoreId: String,
+        tempDirectory: File,
+        uploadObject: suspend (stagingPath: String, file: File, mimeType: String) -> Unit
+    ): StagedMedia {
+        require(userId.matches(Regex("[0-9a-fA-F-]{36}")) && restoreId.matches(Regex("[0-9a-fA-F-]{36}")))
+        if (!tempDirectory.exists() && !tempDirectory.mkdirs()) error("Не удалось создать временную папку восстановления.")
+        ZipFile(zipFile).use { zip ->
+            val snapshotEntry = zip.getEntry("account.json") ?: error("В резервной копии отсутствует account.json.")
+            val snapshot = zip.getInputStream(snapshotEntry).bufferedReader(Charsets.UTF_8).use { JSONObject(it.readText()) }
+            val indexEntry = zip.getEntry("media/index.json") ?: return StagedMedia(JSONArray(), 0, 0)
+            val index = zip.getInputStream(indexEntry).bufferedReader(Charsets.UTF_8).use { JSONArray(it.readText()) }
+            require(index.length() <= MAX_MEDIA_ITEMS) { "В резервной копии слишком много медиафайлов." }
+            val rows = JSONArray()
+            var total = 0L
+            for (i in 0 until index.length()) {
+                val row = index.optJSONObject(i) ?: error("Некорректная запись медиаиндекса.")
+                val bucket = row.optString("bucket")
+                val sourcePath = normalizePath(bucket, row.optString("source_path"))
+                    ?: error("Некорректный исходный путь медиафайла.")
+                require(bucket in allowedBuckets) { "Неизвестный Storage bucket в резервной копии." }
+                val entryName = row.optString("entry")
+                require(entryName.startsWith("media/") && !entryName.contains("..") && !entryName.startsWith("/"))
+                val entry = zip.getEntry(entryName) ?: error("В архиве отсутствует $entryName.")
+                val declaredSize = row.optLong("size_bytes", -1L)
+                require(declaredSize in 1..MAX_SINGLE_MEDIA_BYTES && entry.size == declaredSize)
+                val temp = File.createTempFile("pulse-restore-", ".part", tempDirectory)
+                try {
+                    var copied = 0L
+                    zip.getInputStream(entry).use { input -> temp.outputStream().buffered().use { output ->
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            val n = input.read(buffer); if (n < 0) break; if (n == 0) continue
+                            copied += n
+                            require(copied <= declaredSize && copied <= MAX_SINGLE_MEDIA_BYTES) { "Медиафайл превышает объявленный размер." }
+                            output.write(buffer, 0, n)
+                        }
+                    } }
+                    require(copied == declaredSize && temp.length() == declaredSize) { "Размер медиафайла не совпадает с индексом." }
+                    val safeName = sanitizeFileName(row.optString("file_name").ifBlank { sourcePath.substringAfterLast('/') })
+                    val stagingPath = "$userId/$restoreId/${i.toString().padStart(6, '0')}-$safeName"
+                    uploadObject(stagingPath, temp, row.optString("mime_type").ifBlank { "application/octet-stream" })
+                    rows.put(JSONObject().put("bucket", bucket).put("source_path", sourcePath)
+                        .put("staging_path", stagingPath).put("file_name", safeName)
+                        .put("mime_type", row.optString("mime_type").ifBlank { "application/octet-stream" })
+                        .put("size_bytes", copied))
+                    total += copied
+                    require(total <= MAX_TOTAL_MEDIA_BYTES) { "Общий размер медиаархива превышает 2 ГБ." }
+                } finally { temp.delete() }
+            }
+            require(snapshot.optString("kind") == "pulse-account-backup")
+            return StagedMedia(rows, total, rows.length())
         }
     }
 

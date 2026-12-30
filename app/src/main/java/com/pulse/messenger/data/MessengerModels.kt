@@ -36,7 +36,11 @@ data class MessageUi(
     val locationLatitude: Double? = null,
     val locationLongitude: Double? = null,
     val locationAccuracyMeters: Double? = null,
-    val locationLabel: String? = null
+    val locationLabel: String? = null,
+    val stickerId: String? = null,
+    val viewOnce: Boolean = false,
+    val revision: Long = 0L,
+    val archivedSenderName: String? = null
 )
 
 data class MessageReaction(
@@ -63,7 +67,9 @@ data class ChatUi(
     val folderName: String? = null,
     val kind: ChatKind = ChatKind.PERSONAL,
     val messages: List<MessageUi> = emptyList(),
-    val otherUserId: String? = null
+    val otherUserId: String? = null,
+    val isBackupArchive: Boolean = false,
+    val syncRevision: Long = 0L
 )
 
 

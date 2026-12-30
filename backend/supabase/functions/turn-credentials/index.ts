@@ -1,82 +1,75 @@
 // Issues short-lived coturn REST credentials. The shared secret never leaves Supabase.
-// Configure: TURN_URL, TURN_SHARED_SECRET, optional TURN_TTL_SECONDS.
+// Required secrets: TURN_URLS (comma-separated turn:/turns: URIs), TURN_SHARED_SECRET.
+// Optional: TURN_TTL_SECONDS (300..86400). Each TURN URI is returned to the Android ICE config.
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, apikey, content-type",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
-
 const encoder = new TextEncoder();
-
+const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), {
+  status, headers: { ...corsHeaders, "Content-Type": "application/json", "Cache-Control": "no-store" },
+});
 function base64(bytes: Uint8Array): string {
   let binary = "";
   for (const byte of bytes) binary += String.fromCharCode(byte);
   return btoa(binary);
 }
-
+function validTurnUri(value: string): boolean {
+  // TURN URIs use the RFC 7065 form `turn:host:port?transport=udp`.
+  // URL() treats `turn:` as an opaque scheme and leaves hostname empty, so
+  // validate the authority explicitly instead of relying on URL.hostname.
+  if (value.length > 512 || /[\s<>"'@#]/.test(value)) return false;
+  const match = value.match(/^turns?:([^/?#]+)(?:\?transport=(udp|tcp))?$/i);
+  if (!match) return false;
+  const authority = match[1];
+  const hostPort = authority.match(/^(\[[0-9a-f:.]+\]|[a-z0-9.-]+):(\d{1,5})$/i);
+  if (!hostPort) return false;
+  const host = hostPort[1];
+  const port = Number(hostPort[2]);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return false;
+  if (host.startsWith("[")) {
+    // Let the platform's URL parser validate IPv6 syntax only; TURN's custom
+    // scheme itself remains parsed manually above.
+    try { new URL(`http://${host}:${port}`); return true; } catch { return false; }
+  }
+  const labels = host.split(".");
+  return labels.every(label => label.length >= 1 && label.length <= 63 &&
+    /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i.test(label));
+}
 Deno.serve(async (request: Request) => {
   if (request.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
-  if (request.method !== "POST") {
-    return new Response(JSON.stringify({ error: "Method not allowed" }), {
-      status: 405,
-      headers: { ...corsHeaders, "Content-Type": "application/json" },
-    });
-  }
-
+  if (request.method !== "POST") return json({ error: "method_not_allowed" }, 405);
   const supabaseUrl = Deno.env.get("SUPABASE_URL");
   const anonKey = Deno.env.get("SUPABASE_ANON_KEY");
-  const configuredTurnUrls = Deno.env.get("TURN_URLS") ?? Deno.env.get("TURN_URL") ?? "";
-  const turnUrls = configuredTurnUrls.split(",").map((value) => value.trim())
-    .filter((value) => value.startsWith("turn:") || value.startsWith("turns:"))
-    .slice(0, 8);
   const sharedSecret = Deno.env.get("TURN_SHARED_SECRET");
+  const authHeader = request.headers.get("Authorization") ?? "";
+  const configured = Deno.env.get("TURN_URLS") ?? Deno.env.get("TURN_URL") ?? "";
+  const turnUrls = [...new Set(configured.split(",").map(v => v.trim()).filter(validTurnUri))].slice(0, 8);
   const requestedTtl = Number(Deno.env.get("TURN_TTL_SECONDS") ?? "3600");
-  const ttlSeconds = Number.isFinite(requestedTtl)
-    ? Math.min(Math.max(requestedTtl, 300), 86400)
-    : 3600;
-  const authHeader = request.headers.get("Authorization");
-
-  if (!supabaseUrl || !anonKey || turnUrls.length === 0 || !sharedSecret || !authHeader?.startsWith("Bearer ")) {
-    return new Response(JSON.stringify({ error: "TURN service is not configured" }), {
-      status: 503,
-      headers: { ...corsHeaders, "Content-Type": "application/json" },
-    });
+  const ttlSeconds = Number.isFinite(requestedTtl) ? Math.min(Math.max(Math.floor(requestedTtl), 300), 86400) : 3600;
+  if (!supabaseUrl || !anonKey || !sharedSecret || turnUrls.length === 0) {
+    return json({ error: "turn_not_configured", relay_available: false }, 503);
   }
-
-  // Verify the access token with Supabase Auth; never trust a user id sent in the request body.
-  const userResponse = await fetch(`${supabaseUrl}/auth/v1/user`, {
-    headers: { apikey: anonKey, Authorization: authHeader },
-  });
-  if (!userResponse.ok) {
-    return new Response(JSON.stringify({ error: "Unauthorized" }), {
-      status: 401,
-      headers: { ...corsHeaders, "Content-Type": "application/json" },
+  if (!authHeader.startsWith("Bearer ")) return json({ error: "unauthorized" }, 401);
+  let user: Record<string, unknown>;
+  try {
+    const response = await fetch(`${supabaseUrl.replace(/\/$/, "")}/auth/v1/user`, {
+      headers: { apikey: anonKey, Authorization: authHeader },
     });
+    if (!response.ok) return json({ error: "unauthorized" }, 401);
+    user = await response.json();
+  } catch {
+    return json({ error: "auth_service_unavailable" }, 503);
   }
-
-  const user = await userResponse.json();
-  if (!user?.id) {
-    return new Response(JSON.stringify({ error: "Unauthorized" }), {
-      status: 401,
-      headers: { ...corsHeaders, "Content-Type": "application/json" },
-    });
-  }
-
+  if (typeof user.id !== "string" || !user.id) return json({ error: "unauthorized" }, 401);
   const expiry = Math.floor(Date.now() / 1000) + ttlSeconds;
-  // Coturn REST API: username is <expiry>:<account-id>, password = base64(HMAC-SHA1(username)).
   const username = `${expiry}:${user.id}`;
-  const hmacKey = await crypto.subtle.importKey(
-    "raw",
-    encoder.encode(sharedSecret),
-    { name: "HMAC", hash: "SHA-1" },
-    false,
-    ["sign"],
-  );
-  const signature = new Uint8Array(await crypto.subtle.sign("HMAC", hmacKey, encoder.encode(username)));
-  const credential = base64(signature);
-
-  return new Response(JSON.stringify({ urls: turnUrls, username, credential, ttl: ttlSeconds }), {
-    status: 200,
-    headers: { ...corsHeaders, "Content-Type": "application/json", "Cache-Control": "no-store" },
-  });
+  try {
+    const key = await crypto.subtle.importKey("raw", encoder.encode(sharedSecret), { name: "HMAC", hash: "SHA-1" }, false, ["sign"]);
+    const signature = new Uint8Array(await crypto.subtle.sign("HMAC", key, encoder.encode(username)));
+    return json({ urls: turnUrls, username, credential: base64(signature), ttl: ttlSeconds, expires_at: expiry, relay_available: true });
+  } catch {
+    return json({ error: "turn_credential_issue_failed", relay_available: false }, 503);
+  }
 });
