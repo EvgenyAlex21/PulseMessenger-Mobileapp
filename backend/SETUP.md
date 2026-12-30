@@ -207,5 +207,9 @@ Apply `20261226_group_message_moderation.sql` after migrations for group managem
 Apply `20261226_group_mentions.sql` after `20261226_notification_center.sql` and `20261226_notification_preferences.sql`. The migration creates a trigger on new text messages in group chats and adds the `message_mention` notification preference category. Mention matching uses profile usernames and only notifies members of the same group.
 
 
-## Group activities (1.0.0)
+## Group activities (4.0.0)
 Apply `20261226_group_activities.sql` after the base schema and group migrations. It creates private poll/event tables with RLS enabled and membership-checked RPC functions. Android does not need direct table grants.
+
+
+### Group activities update 1.0.0
+After applying `20261226_group_activities.sql`, apply `20261226_group_activities_v2.sql`. It adds event attendance and cancellation RPCs and replaces the event-list RPC with an attendance summary. The mobile screen refreshes these summaries every 15 seconds while open.

@@ -1,4 +1,4 @@
--- Pulse Messenger 1.0.0: group polls and scheduled events.
+-- Pulse Messenger 4.0.0: group polls and scheduled events.
 create table if not exists public.group_polls (
  id uuid primary key default gen_random_uuid(),
  chat_id uuid not null references public.chats(id) on delete cascade,

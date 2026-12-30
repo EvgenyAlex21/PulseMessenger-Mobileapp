@@ -2904,9 +2904,9 @@ private fun GroupActivitiesScreen(
     var eventDescription by remember { mutableStateOf("") }
     var eventDate by remember { mutableStateOf("") }
 
-    fun refresh() {
+    fun refresh(showLoading: Boolean = true) {
         scope.launch {
-            loading = true
+            if (showLoading) loading = true
             val p = gateway.loadGroupPolls(session, chat.id)
             val e = gateway.loadGroupEvents(session, chat.id)
             polls = p.value.orEmpty(); events = e.value.orEmpty()
@@ -2914,7 +2914,13 @@ private fun GroupActivitiesScreen(
             loading = false
         }
     }
-    LaunchedEffect(chat.id) { refresh() }
+    LaunchedEffect(chat.id) {
+        refresh()
+        while (true) {
+            delay(15_000)
+            refresh(showLoading = false)
+        }
+    }
 
     Column(Modifier.fillMaxSize().background(PulseBackground)) {
         Row(Modifier.fillMaxWidth().background(Color.White).padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -2974,10 +2980,40 @@ private fun GroupActivitiesScreen(
             else LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 items(events, key = { it.id }) { event ->
                     Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Color.White)) {
-                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                             Text(event.title, color = PulseInk, fontWeight = FontWeight.SemiBold)
                             Text(event.startsAt.replace("T", " ").replace("Z", " UTC"), color = PulsePrimary, fontSize = 12.sp)
                             if (event.description.isNotBlank()) Text(event.description, color = PulseMuted, fontSize = 12.sp)
+                            Text("Пойдут: ${event.goingCount} · Возможно: ${event.maybeCount} · Не пойдут: ${event.declinedCount}",
+                                color = PulseMuted, fontSize = 11.sp)
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                TextButton(onClick = {
+                                    scope.launch {
+                                        val r = gateway.respondToGroupEvent(session, event.id, "going")
+                                        if (r.error != null) error = r.error else refresh()
+                                    }
+                                }) { Text(if (event.myStatus == "going") "✓ Пойду" else "Пойду") }
+                                TextButton(onClick = {
+                                    scope.launch {
+                                        val r = gateway.respondToGroupEvent(session, event.id, "maybe")
+                                        if (r.error != null) error = r.error else refresh()
+                                    }
+                                }) { Text(if (event.myStatus == "maybe") "✓ Возможно" else "Возможно") }
+                                TextButton(onClick = {
+                                    scope.launch {
+                                        val r = gateway.respondToGroupEvent(session, event.id, "declined")
+                                        if (r.error != null) error = r.error else refresh()
+                                    }
+                                }) { Text(if (event.myStatus == "declined") "✓ Не пойду" else "Не пойду") }
+                            }
+                            if (event.createdBy == session.userId) {
+                                TextButton(onClick = {
+                                    scope.launch {
+                                        val r = gateway.deleteGroupEvent(session, event.id)
+                                        if (r.error != null) error = r.error else refresh()
+                                    }
+                                }) { Text("Отменить событие", color = Color(0xFFB3261E)) }
+                            }
                         }
                     }
                 }

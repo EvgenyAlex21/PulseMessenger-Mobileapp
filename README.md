@@ -366,5 +366,10 @@ Apply `backend/migrations/20261226_channel_moderation.sql` after `20261226_priva
 - Apply `backend/migrations/20261226_group_mentions.sql` after notification center/preferences and group migrations.
 
 
-### Pulse Messenger 1.0.0 — group activities
+### Pulse Messenger 4.0.0 — group activities
 Open **Активности** in a group chat to create and vote in polls or schedule events. Polls support 2–10 options and one changeable vote per member; poll creator, admins and owner can close them. Events include a title, description and future start time in ISO 8601 format. Apply `backend/migrations/20261226_group_activities.sql` before use.
+
+
+### Group activities 1.0.0
+Apply `backend/migrations/20261226_group_activities_v2.sql` after the 4.0.0 group activities migration.
+Group events now support attendance responses (Going / Maybe / Can't attend), response totals, and cancellation by the creator. Group activity lists refresh automatically every 15 seconds while the screen is open. This is periodic polling, not a Supabase Realtime subscription.

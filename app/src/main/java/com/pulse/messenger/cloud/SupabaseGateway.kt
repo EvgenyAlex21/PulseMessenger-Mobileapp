@@ -54,7 +54,7 @@ data class GroupMemberUi(
 )
 data class GroupPollOptionUi(val id: String, val text: String, val votes: Int, val votedByMe: Boolean)
 data class GroupPollUi(val id: String, val question: String, val createdBy: String, val createdAt: String, val isClosed: Boolean, val options: List<GroupPollOptionUi>)
-data class GroupEventUi(val id: String, val title: String, val description: String, val startsAt: String, val createdBy: String, val createdAt: String)
+data class GroupEventUi(val id: String, val title: String, val description: String, val startsAt: String, val createdBy: String, val createdAt: String, val goingCount: Int = 0, val maybeCount: Int = 0, val declinedCount: Int = 0, val myStatus: String = "")
 data class GroupAdminActionUi(
     val actorName: String, val targetName: String, val action: String, val createdAt: String, val details: String?
 )
@@ -280,13 +280,26 @@ class SupabaseGateway(
         GatewayResult(value = (0 until a.length()).mapNotNull { i ->
             val o = a.optJSONObject(i) ?: return@mapNotNull null
             GroupEventUi(o.optString("id"), o.optString("title"), o.optString("description"),
-                o.optString("starts_at"), o.optString("created_by"), o.optString("created_at"))
+                o.optString("starts_at"), o.optString("created_by"), o.optString("created_at"),
+                o.optInt("going_count"), o.optInt("maybe_count"), o.optInt("declined_count"), o.optString("my_status"))
         })
     }
 
     suspend fun createGroupEvent(session: SupabaseSession, chatId: String, title: String, description: String, startsAt: String): GatewayResult<Boolean> = withContext(Dispatchers.IO) {
         val r = request("POST", "rest/v1/rpc/create_group_event", session = session,
             body = JSONObject().put("p_chat_id", chatId).put("p_title", title).put("p_description", description).put("p_starts_at", startsAt))
+        if (r.first !in 200..299) GatewayResult(error = errorMessage(r.second)) else GatewayResult(value = true)
+    }
+
+    suspend fun respondToGroupEvent(session: SupabaseSession, eventId: String, status: String): GatewayResult<Boolean> = withContext(Dispatchers.IO) {
+        val r = request("POST", "rest/v1/rpc/respond_group_event", session = session,
+            body = JSONObject().put("p_event_id", eventId).put("p_status", status))
+        if (r.first !in 200..299) GatewayResult(error = errorMessage(r.second)) else GatewayResult(value = true)
+    }
+
+    suspend fun deleteGroupEvent(session: SupabaseSession, eventId: String): GatewayResult<Boolean> = withContext(Dispatchers.IO) {
+        val r = request("POST", "rest/v1/rpc/delete_group_event", session = session,
+            body = JSONObject().put("p_event_id", eventId))
         if (r.first !in 200..299) GatewayResult(error = errorMessage(r.second)) else GatewayResult(value = true)
     }
 
