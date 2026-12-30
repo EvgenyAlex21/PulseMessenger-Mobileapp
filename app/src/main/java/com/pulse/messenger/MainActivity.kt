@@ -77,7 +77,11 @@ import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Forum
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.material3.Button
 import androidx.compose.ui.window.Dialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -139,6 +143,7 @@ import com.pulse.messenger.cloud.ChannelMemberUi
 import com.pulse.messenger.cloud.AppNotificationUi
 import com.pulse.messenger.cloud.NotificationPreferenceUi
 import com.pulse.messenger.cloud.GlobalSearchResultUi
+import com.pulse.messenger.cloud.GroupMemberUi
 import com.pulse.messenger.cloud.FriendUi
 import com.pulse.messenger.cloud.FriendRequestUi
 import com.pulse.messenger.cloud.SocialPostUi
@@ -315,6 +320,7 @@ private fun MessengerApp(
     var selectedChatId by remember { mutableStateOf(initialChatId) }
     var currentTab by remember { mutableStateOf(MainTab.CHATS) }
     var showGlobalSearch by remember { mutableStateOf(false) }
+    var showGroupManagement by remember { mutableStateOf(false) }
     var showNewChat by remember { mutableStateOf(false) }
     var cloudChatIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -867,7 +873,22 @@ private fun MessengerApp(
                     confirmButton = { TextButton(onClick = { showAttachmentDialog = false }) { Text("Закрыть") } }
                 )
             }
-            if (selectedChat != null) {
+            if (selectedChat != null && showGroupManagement && selectedChat.kind == ChatKind.GROUP && gateway != null && session != null) {
+                GroupManagementScreen(
+                    gateway = gateway,
+                    session = session,
+                    chat = selectedChat,
+                    onClose = { showGroupManagement = false },
+                    onRenamed = { newTitle ->
+                        chats = chats.map { if (it.id == selectedChat.id) it.copy(title = newTitle, initials = newTitle.split(" ").take(2).mapNotNull { part -> part.firstOrNull()?.toString() }.joinToString("").uppercase()) else it }
+                    },
+                    onLeft = {
+                        showGroupManagement = false
+                        selectedChatId = null
+                        scope.launch { gateway.loadChats(session).value?.let { chats = it } }
+                    }
+                )
+            } else if (selectedChat != null) {
                 ChatScreen(
                     chat = selectedChat,
                     onBack = { selectedChatId = null },
@@ -879,6 +900,7 @@ private fun MessengerApp(
                             requestOutgoingCall(peerId, selectedChat.title, video)
                         }
                     },
+                    onGroupInfo = { showGroupManagement = true },
                     onGroupCall = {
                         if (gateway == null || session == null || selectedChat.kind != ChatKind.GROUP) {
                             Toast.makeText(context, "Групповые звонки доступны в облачных групповых чатах.", Toast.LENGTH_LONG).show()
@@ -2051,6 +2073,7 @@ private fun ChatScreen(
     onBack: () -> Unit,
     onCall: (Boolean) -> Unit,
     onGroupCall: () -> Unit = {},
+    onGroupInfo: () -> Unit = {},
     onSend: (String, MessageUi?) -> Unit,
     onAttachment: () -> Unit,
     onVoiceToggle: () -> Unit,
@@ -2096,6 +2119,7 @@ private fun ChatScreen(
                 IconButton(onClick = { onCall(true) }) { Icon(Icons.Default.VideoCall, contentDescription = "Видеозвонок", tint = PulsePrimary) }
             } else if (chat.kind == ChatKind.GROUP) {
                 IconButton(onClick = onGroupCall) { Icon(Icons.Default.Groups, contentDescription = "Групповой звонок", tint = PulsePrimary) }
+                IconButton(onClick = onGroupInfo) { Icon(Icons.Default.Info, contentDescription = "Участники и настройки группы", tint = PulsePrimary) }
             }
             IconButton(onClick = { }) { Icon(Icons.Default.MoreVert, contentDescription = "Ещё", tint = PulseMuted) }
         }
@@ -2826,6 +2850,172 @@ private fun avatarColor(seed: String): Color {
     return palette[index]
 }
 
+
+@Composable
+private fun GroupManagementScreen(
+    gateway: SupabaseGateway,
+    session: SupabaseSession,
+    chat: ChatUi,
+    onClose: () -> Unit,
+    onRenamed: (String) -> Unit,
+    onLeft: () -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var members by remember(chat.id) { mutableStateOf<List<GroupMemberUi>>(emptyList()) }
+    var loading by remember(chat.id) { mutableStateOf(true) }
+    var error by remember(chat.id) { mutableStateOf<String?>(null) }
+    var username by remember(chat.id) { mutableStateOf("") }
+    var title by remember(chat.id) { mutableStateOf(chat.title) }
+    var busy by remember(chat.id) { mutableStateOf(false) }
+    var confirmLeave by remember(chat.id) { mutableStateOf(false) }
+
+    fun refreshMembers() {
+        scope.launch {
+            loading = true
+            val result = gateway.loadGroupMembers(session, chat.id)
+            members = result.value.orEmpty()
+            error = result.error
+            loading = false
+        }
+    }
+    LaunchedEffect(chat.id) { refreshMembers() }
+
+    val myRole = members.firstOrNull { it.userId == session.userId }?.role
+    val canManage = myRole == "owner" || myRole == "admin"
+    val isOwner = myRole == "owner"
+
+    Column(Modifier.fillMaxSize().background(PulseBackground)) {
+        Row(
+            Modifier.fillMaxWidth().background(Color.White).padding(horizontal = 8.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onClose) { Icon(Icons.Default.ArrowBack, contentDescription = "Назад", tint = PulseInk) }
+            Column(Modifier.weight(1f)) {
+                Text("Настройки группы", color = PulseInk, fontWeight = FontWeight.Bold, fontSize = 19.sp)
+                Text("${members.size} участников", color = PulseMuted, fontSize = 11.sp)
+            }
+            IconButton(onClick = { refreshMembers() }) { Icon(Icons.Default.Refresh, contentDescription = "Обновить", tint = PulsePrimary) }
+        }
+        if (error != null) Text(error.orEmpty(), color = Color(0xFFB3261E), fontSize = 12.sp, modifier = Modifier.padding(14.dp))
+        if (canManage) {
+            Card(Modifier.fillMaxWidth().padding(12.dp), shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = Color.White)) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Название группы", color = PulseInk, fontWeight = FontWeight.SemiBold)
+                    OutlinedTextField(value = title, onValueChange = { title = it }, modifier = Modifier.fillMaxWidth(),
+                        singleLine = true, placeholder = { Text("Название") })
+                    Button(
+                        onClick = {
+                            scope.launch {
+                                busy = true
+                                val result = gateway.renameGroup(session, chat.id, title)
+                                if (result.value == true) onRenamed(title.trim()) else error = result.error
+                                busy = false
+                            }
+                        },
+                        enabled = !busy && title.trim().isNotBlank() && title.trim() != chat.title,
+                        modifier = Modifier.align(Alignment.End)
+                    ) { Text("Сохранить название") }
+                    Divider(color = PulseLine)
+                    Text("Добавить участника", color = PulseInk, fontWeight = FontWeight.SemiBold)
+                    OutlinedTextField(value = username, onValueChange = { username = it },
+                        modifier = Modifier.fillMaxWidth(), singleLine = true, placeholder = { Text("@username") })
+                    Button(
+                        onClick = {
+                            scope.launch {
+                                busy = true
+                                val result = gateway.addGroupMember(session, chat.id, username)
+                                if (result.value == true) { username = ""; refreshMembers() } else error = result.error
+                                busy = false
+                            }
+                        },
+                        enabled = !busy && username.trim().removePrefix("@").isNotBlank(),
+                        modifier = Modifier.align(Alignment.End)
+                    ) { Text("Добавить") }
+                }
+            }
+        }
+        Text("Участники", color = PulseInk, fontSize = 16.sp, fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+        when {
+            loading -> Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                androidx.compose.material3.CircularProgressIndicator()
+            }
+            members.isEmpty() -> Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                Text("Список участников пуст.", color = PulseMuted)
+            }
+            else -> LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                items(members, key = { it.userId }) { member ->
+                    Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp),
+                        colors = CardDefaults.cardColors(containerColor = Color.White)) {
+                        Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Avatar(member.displayName.split(" ").take(2).mapNotNull { it.firstOrNull()?.toString() }.joinToString("").uppercase(), size = 38)
+                            Column(Modifier.weight(1f).padding(start = 10.dp)) {
+                                Text(member.displayName + if (member.userId == session.userId) " (вы)" else "",
+                                    color = PulseInk, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                Text(member.username?.let { "@$it" } ?: when (member.role) {
+                                    "owner" -> "Владелец"
+                                    "admin" -> "Администратор"
+                                    else -> "Участник"
+                                }, color = PulseMuted, fontSize = 11.sp)
+                            }
+                            if (member.role == "owner") {
+                                Text("Владелец", color = PulsePrimary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            } else if (isOwner && member.userId != session.userId) {
+                                Column(horizontalAlignment = Alignment.End) {
+                                    TextButton(onClick = {
+                                        scope.launch {
+                                            val nextRole = if (member.role == "admin") "member" else "admin"
+                                            val result = gateway.setGroupMemberRole(session, chat.id, member.userId, nextRole)
+                                            if (result.value == true) refreshMembers() else error = result.error
+                                        }
+                                    }) { Text(if (member.role == "admin") "Снять админа" else "Назначить админом", fontSize = 10.sp) }
+                                    TextButton(onClick = {
+                                        scope.launch {
+                                            val result = gateway.removeGroupMember(session, chat.id, member.userId)
+                                            if (result.value == true) refreshMembers() else error = result.error
+                                        }
+                                    }) { Text("Удалить", color = Color(0xFFB3261E), fontSize = 10.sp) }
+                                }
+                            } else if (myRole == "admin" && member.role == "member") {
+                                TextButton(onClick = {
+                                    scope.launch {
+                                        val result = gateway.removeGroupMember(session, chat.id, member.userId)
+                                        if (result.value == true) refreshMembers() else error = result.error
+                                    }
+                                }) { Text("Удалить", color = Color(0xFFB3261E), fontSize = 10.sp) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        TextButton(onClick = { confirmLeave = true }, modifier = Modifier.align(Alignment.CenterHorizontally).padding(bottom = 8.dp)) {
+            Text("Покинуть группу", color = Color(0xFFB3261E))
+        }
+    }
+
+    if (confirmLeave) {
+        AlertDialog(
+            onDismissRequest = { confirmLeave = false },
+            title = { Text("Покинуть группу?") },
+            text = { Text(if (isOwner) "Права владельца будут переданы другому участнику. Если вы единственный участник, группа будет удалена." else "Вы больше не будете получать сообщения этой группы.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmLeave = false
+                    scope.launch {
+                        busy = true
+                        val result = gateway.leaveGroup(session, chat.id)
+                        if (result.value == true) onLeft() else error = result.error
+                        busy = false
+                    }
+                }) { Text("Покинуть", color = Color(0xFFB3261E)) }
+            },
+            dismissButton = { TextButton(onClick = { confirmLeave = false }) { Text("Отмена") } }
+        )
+    }
+}
 
 @Composable
 private fun GlobalSearchScreen(

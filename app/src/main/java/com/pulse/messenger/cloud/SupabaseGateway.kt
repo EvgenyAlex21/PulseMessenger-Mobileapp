@@ -48,6 +48,9 @@ data class ChannelMessageUi(val id: String, val authorName: String, val body: St
 data class ChannelMemberUi(val userId: String, val displayName: String, val username: String?, val role: String)
 data class AppNotificationUi(val id: String, val type: String, val title: String, val body: String, val targetId: String?, val isRead: Boolean, val createdAt: String)
 data class NotificationPreferenceUi(val eventType: String, val enabled: Boolean)
+data class GroupMemberUi(
+    val userId: String, val displayName: String, val username: String?, val role: String, val joinedAt: String
+)
 data class GlobalSearchResultUi(
     val type: String, val id: String, val title: String, val subtitle: String,
     val preview: String, val createdAt: String, val parentId: String?
@@ -223,6 +226,56 @@ class SupabaseGateway(
         val row = runCatching { JSONArray(update.second).optJSONObject(0) }.getOrNull()
             ?: return@withContext GatewayResult(error = "Не удалось прочитать обновлённый профиль.")
         GatewayResult(value = row.toCloudUserProfile())
+    }
+
+    suspend fun loadGroupMembers(session: SupabaseSession, chatId: String): GatewayResult<List<GroupMemberUi>> = withContext(Dispatchers.IO) {
+        val response = request("POST", "rest/v1/rpc/list_group_members", session = session,
+            body = JSONObject().put("p_chat_id", chatId))
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        val array = runCatching { JSONArray(response.second) }.getOrElse {
+            return@withContext GatewayResult(error = "Не удалось разобрать участников группы.")
+        }
+        GatewayResult(value = (0 until array.length()).mapNotNull { i ->
+            val row = array.optJSONObject(i) ?: return@mapNotNull null
+            GroupMemberUi(row.optString("user_id"), row.optString("display_name", "Пользователь"),
+                row.optString("username").takeIf { it.isNotBlank() && it != "null" },
+                row.optString("role", "member"), row.optString("joined_at"))
+        })
+    }
+
+    suspend fun addGroupMember(session: SupabaseSession, chatId: String, username: String): GatewayResult<Boolean> = withContext(Dispatchers.IO) {
+        val response = request("POST", "rest/v1/rpc/add_group_member", session = session,
+            body = JSONObject().put("p_chat_id", chatId).put("p_username", username.trim().removePrefix("@")))
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        GatewayResult(value = true)
+    }
+
+    suspend fun setGroupMemberRole(session: SupabaseSession, chatId: String, userId: String, role: String): GatewayResult<Boolean> = withContext(Dispatchers.IO) {
+        val response = request("POST", "rest/v1/rpc/set_group_member_role", session = session,
+            body = JSONObject().put("p_chat_id", chatId).put("p_user_id", userId).put("p_role", role))
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        GatewayResult(value = true)
+    }
+
+    suspend fun removeGroupMember(session: SupabaseSession, chatId: String, userId: String): GatewayResult<Boolean> = withContext(Dispatchers.IO) {
+        val response = request("POST", "rest/v1/rpc/remove_group_member", session = session,
+            body = JSONObject().put("p_chat_id", chatId).put("p_user_id", userId))
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        GatewayResult(value = true)
+    }
+
+    suspend fun renameGroup(session: SupabaseSession, chatId: String, title: String): GatewayResult<Boolean> = withContext(Dispatchers.IO) {
+        val response = request("POST", "rest/v1/rpc/rename_group", session = session,
+            body = JSONObject().put("p_chat_id", chatId).put("p_title", title.trim()))
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        GatewayResult(value = true)
+    }
+
+    suspend fun leaveGroup(session: SupabaseSession, chatId: String): GatewayResult<Boolean> = withContext(Dispatchers.IO) {
+        val response = request("POST", "rest/v1/rpc/leave_group", session = session,
+            body = JSONObject().put("p_chat_id", chatId))
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        GatewayResult(value = true)
     }
 
     suspend fun searchEverything(session: SupabaseSession, query: String): GatewayResult<List<GlobalSearchResultUi>> = withContext(Dispatchers.IO) {

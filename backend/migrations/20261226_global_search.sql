@@ -1,4 +1,4 @@
--- Pulse Messenger 1.0.0: unified search across accessible Pulse content.
+-- Pulse Messenger 3.4.0: unified search across accessible Pulse content.
 -- Run after messaging, social feed, channels and profile migrations.
 
 create or replace function public.search_pulse(p_query text,p_limit integer default 80)
