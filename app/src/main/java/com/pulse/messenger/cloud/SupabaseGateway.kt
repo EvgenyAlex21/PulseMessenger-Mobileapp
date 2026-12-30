@@ -291,6 +291,13 @@ class SupabaseGateway(
         if (r.first !in 200..299) GatewayResult(error = errorMessage(r.second)) else GatewayResult(value = true)
     }
 
+    suspend fun updateGroupEvent(session: SupabaseSession, eventId: String, title: String, description: String, startsAt: String): GatewayResult<Boolean> = withContext(Dispatchers.IO) {
+        val r = request("POST", "rest/v1/rpc/update_group_event", session = session,
+            body = JSONObject().put("p_event_id", eventId).put("p_title", title)
+                .put("p_description", description).put("p_starts_at", startsAt))
+        if (r.first !in 200..299) GatewayResult(error = errorMessage(r.second)) else GatewayResult(value = true)
+    }
+
     suspend fun respondToGroupEvent(session: SupabaseSession, eventId: String, status: String): GatewayResult<Boolean> = withContext(Dispatchers.IO) {
         val r = request("POST", "rest/v1/rpc/respond_group_event", session = session,
             body = JSONObject().put("p_event_id", eventId).put("p_status", status))

@@ -375,6 +375,10 @@ Apply `backend/migrations/20261226_group_activities_v2.sql` after the 4.0.0 grou
 Group events now support attendance responses (Going / Maybe / Can't attend), response totals, and cancellation by the creator. Group activity lists refresh automatically every 15 seconds while the screen is open. This is periodic polling, not a Supabase Realtime subscription.
 
 
-### Group activities 1.0.0
+### Group activities 4.2.0
 After applying the 4.0.0 and 4.1.0 group-activity migrations, apply `backend/migrations/20261226_group_activities_v3.sql`.
 Poll creators can mark a poll as anonymous. The list RPC returns totals and whether the current user voted for each option, but does not return voter identities. The underlying vote rows remain protected by RLS and direct table access is revoked.
+
+
+### Group activities 1.0.0
+Apply `backend/migrations/20261226_group_activities_v4.sql` after the previous group activity migrations. Event creators can edit title, description, and start time. The RPC also permits group owners and admins; all permissions are enforced server-side.

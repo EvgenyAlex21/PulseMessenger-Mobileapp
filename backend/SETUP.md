@@ -215,5 +215,9 @@ Apply `20261226_group_activities.sql` after the base schema and group migrations
 After applying `20261226_group_activities.sql`, apply `20261226_group_activities_v2.sql`. It adds event attendance and cancellation RPCs and replaces the event-list RPC with an attendance summary. The mobile screen refreshes these summaries every 15 seconds while open.
 
 
-### Anonymous polls 1.0.0
+### Anonymous polls 4.2.0
 Apply `20261226_group_activities_v3.sql` after the previous group activity migrations. It adds the `is_anonymous` flag and updates the poll list/create RPC signatures. Apply migrations in version order.
+
+
+### Event editing 1.0.0
+Apply `20261226_group_activities_v4.sql` after the 4.2.0 migration to enable the `update_group_event` RPC.

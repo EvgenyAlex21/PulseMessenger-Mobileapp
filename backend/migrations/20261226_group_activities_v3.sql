@@ -1,4 +1,4 @@
--- Pulse Messenger 1.0.0: anonymous group polls.
+-- Pulse Messenger 4.2.0: anonymous group polls.
 -- Votes remain stored per user for one-vote-per-member enforcement, but no RPC exposes voter identities.
 alter table public.group_polls
     add column if not exists is_anonymous boolean not null default false;

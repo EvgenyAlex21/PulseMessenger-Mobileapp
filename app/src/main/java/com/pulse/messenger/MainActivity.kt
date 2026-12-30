@@ -2899,6 +2899,7 @@ private fun GroupActivitiesScreen(
     var error by remember { mutableStateOf<String?>(null) }
     var createPoll by remember { mutableStateOf(false) }
     var createEvent by remember { mutableStateOf(false) }
+    var editingEvent by remember { mutableStateOf<GroupEventUi?>(null) }
     var question by remember { mutableStateOf("") }
     var optionsText by remember { mutableStateOf("Да\nНет") }\n    var pollAnonymous by remember { mutableStateOf(false) }
     var eventTitle by remember { mutableStateOf("") }
@@ -3008,12 +3009,20 @@ private fun GroupActivitiesScreen(
                                 }) { Text(if (event.myStatus == "declined") "✓ Не пойду" else "Не пойду") }
                             }
                             if (event.createdBy == session.userId) {
-                                TextButton(onClick = {
+                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    TextButton(onClick = {
+                                        editingEvent = event
+                                        eventTitle = event.title
+                                        eventDescription = event.description
+                                        eventDate = event.startsAt.replace(Regex("""\.\d+"""), "")
+                                    }) { Text("Изменить") }
+                                    TextButton(onClick = {
                                     scope.launch {
                                         val r = gateway.deleteGroupEvent(session, event.id)
                                         if (r.error != null) error = r.error else refresh()
                                     }
-                                }) { Text("Отменить событие", color = Color(0xFFB3261E)) }
+                                    }) { Text("Отменить событие", color = Color(0xFFB3261E)) }
+                                }
                             }
                         }
                     }
@@ -3036,8 +3045,8 @@ private fun GroupActivitiesScreen(
         }) { Text("Создать") } },
         dismissButton = { TextButton(onClick = { createPoll = false }) { Text("Отмена") } }
     )
-    if (createEvent) AlertDialog(
-        onDismissRequest = { createEvent = false }, title = { Text("Новое событие") },
+    if (createEvent || editingEvent != null) AlertDialog(
+        onDismissRequest = { createEvent = false; editingEvent = null }, title = { Text(if (editingEvent == null) "Новое событие" else "Редактирование события") },
         text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(eventTitle, { eventTitle = it }, label = { Text("Название") }, singleLine = true)
             OutlinedTextField(eventDate, { eventDate = it }, label = { Text("Дата и время ISO 8601") }, placeholder = { Text("2027-01-15T18:30:00Z") }, singleLine = true)
@@ -3046,11 +3055,19 @@ private fun GroupActivitiesScreen(
         confirmButton = { TextButton(onClick = {
             val valid = eventDate.matches(Regex("""\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?(Z|[+-]\d{2}:\d{2})"""))
             if (eventTitle.isNotBlank() && valid) scope.launch {
-                val r = gateway.createGroupEvent(session, chat.id, eventTitle.trim(), eventDescription.trim(), eventDate)
-                if (r.error != null) error = r.error else { createEvent = false; eventTitle = ""; eventDescription = ""; eventDate = ""; refresh() }
+                val target = editingEvent
+                val r = if (target == null) {
+                    gateway.createGroupEvent(session, chat.id, eventTitle.trim(), eventDescription.trim(), eventDate)
+                } else {
+                    gateway.updateGroupEvent(session, target.id, eventTitle.trim(), eventDescription.trim(), eventDate)
+                }
+                if (r.error != null) error = r.error else {
+                    createEvent = false; editingEvent = null
+                    eventTitle = ""; eventDescription = ""; eventDate = ""; refresh()
+                }
             } else error = "Введите название и дату в формате ISO 8601."
-        }) { Text("Создать") } },
-        dismissButton = { TextButton(onClick = { createEvent = false }) { Text("Отмена") } }
+        }) { Text(if (editingEvent == null) "Создать" else "Сохранить") } },
+        dismissButton = { TextButton(onClick = { createEvent = false; editingEvent = null }) { Text("Отмена") } }
     )
 }
 
