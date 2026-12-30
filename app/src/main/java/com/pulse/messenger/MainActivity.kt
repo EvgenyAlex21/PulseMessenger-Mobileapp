@@ -144,6 +144,7 @@ import com.pulse.messenger.cloud.AppNotificationUi
 import com.pulse.messenger.cloud.NotificationPreferenceUi
 import com.pulse.messenger.cloud.GlobalSearchResultUi
 import com.pulse.messenger.cloud.GroupMemberUi
+import com.pulse.messenger.cloud.GroupPermissionsUi
 import com.pulse.messenger.cloud.FriendUi
 import com.pulse.messenger.cloud.FriendRequestUi
 import com.pulse.messenger.cloud.SocialPostUi
@@ -2868,6 +2869,8 @@ private fun GroupManagementScreen(
     var title by remember(chat.id) { mutableStateOf(chat.title) }
     var busy by remember(chat.id) { mutableStateOf(false) }
     var confirmLeave by remember(chat.id) { mutableStateOf(false) }
+    var permissions by remember(chat.id) { mutableStateOf(GroupPermissionsUi()) }
+    var permissionsLoading by remember(chat.id) { mutableStateOf(true) }
 
     fun refreshMembers() {
         scope.launch {
@@ -2878,11 +2881,30 @@ private fun GroupManagementScreen(
             loading = false
         }
     }
-    LaunchedEffect(chat.id) { refreshMembers() }
+    fun refreshPermissions() {
+        scope.launch {
+            permissionsLoading = true
+            val result = gateway.loadGroupPermissions(session, chat.id)
+            result.value?.let { permissions = it }
+            if (result.error != null) error = result.error
+            permissionsLoading = false
+        }
+    }
+    LaunchedEffect(chat.id) { refreshMembers(); refreshPermissions() }
+
+    fun savePermissions(next: GroupPermissionsUi) {
+        scope.launch {
+            busy = true
+            val result = gateway.updateGroupPermissions(session, chat.id, next)
+            if (result.value == true) permissions = next else error = result.error
+            busy = false
+        }
+    }
 
     val myRole = members.firstOrNull { it.userId == session.userId }?.role
     val canManage = myRole == "owner" || myRole == "admin"
     val isOwner = myRole == "owner"
+    val canEditGroupInfo = isOwner || (myRole == "admin" && permissions.adminsCanEditInfo)
 
     Column(Modifier.fillMaxSize().background(PulseBackground)) {
         Row(
@@ -2894,29 +2916,31 @@ private fun GroupManagementScreen(
                 Text("Настройки группы", color = PulseInk, fontWeight = FontWeight.Bold, fontSize = 19.sp)
                 Text("${members.size} участников", color = PulseMuted, fontSize = 11.sp)
             }
-            IconButton(onClick = { refreshMembers() }) { Icon(Icons.Default.Refresh, contentDescription = "Обновить", tint = PulsePrimary) }
+            IconButton(onClick = { refreshMembers(); refreshPermissions() }) { Icon(Icons.Default.Refresh, contentDescription = "Обновить", tint = PulsePrimary) }
         }
         if (error != null) Text(error.orEmpty(), color = Color(0xFFB3261E), fontSize = 12.sp, modifier = Modifier.padding(14.dp))
         if (canManage) {
             Card(Modifier.fillMaxWidth().padding(12.dp), shape = RoundedCornerShape(16.dp),
                 colors = CardDefaults.cardColors(containerColor = Color.White)) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Название группы", color = PulseInk, fontWeight = FontWeight.SemiBold)
-                    OutlinedTextField(value = title, onValueChange = { title = it }, modifier = Modifier.fillMaxWidth(),
-                        singleLine = true, placeholder = { Text("Название") })
-                    Button(
-                        onClick = {
-                            scope.launch {
-                                busy = true
-                                val result = gateway.renameGroup(session, chat.id, title)
-                                if (result.value == true) onRenamed(title.trim()) else error = result.error
-                                busy = false
-                            }
-                        },
-                        enabled = !busy && title.trim().isNotBlank() && title.trim() != chat.title,
-                        modifier = Modifier.align(Alignment.End)
-                    ) { Text("Сохранить название") }
-                    Divider(color = PulseLine)
+                    if (canEditGroupInfo) {
+                        Text("Название группы", color = PulseInk, fontWeight = FontWeight.SemiBold)
+                        OutlinedTextField(value = title, onValueChange = { title = it }, modifier = Modifier.fillMaxWidth(),
+                            singleLine = true, placeholder = { Text("Название") })
+                        Button(
+                            onClick = {
+                                scope.launch {
+                                    busy = true
+                                    val result = gateway.renameGroup(session, chat.id, title)
+                                    if (result.value == true) onRenamed(title.trim()) else error = result.error
+                                    busy = false
+                                }
+                            },
+                            enabled = !busy && title.trim().isNotBlank() && title.trim() != chat.title,
+                            modifier = Modifier.align(Alignment.End)
+                        ) { Text("Сохранить название") }
+                        Divider(color = PulseLine)
+                    }
                     Text("Добавить участника", color = PulseInk, fontWeight = FontWeight.SemiBold)
                     OutlinedTextField(value = username, onValueChange = { username = it },
                         modifier = Modifier.fillMaxWidth(), singleLine = true, placeholder = { Text("@username") })
@@ -2932,6 +2956,28 @@ private fun GroupManagementScreen(
                         enabled = !busy && username.trim().removePrefix("@").isNotBlank(),
                         modifier = Modifier.align(Alignment.End)
                     ) { Text("Добавить") }
+                }
+            }
+        }
+        if (isOwner) {
+            Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = Color.White)) {
+                Column(Modifier.padding(vertical = 8.dp)) {
+                    Text("Права участников", color = PulseInk, fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 7.dp))
+                    if (permissionsLoading) {
+                        androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 16.dp))
+                    } else {
+                        SettingToggle(Icons.Default.Chat, "Участники могут отправлять сообщения",
+                            "Если выключить, писать смогут только владелец и администраторы",
+                            permissions.membersCanSend, onCheckedChange = { savePermissions(permissions.copy(membersCanSend = it)) })
+                        SettingToggle(Icons.Default.Edit, "Администраторы меняют информацию",
+                            "Разрешить администраторам переименовывать группу",
+                            permissions.adminsCanEditInfo, onCheckedChange = { savePermissions(permissions.copy(adminsCanEditInfo = it)) })
+                        SettingToggle(Icons.Default.PushPin, "Администраторы закрепляют сообщения",
+                            "Участники без роли администратора не могут закреплять сообщения",
+                            permissions.adminsCanPin, onCheckedChange = { savePermissions(permissions.copy(adminsCanPin = it)) })
+                    }
                 }
             }
         }

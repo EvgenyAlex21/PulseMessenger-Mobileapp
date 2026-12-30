@@ -1,4 +1,4 @@
--- Pulse Messenger 1.0.0: group chat administration.
+-- Pulse Messenger 3.5.0: group chat administration.
 -- Apply after backend/supabase_schema.sql and messaging migrations.
 
 -- Normalize creator membership to owner for existing group conversations.

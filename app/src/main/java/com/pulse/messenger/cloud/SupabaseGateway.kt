@@ -51,6 +51,11 @@ data class NotificationPreferenceUi(val eventType: String, val enabled: Boolean)
 data class GroupMemberUi(
     val userId: String, val displayName: String, val username: String?, val role: String, val joinedAt: String
 )
+data class GroupPermissionsUi(
+    val membersCanSend: Boolean = true,
+    val adminsCanEditInfo: Boolean = true,
+    val adminsCanPin: Boolean = true
+)
 data class GlobalSearchResultUi(
     val type: String, val id: String, val title: String, val subtitle: String,
     val preview: String, val createdAt: String, val parentId: String?
@@ -241,6 +246,29 @@ class SupabaseGateway(
                 row.optString("username").takeIf { it.isNotBlank() && it != "null" },
                 row.optString("role", "member"), row.optString("joined_at"))
         })
+    }
+
+    suspend fun loadGroupPermissions(session: SupabaseSession, chatId: String): GatewayResult<GroupPermissionsUi> = withContext(Dispatchers.IO) {
+        val response = request("POST", "rest/v1/rpc/get_group_permissions", session = session,
+            body = JSONObject().put("p_chat_id", chatId))
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        val row = runCatching { JSONArray(response.second).optJSONObject(0) ?: JSONObject(response.second) }.getOrNull()
+            ?: return@withContext GatewayResult(error = "Не удалось прочитать права группы.")
+        GatewayResult(value = GroupPermissionsUi(
+            row.optBoolean("members_can_send", true),
+            row.optBoolean("admins_can_edit_info", true),
+            row.optBoolean("admins_can_pin", true)
+        ))
+    }
+
+    suspend fun updateGroupPermissions(session: SupabaseSession, chatId: String, permissions: GroupPermissionsUi): GatewayResult<Boolean> = withContext(Dispatchers.IO) {
+        val response = request("POST", "rest/v1/rpc/update_group_permissions", session = session,
+            body = JSONObject().put("p_chat_id", chatId)
+                .put("p_members_can_send", permissions.membersCanSend)
+                .put("p_admins_can_edit_info", permissions.adminsCanEditInfo)
+                .put("p_admins_can_pin", permissions.adminsCanPin))
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        GatewayResult(value = true)
     }
 
     suspend fun addGroupMember(session: SupabaseSession, chatId: String, username: String): GatewayResult<Boolean> = withContext(Dispatchers.IO) {
