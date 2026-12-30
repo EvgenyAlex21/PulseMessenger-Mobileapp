@@ -231,11 +231,11 @@ supabase functions deploy livekit-token
 
 Важно: в 1.9.0 подключён реальный SFU-аудиоканал и управление публикацией микрофона/камеры. Отображение удалённых видеотреков в сетке участников, демонстрация экрана именно в групповой комнате, список участников в UI и обработчик выхода участника ещё требуют следующего этапа. Существующие индивидуальные WebRTC-звонки сохранены.
 
-## Pulse Messenger 1.0.0 — групповой видеозвонок
+## Pulse Messenger 2.0.0 — групповой видеозвонок
 
 Групповой звонок переведён на Compose Components LiveKit (`livekit-android-compose-components:2.4.2`). `RoomScope` управляет соединением, `rememberParticipants` отображает актуальное количество участников, `rememberTracks` получает подписанные camera/screen-share треки, а `VideoTrackView` выводит их в адаптивную сетку. Добавлены управление микрофоном, запрос разрешения и публикация камеры, а также системный MediaProjection consent flow для демонстрации экрана в LiveKit.
 
-### Настройка и ограничения 1.0.0
+### Настройка и ограничения 2.0.0
 
 - Требуется доступный LiveKit SFU URL и серверная Edge Function выдачи короткоживущего токена из предыдущих версий.
 - Для видео и демонстрации экрана пользователь должен явно предоставить разрешения Android; захват экрана начинается только после системного подтверждения.
@@ -244,6 +244,10 @@ supabase functions deploy livekit-token
 - Полная Gradle-сборка и тест звонка на физических устройствах не подтверждены в этой среде: `services.gradle.org` не разрешается по DNS.
 
 
-## Release 1.0.0
+## Release 2.0.0
 
-Android `versionName=1.0.0`, `versionCode=11`. See CHANGELOG for changes.
+Android `versionName=2.0.0`, `versionCode=11`. See CHANGELOG for changes.
+
+## Pulse Messenger 1.0.0 — Friends
+
+Apply `backend/migrations/20261226_social_graph.sql` in the Supabase SQL Editor after the base schema and earlier migrations. The Contacts tab becomes the Friends hub: add a person by `@username`, accept or decline incoming requests, see outgoing requests, and open a personal chat with an accepted friend. The feature uses authenticated RPCs and RLS; no service-role key belongs in the Android app.

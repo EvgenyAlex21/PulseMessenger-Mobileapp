@@ -38,6 +38,8 @@ sealed class AuthOutcome {
 }
 
 data class CloudProfile(val id: String, val displayName: String, val username: String?)
+data class FriendUi(val id: String, val displayName: String, val username: String?, val avatarUrl: String? = null)
+data class FriendRequestUi(val requestId: String, val user: FriendUi, val incoming: Boolean)
 data class CloudUserProfile(
     val id: String,
     val displayName: String,
@@ -560,6 +562,38 @@ class SupabaseGateway(
         GatewayResult(value = profiles)
     }
 
+    suspend fun loadFriends(session: SupabaseSession): GatewayResult<List<FriendUi>> = withContext(Dispatchers.IO) {
+        val response = request("POST", "rest/v1/rpc/list_friends", session = session, body = JSONObject())
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        val array = runCatching { JSONArray(response.second) }.getOrElse { return@withContext GatewayResult(error = "Не удалось загрузить друзей.") }
+        GatewayResult(value = (0 until array.length()).mapNotNull { i ->
+            val row = array.optJSONObject(i) ?: return@mapNotNull null
+            FriendUi(row.optString("user_id"), row.optString("display_name", "Пользователь"), row.optString("username").takeIf { it.isNotBlank() && it != "null" }, row.optString("avatar_url").takeIf { it.isNotBlank() && it != "null" })
+        })
+    }
+
+    suspend fun loadFriendRequests(session: SupabaseSession): GatewayResult<List<FriendRequestUi>> = withContext(Dispatchers.IO) {
+        val response = request("POST", "rest/v1/rpc/list_friend_requests", session = session, body = JSONObject())
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        val array = runCatching { JSONArray(response.second) }.getOrElse { return@withContext GatewayResult(error = "Не удалось загрузить заявки.") }
+        GatewayResult(value = (0 until array.length()).mapNotNull { i ->
+            val row = array.optJSONObject(i) ?: return@mapNotNull null
+            FriendRequestUi(row.optString("request_id"), FriendUi(row.optString("user_id"), row.optString("display_name", "Пользователь"), row.optString("username").takeIf { it.isNotBlank() && it != "null" }), row.optString("direction") == "incoming")
+        })
+    }
+
+    suspend fun sendFriendRequest(session: SupabaseSession, username: String): GatewayResult<String> = withContext(Dispatchers.IO) {
+        val response = request("POST", "rest/v1/rpc/send_friend_request", session = session, body = JSONObject().put("p_username", username.trim().removePrefix("@")))
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        GatewayResult(value = response.second.trim().trim('"').takeIf { it.isNotBlank() })
+    }
+
+    suspend fun respondFriendRequest(session: SupabaseSession, requestId: String, accept: Boolean): GatewayResult<Boolean> = withContext(Dispatchers.IO) {
+        val response = request("POST", "rest/v1/rpc/respond_friend_request", session = session, body = JSONObject().put("p_request_id", requestId).put("p_accept", accept))
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        GatewayResult(value = true)
+    }
+
     suspend fun createChat(session: SupabaseSession, type: String, title: String?, memberIds: List<String>): GatewayResult<String> = withContext(Dispatchers.IO) {
         val body = JSONObject()
             .put("p_type", type)
@@ -857,7 +891,7 @@ class SupabaseGateway(
         val httpsSocketUrl = base.newBuilder()
             .addPathSegments("realtime/v1/websocket")
             .addQueryParameter("apikey", publishableKey)
-            .addQueryParameter("vsn", "1.0.0")
+            .addQueryParameter("vsn", "2.0.0")
             .build()
             .toString()
         val wsUrl = httpsSocketUrl.replaceFirst("https://", "wss://")

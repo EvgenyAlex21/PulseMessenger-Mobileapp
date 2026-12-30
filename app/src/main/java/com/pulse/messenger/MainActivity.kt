@@ -126,6 +126,8 @@ import com.pulse.messenger.cloud.CloudNewChatDialog
 import com.pulse.messenger.cloud.SecureSessionStore
 import com.pulse.messenger.cloud.SupabaseGateway
 import com.pulse.messenger.cloud.CloudUserProfile
+import com.pulse.messenger.cloud.FriendUi
+import com.pulse.messenger.cloud.FriendRequestUi
 import com.pulse.messenger.cloud.SupabaseSession
 import java.util.UUID
 import java.io.File
@@ -1030,8 +1032,27 @@ private fun MessengerApp(
                         onOpen = { selectedChatId = it.id },
                         onNewChat = { showNewChat = true }
                     )
-                    MainTab.CONTACTS -> if (session != null) {
-                        CloudContactsScreen(onFindUsers = { showNewChat = true })
+                    MainTab.CONTACTS -> if (session != null && gateway != null) {
+                        FriendHubScreen(
+                            gateway = gateway,
+                            session = session,
+                            onFindUsers = { showNewChat = true },
+                            onOpenFriend = { friend ->
+                                scope.launch {
+                                    val created = gateway.createChat(session, "personal", null, listOf(friend.id))
+                                    val newId = created.value
+                                    if (newId != null) {
+                                        val refreshed = gateway.loadChats(session)
+                                        refreshed.value?.let { remote ->
+                                            chats = remote
+                                            cloudChatIds = remote.map { it.id }.toSet()
+                                            selectedChatId = newId
+                                            currentTab = MainTab.CHATS
+                                        }
+                                    } else Toast.makeText(context, "Не удалось открыть чат: ${created.error}", Toast.LENGTH_LONG).show()
+                                }
+                            }
+                        )
                     } else {
                         ContactsScreen(
                             contacts = contacts,
@@ -1248,24 +1269,84 @@ private fun AttachmentViewerDialog(content: MediaViewerContent, onDismiss: () ->
 }
 
 @Composable
-private fun CloudContactsScreen(onFindUsers: () -> Unit) {
-    Column(
-        modifier = Modifier.fillMaxSize().padding(22.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Text("Контакты", color = PulseInk, fontSize = 26.sp, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(8.dp))
-        Text(
-            "Найдите пользователя по имени или username и начните личный чат, группу или канал.",
-            color = PulseMuted,
-            fontSize = 13.sp
-        )
-        Spacer(Modifier.height(18.dp))
-        androidx.compose.material3.Button(onClick = onFindUsers) {
-            Icon(Icons.Default.Search, contentDescription = null)
+private fun FriendHubScreen(
+    gateway: SupabaseGateway,
+    session: SupabaseSession,
+    onFindUsers: () -> Unit,
+    onOpenFriend: (FriendUi) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var friends by remember(session.userId) { mutableStateOf<List<FriendUi>>(emptyList()) }
+    var requests by remember(session.userId) { mutableStateOf<List<FriendRequestUi>>(emptyList()) }
+    var loading by remember { mutableStateOf(true) }
+    var username by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf<String?>(null) }
+    suspend fun refresh() {
+        loading = true
+        val friendResult = gateway.loadFriends(session)
+        val requestResult = gateway.loadFriendRequests(session)
+        friends = friendResult.value.orEmpty()
+        requests = requestResult.value.orEmpty()
+        message = friendResult.error ?: requestResult.error
+        loading = false
+    }
+    LaunchedEffect(session.userId) { refresh() }
+    Column(Modifier.fillMaxSize().padding(horizontal = 18.dp, vertical = 14.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+            Text("Друзья", color = PulseInk, fontSize = 25.sp, fontWeight = FontWeight.Bold)
+            TextButton(onClick = onFindUsers) { Icon(Icons.Default.Search, null); Spacer(Modifier.width(4.dp)); Text("Найти") }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(value = username, onValueChange = { username = it.take(32) }, modifier = Modifier.weight(1f), singleLine = true, label = { Text("Username") }, placeholder = { Text("@username") })
             Spacer(Modifier.width(8.dp))
-            Text("Найти пользователей")
+            FilledIconButton(enabled = username.trim().removePrefix("@").length >= 2 && !busy, onClick = {
+                scope.launch {
+                    busy = true
+                    val result = gateway.sendFriendRequest(session, username)
+                    message = result.error ?: "Заявка отправлена"
+                    username = ""
+                    refresh()
+                    busy = false
+                }
+            }) { Icon(Icons.Default.Add, contentDescription = "Добавить") }
+        }
+        message?.let { Text(it, color = PulseMuted, fontSize = 12.sp, modifier = Modifier.padding(top = 5.dp)) }
+        if (loading) Text("Загружаем…", color = PulseMuted, modifier = Modifier.padding(top = 16.dp))
+        else LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 14.dp)) {
+            if (requests.isNotEmpty()) {
+                item { Text("Заявки в друзья", color = PulseInk, fontWeight = FontWeight.SemiBold, fontSize = 17.sp) }
+                items(requests, key = { it.requestId }) { request ->
+                    Card(colors = CardDefaults.cardColors(containerColor = PulseBackground), modifier = Modifier.fillMaxWidth()) {
+                        Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(request.user.displayName, color = PulseInk, fontWeight = FontWeight.Medium)
+                                Text("@${request.user.username ?: "user"} · ${if (request.incoming) "входящая" else "исходящая"}", color = PulseMuted, fontSize = 12.sp)
+                            }
+                            if (request.incoming) {
+                                TextButton(enabled = !busy, onClick = { scope.launch { busy = true; val r = gateway.respondFriendRequest(session, request.requestId, true); message = r.error ?: "Теперь вы друзья"; refresh(); busy = false } }) { Text("Принять") }
+                                TextButton(enabled = !busy, onClick = { scope.launch { busy = true; val r = gateway.respondFriendRequest(session, request.requestId, false); message = r.error ?: "Заявка отклонена"; refresh(); busy = false } }) { Text("Отклонить") }
+                            }
+                        }
+                    }
+                }
+            }
+            item { Text("Мои друзья · ${friends.size}", color = PulseInk, fontWeight = FontWeight.SemiBold, fontSize = 17.sp, modifier = Modifier.padding(top = 8.dp)) }
+            if (friends.isEmpty()) item { Text("Пока нет друзей. Найдите человека по @username и отправьте заявку.", color = PulseMuted, fontSize = 13.sp) }
+            items(friends, key = { it.id }) { friend ->
+                Card(colors = CardDefaults.cardColors(containerColor = PulseBackground), modifier = Modifier.fillMaxWidth().clickable { onOpenFriend(friend) }) {
+                    Row(Modifier.fillMaxWidth().padding(13.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(42.dp).background(PulsePrimary.copy(alpha = .14f), CircleShape), contentAlignment = Alignment.Center) {
+                            Text(friend.displayName.take(1).uppercase(), color = PulsePrimary, fontWeight = FontWeight.Bold)
+                        }
+                        Column(Modifier.weight(1f).padding(start = 11.dp)) {
+                            Text(friend.displayName, color = PulseInk, fontWeight = FontWeight.Medium)
+                            Text("@${friend.username ?: "user"}", color = PulseMuted, fontSize = 12.sp)
+                        }
+                        Icon(Icons.Default.Chat, contentDescription = "Написать", tint = PulsePrimary)
+                    }
+                }
+            }
         }
     }
 }
