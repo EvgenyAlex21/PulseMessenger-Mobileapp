@@ -22,6 +22,7 @@ import org.json.JSONObject
 import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Date
+import java.util.Calendar
 import java.util.Locale
 import java.util.TimeZone
 import java.util.concurrent.TimeUnit
@@ -447,6 +448,77 @@ class SupabaseGateway(
         })
     }
 
+    /**
+     * Searches Pulse with optional message filters. Calendar dates are converted
+     * from the device timezone to ISO-8601 boundaries before the Supabase RPC.
+     */
+    suspend fun searchEverythingAdvanced(
+        session: SupabaseSession,
+        query: String,
+        fromDate: String? = null,
+        toDate: String? = null,
+        authorQuery: String? = null,
+        messageType: String? = null,
+        minSizeBytes: Long? = null,
+        maxSizeBytes: Long? = null,
+        sortMode: String = "relevance",
+        pageSize: Int = 51,
+        offset: Int = 0
+    ): GatewayResult<List<GlobalSearchResultUi>> = withContext(Dispatchers.IO) {
+        val clean = query.trim()
+        if (clean.length < 2) return@withContext GatewayResult(value = emptyList())
+
+        val fromTimestamp = fromDate?.let { localDateBoundary(it, endOfDay = false) }
+        val toTimestamp = toDate?.let { localDateBoundary(it, endOfDay = true) }
+        if ((fromDate != null && fromTimestamp == null) || (toDate != null && toTimestamp == null)) {
+            return@withContext GatewayResult(error = "Некорректная дата фильтра.")
+        }
+
+        val body = JSONObject()
+            .put("p_query", clean)
+            .put("p_from", fromTimestamp ?: JSONObject.NULL)
+            .put("p_to", toTimestamp ?: JSONObject.NULL)
+            .put("p_author_query", authorQuery?.trim()?.removePrefix("@")?.takeIf { it.isNotEmpty() } ?: JSONObject.NULL)
+            .put("p_message_type", messageType?.takeIf { it.isNotBlank() } ?: JSONObject.NULL)
+            .put("p_min_size", minSizeBytes ?: JSONObject.NULL)
+            .put("p_max_size", maxSizeBytes ?: JSONObject.NULL)
+            .put("p_limit", pageSize.coerceIn(1, 100))
+            .put("p_offset", offset.coerceAtLeast(0))
+            .put("p_sort_mode", if (sortMode == "newest") "newest" else "relevance")
+
+        val response = request("POST", "rest/v1/rpc/search_pulse_advanced", session = session, body = body)
+        if (response.first !in 200..299) {
+            return@withContext GatewayResult(error = errorMessage(response.second))
+        }
+        val array = runCatching { JSONArray(response.second) }.getOrElse {
+            return@withContext GatewayResult(error = "Не удалось разобрать результаты поиска.")
+        }
+        GatewayResult(value = (0 until array.length()).mapNotNull { i ->
+            val row = array.optJSONObject(i) ?: return@mapNotNull null
+            GlobalSearchResultUi(
+                type = row.optString("result_type"), id = row.optString("result_id"),
+                title = row.optString("title"), subtitle = row.optString("subtitle"),
+                preview = row.optString("preview"), createdAt = row.optString("created_at"),
+                parentId = row.optString("parent_id").takeIf { it.isNotBlank() && it != "null" }
+            )
+        })
+    }
+
+    private fun localDateBoundary(date: String, endOfDay: Boolean): String? {
+        val parser = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { isLenient = false }
+        val parsed = runCatching { parser.parse(date) }.getOrNull() ?: return null
+        val calendar = Calendar.getInstance().apply {
+            time = parsed
+            if (endOfDay) add(Calendar.DAY_OF_MONTH, 1)
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        return SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSXXX", Locale.US)
+            .format(calendar.time)
+    }
+
     suspend fun loadChats(session: SupabaseSession): GatewayResult<List<ChatUi>> = withContext(Dispatchers.IO) {
         val path = "rest/v1/chats?select=id,type,title,created_at,chat_members(user_id,role),messages(id,body,sender_id,created_at,message_type,message_receipts(user_id,delivered_at,read_at))" +
             "&order=created_at.desc&messages.order=created_at.desc&messages.limit=1"
@@ -549,6 +621,79 @@ class SupabaseGateway(
     suspend fun loadMessages(session: SupabaseSession, chatId: String): GatewayResult<List<MessageUi>> =
         loadMessagePage(session, chatId, beforeCreatedAt = null, pageSize = 50)
 
+    /**
+     * Searches message bodies across the full accessible history of one chat.
+     * Results are bounded to keep the response and UI work predictable.
+     */
+    suspend fun searchChatMessages(
+        session: SupabaseSession,
+        chatId: String,
+        query: String,
+        limit: Int = 100
+    ): GatewayResult<List<MessageUi>> = withContext(Dispatchers.IO) {
+        val normalized = query.trim()
+        if (normalized.length < 2) {
+            return@withContext GatewayResult(error = "Введите минимум два символа для поиска.")
+        }
+        val escaped = normalized.replace("%", "\\%").replace("_", "\\_")
+        val response = request(
+            "GET",
+            "rest/v1/messages?select=id,body,sender_id,created_at,message_type,reply_to,edited_at,deleted_at,message_attachments(id,storage_path,file_name,mime_type,size_bytes),message_receipts(user_id,delivered_at,read_at),message_reactions(user_id,reaction),pinned_messages(id)&chat_id=eq.${enc(chatId)}&body=ilike.*${enc(escaped)}*&order=created_at.desc&limit=${limit.coerceIn(1, 200)}",
+            session = session
+        )
+        if (response.first !in 200..299) {
+            return@withContext GatewayResult(error = errorMessage(response.second))
+        }
+        val rows = runCatching { JSONArray(response.second) }.getOrNull()
+            ?: return@withContext GatewayResult(error = "Не удалось разобрать результаты поиска.")
+        val found = (0 until rows.length()).mapNotNull { index ->
+            rows.optJSONObject(index)?.toCloudMessage(session.userId, messageSequence.getAndIncrement())
+        }.asReversed()
+        GatewayResult(value = found)
+    }
+
+
+    /**
+     * Loads one message by its server id. Used when a reply points to a message
+     * outside the currently loaded history window.
+     */
+    suspend fun loadMessageById(
+        session: SupabaseSession,
+        chatId: String,
+        messageId: String
+    ): GatewayResult<MessageUi> = withContext(Dispatchers.IO) {
+        val response = request(
+            "GET",
+            "rest/v1/messages?select=id,body,sender_id,created_at,message_type,reply_to,edited_at,deleted_at,message_attachments(id,storage_path,file_name,mime_type,size_bytes),message_receipts(user_id,delivered_at,read_at),message_reactions(user_id,reaction),pinned_messages(id)&chat_id=eq.${enc(chatId)}&id=eq.${enc(messageId)}&limit=1",
+            session = session
+        )
+        if (response.first !in 200..299) {
+            return@withContext GatewayResult(error = errorMessage(response.second))
+        }
+        val rows = runCatching { JSONArray(response.second) }.getOrNull()
+            ?: return@withContext GatewayResult(error = "Не удалось разобрать сообщение.")
+        val row = rows.optJSONObject(0)
+            ?: return@withContext GatewayResult(error = "Исходное сообщение недоступно в этом чате.")
+        val message = row.toCloudMessage(session.userId, messageSequence.getAndIncrement())
+        val senderId = row.optString("sender_id")
+        var authorName = if (senderId == session.userId) "Вы" else "Участник"
+        if (senderId.isNotBlank() && senderId != session.userId) {
+            val profileResponse = request(
+                "GET",
+                "rest/v1/profiles?select=id,display_name,username&id=eq.${enc(senderId)}&limit=1",
+                session = session
+            )
+            if (profileResponse.first in 200..299) {
+                val profiles = runCatching { JSONArray(profileResponse.second) }.getOrNull()
+                val profile = profiles?.optJSONObject(0)
+                authorName = profile?.optString("display_name").orEmpty()
+                    .ifBlank { profile?.optString("username").orEmpty() }
+                    .ifBlank { authorName }
+            }
+        }
+        GatewayResult(value = message.copy(replyAuthorName = authorName))
+    }
+
     suspend fun loadOlderMessages(
         session: SupabaseSession,
         chatId: String,
@@ -578,9 +723,81 @@ class SupabaseGateway(
         }
         val messages = newestFirst.asReversed()
         val previews = messages.associateBy { it.serverId }
-        val withReplyPreview = messages.map { message ->
-            val preview = message.replyToServerId?.let { previews[it]?.text }
-            message.copy(replyPreview = preview)
+        val missingReplyIds = messages.mapNotNull { it.replyToServerId }
+            .filterNot { it in previews }
+            .distinct()
+        if (missingReplyIds.isNotEmpty()) {
+            // Resolve quoted messages outside the current 50-message page.
+            // Keep the lookup scoped to this chat; RLS remains authoritative.
+            val idsFilter = missingReplyIds.joinToString(",") { enc(it) }
+            val parentResponse = request(
+                "GET",
+                "rest/v1/messages?select=id,body,sender_id,created_at,message_type,reply_to,edited_at,deleted_at,message_attachments(id,storage_path,file_name,mime_type,size_bytes)&chat_id=eq.${enc(chatId)}&id=in.($idsFilter)",
+                session = session
+            )
+            if (parentResponse.first in 200..299) {
+                val parentRows = runCatching { JSONArray(parentResponse.second) }.getOrNull()
+                if (parentRows != null) {
+                    for (index in 0 until parentRows.length()) {
+                        val parent = parentRows.optJSONObject(index)
+                            ?.toCloudMessage(session.userId, messageSequence.getAndIncrement())
+                            ?: continue
+                        parent.serverId?.let { previews[it] = parent }
+                    }
+                }
+            }
+        }
+        // Resolve display names for senders of both visible messages and quoted parents.
+        val idsToResolve = (messages + previews.values).mapNotNull { it.serverId }.distinct()
+        val messageSenderIds = linkedMapOf<String, String>()
+        // Sender ids are collected from the rows directly to avoid relying on profile data in the UI.
+        val profileResponse = if (idsToResolve.isNotEmpty()) {
+            request(
+                "GET",
+                "rest/v1/messages?select=id,sender_id&id=in.(${idsToResolve.joinToString(",") { enc(it) }})&chat_id=eq.${enc(chatId)}",
+                session = session
+            )
+        } else null
+        if (profileResponse != null && profileResponse.first in 200..299) {
+            val rows = runCatching { JSONArray(profileResponse.second) }.getOrNull()
+            if (rows != null) for (index in 0 until rows.length()) {
+                val row = rows.optJSONObject(index) ?: continue
+                messageSenderIds[row.optString("id")] = row.optString("sender_id")
+            }
+        }
+        val distinctSenders = messageSenderIds.values.filter { it.isNotBlank() }.distinct()
+        val displayNames = mutableMapOf<String, String>()
+        if (distinctSenders.isNotEmpty()) {
+            val profilesResponse = request(
+                "GET",
+                "rest/v1/profiles?select=id,display_name,username&id=in.(${distinctSenders.joinToString(",") { enc(it) }})",
+                session = session
+            )
+            if (profilesResponse.first in 200..299) {
+                val rows = runCatching { JSONArray(profilesResponse.second) }.getOrNull()
+                if (rows != null) for (index in 0 until rows.length()) {
+                    val row = rows.optJSONObject(index) ?: continue
+                    val name = row.optString("display_name").ifBlank { row.optString("username") }
+                    if (name.isNotBlank()) displayNames[row.optString("id")] = name
+                }
+            }
+        }
+        val enrichedMessages = messages.map { message ->
+            val senderId = message.serverId?.let { messageSenderIds[it] }
+            message.copy(replyAuthorName = senderId?.let { displayNames[it] } ?: if (message.isMine) "Вы" else "Участник")
+        }
+        val enrichedParents = previews.mapValues { (_, message) ->
+            val senderId = message.serverId?.let { messageSenderIds[it] }
+            message.copy(replyAuthorName = senderId?.let { displayNames[it] } ?: if (message.isMine) "Вы" else "Участник")
+        }
+        val withReplyPreview = enrichedMessages.map { message ->
+            val parent = message.replyToServerId?.let { enrichedParents[it] }
+            val preview = parent?.text
+                ?: message.replyToServerId?.let { "Исходное сообщение недоступно" }
+            message.copy(
+                replyPreview = preview,
+                replyAuthorName = parent?.replyAuthorName ?: message.replyAuthorName
+            )
         }
         GatewayResult(value = withReplyPreview)
     }

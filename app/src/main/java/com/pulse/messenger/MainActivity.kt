@@ -1,6 +1,7 @@
 package com.pulse.messenger
 
 import android.Manifest
+import android.app.DatePickerDialog
 import android.content.Intent
 import android.media.projection.MediaProjectionManager
 import android.content.pm.PackageManager
@@ -45,6 +46,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowBack
@@ -118,6 +120,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.platform.LocalContext
+import org.json.JSONArray
+import org.json.JSONObject
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -155,6 +159,9 @@ import com.pulse.messenger.cloud.SocialCommentUi
 import com.pulse.messenger.cloud.StoryUi
 import com.pulse.messenger.cloud.SupabaseSession
 import java.util.UUID
+import java.util.Calendar
+import java.text.SimpleDateFormat
+import java.util.Locale
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -354,6 +361,7 @@ private fun MessengerApp(
     var chats by remember(session?.userId) { mutableStateOf(if (session == null) store.loadChats() else emptyList()) }
     var callHistory by remember(session?.userId) { mutableStateOf<List<CallHistoryItem>>(emptyList()) }
     var selectedChatId by remember { mutableStateOf(initialChatId) }
+    var pendingGlobalSearchMessageId by remember { mutableStateOf<String?>(null) }
     var currentTab by remember { mutableStateOf(MainTab.CHATS) }
     var showGlobalSearch by remember { mutableStateOf(false) }
     var showGroupManagement by remember { mutableStateOf(false) }
@@ -933,7 +941,8 @@ private fun MessengerApp(
             } else if (selectedChat != null) {
                 ChatScreen(
                     chat = selectedChat,
-                    onBack = { selectedChatId = null },
+                    initialMessageId = pendingGlobalSearchMessageId,
+                    onBack = { selectedChatId = null; pendingGlobalSearchMessageId = null },
                     onCall = { video ->
                         val peerId = selectedChat.otherUserId
                         if (callController == null || peerId.isNullOrBlank()) {
@@ -1027,6 +1036,76 @@ private fun MessengerApp(
                                 }
                                 loadingOlderChatId = null
                             }
+                        }
+                    },
+                    onLoadReplyMessage = { replyServerId ->
+                        val activeChat = selectedChat
+                        val activeSession = session
+                        val activeGateway = gateway
+                        if (activeGateway != null && activeSession != null) {
+                            scope.launch {
+                                val loaded = activeGateway.loadMessageById(activeSession, activeChat.id, replyServerId)
+                                val message = loaded.value
+                                if (message != null) {
+                                    chats = chats.map { current ->
+                                        if (current.id != activeChat.id) current
+                                        else {
+                                            val exists = current.messages.any { it.serverId == message.serverId }
+                                            if (exists) current
+                                            else current.copy(
+                                                messages = (current.messages + message)
+                                                    .distinctBy { it.serverId ?: "local:${it.id}" }
+                                                    .sortedWith(compareBy<MessageUi> { it.createdAt ?: "\uFFFF" }.thenBy { it.id })
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    Toast.makeText(
+                                        context,
+                                        loaded.error ?: "Не удалось загрузить исходное сообщение.",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                }
+                            }
+                        } else {
+                            Toast.makeText(context, "Переход доступен для облачных сообщений.", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    onSearchEntireChat = { query, onFinished ->
+                        val activeChat = selectedChat
+                        val activeSession = session
+                        val activeGateway = gateway
+                        if (activeGateway != null && activeSession != null) {
+                            scope.launch {
+                                val result = activeGateway.searchChatMessages(activeSession, activeChat.id, query)
+                                result.value?.let { matches ->
+                                    chats = chats.map { current ->
+                                        if (current.id != activeChat.id) current
+                                        else {
+                                            val known = current.messages.mapNotNull { it.serverId }.toSet()
+                                            val added = matches.filter { it.serverId == null || it.serverId !in known }
+                                            current.copy(
+                                                messages = (current.messages + added)
+                                                    .distinctBy { it.serverId ?: "local:${it.id}" }
+                                                    .sortedWith(compareBy<MessageUi> { it.createdAt ?: "\\uFFFF" }.thenBy { it.id })
+                                            )
+                                        }
+                                    }
+                                    Toast.makeText(
+                                        context,
+                                        if (matches.isEmpty()) "Совпадений во всей истории не найдено."
+                                        else "Загружено совпадений: ${matches.size}",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                                result.error?.let { error ->
+                                    Toast.makeText(context, "Ошибка поиска: $error", Toast.LENGTH_LONG).show()
+                                }
+                                onFinished(false)
+                            }
+                        } else {
+                            Toast.makeText(context, "Поиск по всей истории доступен в облачных чатах.", Toast.LENGTH_LONG).show()
+                            onFinished(false)
                         }
                     },
                     onAttachment = {
@@ -1159,7 +1238,16 @@ private fun MessengerApp(
                     onSelect = { result ->
                         showGlobalSearch = false
                         when (result.type) {
-                            "message", "chat" -> { selectedChatId = result.parentId; currentTab = MainTab.CHATS }
+                            "message", "message_attachment" -> {
+                                pendingGlobalSearchMessageId = result.id
+                                selectedChatId = result.parentId
+                                currentTab = MainTab.CHATS
+                            }
+                            "chat" -> {
+                                pendingGlobalSearchMessageId = null
+                                selectedChatId = result.parentId
+                                currentTab = MainTab.CHATS
+                            }
                             "social_post" -> currentTab = MainTab.FEED
                             "channel", "channel_message" -> currentTab = MainTab.CHANNELS
                             "profile" -> currentTab = MainTab.CONTACTS
@@ -2175,6 +2263,7 @@ private fun mergeMessageWindow(existing: List<MessageUi>, latestPage: List<Messa
 @Composable
 private fun ChatScreen(
     chat: ChatUi,
+    initialMessageId: String? = null,
     onBack: () -> Unit,
     onCall: (Boolean) -> Unit,
     onGroupCall: () -> Unit = {},
@@ -2196,8 +2285,11 @@ private fun ChatScreen(
     canLoadOlderMessages: Boolean = false,
     isLoadingOlderMessages: Boolean = false,
     onLoadOlderMessages: () -> Unit = {},
+    onLoadReplyMessage: (String) -> Unit = {},
+    onSearchEntireChat: (String, (Boolean) -> Unit) -> Unit = { _, finished -> finished(false) },
     onOpenAttachment: (AttachmentUi) -> Unit
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     var draft by remember(chat.id) { mutableStateOf("") }
     var replyTarget by remember(chat.id) { mutableStateOf<MessageUi?>(null) }
     var actionTarget by remember(chat.id) { mutableStateOf<MessageUi?>(null) }
@@ -2206,7 +2298,9 @@ private fun ChatScreen(
     var isChatSearchOpen by remember(chat.id) { mutableStateOf(false) }
     var chatSearchQuery by remember(chat.id) { mutableStateOf("") }
     var selectedSearchMatch by remember(chat.id) { mutableStateOf(0) }
+    var isSearchingEntireChat by remember(chat.id) { mutableStateOf(false) }
     var highlightedMessageId by remember(chat.id) { mutableStateOf<Long?>(null) }
+    var pendingReplyServerId by remember(chat.id) { mutableStateOf<String?>(null) }
     val listState = rememberLazyListState()
     val searchScope = rememberCoroutineScope()
     val showScrollToLatest = listState.firstVisibleItemIndex < (chat.messages.size - 4).coerceAtLeast(0)
@@ -2220,7 +2314,27 @@ private fun ChatScreen(
     }
     LaunchedEffect(chat.messages.lastOrNull()?.id) {
         if (chat.messages.isNotEmpty() && highlightedMessageId == null) {
-            listState.animateScrollToItem(chat.messages.lastIndex + 2)
+            listState.animateScrollToItem(chat.messages.lastIndex + 1)
+        }
+    }
+    LaunchedEffect(pendingReplyServerId, chat.messages) {
+        val pendingId = pendingReplyServerId ?: return@LaunchedEffect
+        val targetIndex = chat.messages.indexOfFirst { it.serverId == pendingId }
+        if (targetIndex >= 0) {
+            highlightedMessageId = chat.messages[targetIndex].id
+            listState.animateScrollToItem(targetIndex + 1)
+            pendingReplyServerId = null
+        }
+    }
+    LaunchedEffect(initialMessageId, chat.id) {
+        val targetId = initialMessageId ?: return@LaunchedEffect
+        val targetIndex = chat.messages.indexOfFirst { it.serverId == targetId }
+        if (targetIndex >= 0) {
+            highlightedMessageId = chat.messages[targetIndex].id
+            listState.animateScrollToItem(targetIndex + 1)
+        } else {
+            pendingReplyServerId = targetId
+            onLoadReplyMessage(targetId)
         }
     }
     LaunchedEffect(chatSearchMatches) {
@@ -2234,7 +2348,7 @@ private fun ChatScreen(
             val messageIndex = chatSearchMatches[safePosition]
             highlightedMessageId = chat.messages[messageIndex].id
             searchScope.launch {
-                listState.animateScrollToItem(messageIndex + 2)
+                listState.animateScrollToItem(messageIndex + 1)
             }
         }
     }
@@ -2263,7 +2377,7 @@ private fun ChatScreen(
                 IconButton(onClick = onGroupCall) { Icon(Icons.Default.Groups, contentDescription = "Групповой звонок", tint = PulsePrimary) }
                 IconButton(onClick = onGroupInfo) { Icon(Icons.Default.Info, contentDescription = "Участники и настройки группы", tint = PulsePrimary) }
             }
-            IconButton(onClick = { isChatSearchOpen = !isChatSearchOpen; if (!isChatSearchOpen) { chatSearchQuery = ""; highlightedMessageId = null } }) {
+            IconButton(onClick = { isChatSearchOpen = !isChatSearchOpen; if (!isChatSearchOpen) { chatSearchQuery = ""; highlightedMessageId = null; isSearchingEntireChat = false } }) {
                 Icon(Icons.Default.Search, contentDescription = "Поиск в переписке", tint = if (isChatSearchOpen) PulsePrimary else PulseMuted)
             }
             IconButton(onClick = { }) { Icon(Icons.Default.MoreVert, contentDescription = "Ещё", tint = PulseMuted) }
@@ -2285,6 +2399,7 @@ private fun ChatScreen(
                         if (chatSearchQuery.isNotEmpty()) IconButton(onClick = {
                             chatSearchQuery = ""
                             highlightedMessageId = null
+                            isSearchingEntireChat = false
                         }) { Icon(Icons.Default.Close, contentDescription = "Очистить") }
                     },
                     shape = RoundedCornerShape(13.dp)
@@ -2305,8 +2420,31 @@ private fun ChatScreen(
                             enabled = chatSearchMatches.isNotEmpty()
                         ) { Text("Позже ↓") }
                     }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "Локально: ${chatSearchMatches.size}.",
+                            color = PulseMuted,
+                            fontSize = 10.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(
+                            onClick = {
+                                isSearchingEntireChat = true
+                                onSearchEntireChat(chatSearchQuery.trim()) { isSearchingEntireChat = it }
+                            },
+                            enabled = !isSearchingEntireChat && chatSearchQuery.trim().length >= 2
+                        ) {
+                            Text(
+                                if (isSearchingEntireChat) "Ищем…" else "Искать во всей истории",
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
                     Text(
-                        "Поиск выполняется по уже загруженной истории сообщений.",
+                        "Поиск по серверной истории загружает найденные сообщения в чат (до 100 результатов).",
                         color = PulseMuted, fontSize = 10.sp
                     )
                 } else {
@@ -2395,7 +2533,20 @@ private fun ChatScreen(
                                     message = message,
                                     onOpenAttachment = onOpenAttachment,
                                     onLongClick = { actionTarget = it },
-                                    onReaction = { target, emoji -> onReactMessage(target, emoji) }
+                                    onReaction = { target, emoji -> onReactMessage(target, emoji) },
+                                    onReplyReferenceClick = { replyServerId ->
+                                        val targetIndex = chat.messages.indexOfFirst { it.serverId == replyServerId }
+                                        if (targetIndex >= 0) {
+                                            val target = chat.messages[targetIndex]
+                                            highlightedMessageId = target.id
+                                            searchScope.launch {
+                                                listState.animateScrollToItem(targetIndex + 1)
+                                            }
+                                        } else {
+                                            pendingReplyServerId = replyServerId
+                                            onLoadReplyMessage(replyServerId)
+                                        }
+                                    }
                                 )
                             }
                         }
@@ -2411,7 +2562,7 @@ private fun ChatScreen(
                         IconButton(
                             onClick = {
                                 searchScope.launch {
-                                    listState.animateScrollToItem(chat.messages.lastIndex + 2)
+                                    listState.animateScrollToItem(chat.messages.lastIndex + 1)
                                 }
                             }
                         ) {
@@ -2436,8 +2587,28 @@ private fun ChatScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(Modifier.weight(1f).background(Color(0xFFF0F1FF), RoundedCornerShape(8.dp)).padding(8.dp)) {
-                    Text("Ответ на сообщение", color = PulsePrimary, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
-                    Text(reply.text, color = PulseInk, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        "Ответ ${reply.replyAuthorName?.let { "от $it" } ?: "на сообщение"} • ${reply.time}",
+                        color = PulsePrimary,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        reply.text.ifBlank {
+                            when (reply.messageType) {
+                                "image" -> "Фотография"
+                                "video" -> "Видео"
+                                "voice" -> "Голосовое сообщение"
+                                "audio" -> "Аудио"
+                                "file" -> reply.attachment?.fileName ?: "Файл"
+                                else -> "Вложение"
+                            }
+                        },
+                        color = PulseInk,
+                        fontSize = 11.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
                 IconButton(onClick = { replyTarget = null }) { Icon(Icons.Default.Close, contentDescription = "Отменить ответ") }
             }
@@ -2559,7 +2730,8 @@ private fun MessageBubble(
     message: MessageUi,
     onOpenAttachment: (AttachmentUi) -> Unit,
     onLongClick: (MessageUi) -> Unit,
-    onReaction: (MessageUi, String) -> Unit
+    onReaction: (MessageUi, String) -> Unit,
+    onReplyReferenceClick: (String) -> Unit
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -2581,9 +2753,18 @@ private fun MessageBubble(
         ) {
             Column(modifier = Modifier.padding(horizontal = 13.dp, vertical = 9.dp)) {
                 if (!message.replyPreview.isNullOrBlank() && !message.deleted) {
-                    Column(Modifier.fillMaxWidth().background(Color(0x1A5865E8), RoundedCornerShape(7.dp)).padding(7.dp)) {
-                        Text("Ответ на сообщение", color = PulsePrimary, fontSize = 9.sp, fontWeight = FontWeight.SemiBold)
-                        Text(message.replyPreview!!, color = PulseInk, fontSize = 10.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Column(
+                        Modifier.fillMaxWidth()
+                            .background(Color(0x1A5865E8), RoundedCornerShape(7.dp))
+                            .then(
+                                if (!message.replyToServerId.isNullOrBlank()) {
+                                    Modifier.clickable { onReplyReferenceClick(message.replyToServerId) }
+                                } else Modifier
+                            )
+                            .padding(7.dp)
+                    ) {
+                        Text("Ответ ${message.replyAuthorName?.let { "от $it" } ?: "на сообщение"}", color = PulsePrimary, fontSize = 9.sp, fontWeight = FontWeight.SemiBold)
+                        Text(message.replyPreview!!.ifBlank { "Исходное сообщение недоступно" }, color = PulseInk, fontSize = 10.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
                     Spacer(Modifier.height(6.dp))
                 }
@@ -3603,6 +3784,17 @@ private fun GroupManagementScreen(
 }
 
 @Composable
+private data class SavedGlobalSearch(
+    val query: String,
+    val fromDate: String?,
+    val toDate: String?,
+    val author: String,
+    val messageType: String,
+    val minSizeMb: String,
+    val maxSizeMb: String,
+    val sortMode: String
+)
+
 private fun GlobalSearchScreen(
     gateway: SupabaseGateway,
     session: SupabaseSession,
@@ -3612,30 +3804,257 @@ private fun GlobalSearchScreen(
     var query by remember { mutableStateOf("") }
     var results by remember { mutableStateOf<List<GlobalSearchResultUi>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
+    var loadingMore by remember { mutableStateOf(false) }
+    var hasMore by remember { mutableStateOf(false) }
+    var loadMoreError by remember { mutableStateOf<String?>(null) }
+    var searchGeneration by remember { mutableStateOf(0) }
+    var sortMode by remember { mutableStateOf("relevance") }
     var error by remember { mutableStateOf<String?>(null) }
     var filter by remember { mutableStateOf("Всё") }
-    val scope = rememberCoroutineScope()
+    var filtersExpanded by remember { mutableStateOf(false) }
+    var fromDate by remember { mutableStateOf<String?>(null) }
+    var toDate by remember { mutableStateOf<String?>(null) }
+    var authorFilter by remember { mutableStateOf("") }
+    var messageTypeFilter by remember { mutableStateOf("") }
+    var minFileSizeMb by remember { mutableStateOf("") }
+    var maxFileSizeMb by remember { mutableStateOf("") }
+    val context = LocalContext.current
+    val searchScope = rememberCoroutineScope()
+    val searchPrefs = remember(session.userId) {
+        context.getSharedPreferences("pulse_global_search_${session.userId}", android.content.Context.MODE_PRIVATE)
+    }
 
-    LaunchedEffect(query, session.userId) {
+    fun readRecentQueries(): List<String> {
+        val array = runCatching { JSONArray(searchPrefs.getString("recent_queries", "[]")) }.getOrNull()
+            ?: JSONArray()
+        return (0 until array.length()).mapNotNull { index -> array.optString(index).takeIf { value -> value.isNotBlank() } }
+            .distinct().take(12)
+    }
+
+    fun readSavedSearches(): List<SavedGlobalSearch> {
+        val array = runCatching { JSONArray(searchPrefs.getString("saved_searches", "[]")) }.getOrNull()
+            ?: JSONArray()
+        return (0 until array.length()).mapNotNull { index ->
+            val item = array.optJSONObject(index) ?: return@mapNotNull null
+            val savedQuery = item.optString("query").trim()
+            if (savedQuery.isBlank()) return@mapNotNull null
+            SavedGlobalSearch(
+                query = savedQuery,
+                fromDate = item.optString("fromDate").takeIf { it.isNotBlank() && it != "null" },
+                toDate = item.optString("toDate").takeIf { it.isNotBlank() && it != "null" },
+                author = item.optString("author"),
+                messageType = item.optString("messageType"),
+                minSizeMb = item.optString("minSizeMb"),
+                maxSizeMb = item.optString("maxSizeMb"),
+                sortMode = if (item.optString("sortMode") == "newest") "newest" else "relevance"
+            )
+        }.distinctBy { listOf(it.query, it.fromDate, it.toDate, it.author, it.messageType, it.minSizeMb, it.maxSizeMb, it.sortMode).joinToString("|") }
+            .take(20)
+    }
+
+    var recentQueries by remember(session.userId) { mutableStateOf(readRecentQueries()) }
+    var savedSearches by remember(session.userId) { mutableStateOf(readSavedSearches()) }
+
+    fun rememberRecentQuery(value: String) {
+        val clean = value.trim()
+        if (clean.length < 2) return
+        recentQueries = (listOf(clean) + recentQueries.filterNot { it.equals(clean, ignoreCase = true) }).take(12)
+        val array = JSONArray()
+        recentQueries.forEach { value -> array.put(value) }
+        searchPrefs.edit().putString("recent_queries", array.toString()).apply()
+    }
+
+    fun saveCurrentSearch() {
         val clean = query.trim()
+        if (clean.length < 2) return
+        val preset = SavedGlobalSearch(
+            clean, fromDate, toDate, authorFilter.trim(), messageTypeFilter,
+            minFileSizeMb, maxFileSizeMb, sortMode
+        )
+        savedSearches = (listOf(preset) + savedSearches.filterNot {
+            it.query == preset.query && it.fromDate == preset.fromDate && it.toDate == preset.toDate &&
+                it.author == preset.author && it.messageType == preset.messageType &&
+                it.minSizeMb == preset.minSizeMb && it.maxSizeMb == preset.maxSizeMb &&
+                it.sortMode == preset.sortMode
+        }).take(20)
+        val array = JSONArray()
+        savedSearches.forEach { saved ->
+            array.put(JSONObject()
+                .put("query", saved.query)
+                .put("fromDate", saved.fromDate ?: JSONObject.NULL)
+                .put("toDate", saved.toDate ?: JSONObject.NULL)
+                .put("author", saved.author)
+                .put("messageType", saved.messageType)
+                .put("minSizeMb", saved.minSizeMb)
+                .put("maxSizeMb", saved.maxSizeMb)
+                .put("sortMode", saved.sortMode))
+        }
+        searchPrefs.edit().putString("saved_searches", array.toString()).apply()
+    }
+
+    fun applySavedSearch(saved: SavedGlobalSearch) {
+        query = saved.query
+        fromDate = saved.fromDate
+        toDate = saved.toDate
+        authorFilter = saved.author
+        messageTypeFilter = saved.messageType
+        minFileSizeMb = saved.minSizeMb
+        maxFileSizeMb = saved.maxSizeMb
+        sortMode = saved.sortMode
+        filtersExpanded = saved.fromDate != null || saved.toDate != null || saved.author.isNotBlank() ||
+            saved.messageType.isNotBlank() || saved.minSizeMb.isNotBlank() || saved.maxSizeMb.isNotBlank()
+        filter = "Всё"
+    }
+
+    fun removeSavedSearch(saved: SavedGlobalSearch) {
+        savedSearches = savedSearches.filterNot { it == saved }
+        val array = JSONArray()
+        savedSearches.forEach { item ->
+            array.put(JSONObject()
+                .put("query", item.query)
+                .put("fromDate", item.fromDate ?: JSONObject.NULL)
+                .put("toDate", item.toDate ?: JSONObject.NULL)
+                .put("author", item.author)
+                .put("messageType", item.messageType)
+                .put("minSizeMb", item.minSizeMb)
+                .put("maxSizeMb", item.maxSizeMb)
+                .put("sortMode", item.sortMode))
+        }
+        searchPrefs.edit().putString("saved_searches", array.toString()).apply()
+    }
+
+    fun openDatePicker(isFromDate: Boolean) {
+        val currentDate = if (isFromDate) fromDate else toDate
+        val calendar = Calendar.getInstance()
+        if (!currentDate.isNullOrBlank()) {
+            val parsed = runCatching {
+                SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { isLenient = false }.parse(currentDate)
+            }.getOrNull()
+            if (parsed != null) calendar.time = parsed
+        }
+        DatePickerDialog(
+            context,
+            { _, year, month, day ->
+                val selected = Calendar.getInstance().apply {
+                    set(year, month, day, 0, 0, 0)
+                    set(Calendar.MILLISECOND, 0)
+                }
+                val value = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(selected.time)
+                if (isFromDate) fromDate = value else toDate = value
+            },
+            calendar.get(Calendar.YEAR),
+            calendar.get(Calendar.MONTH),
+            calendar.get(Calendar.DAY_OF_MONTH)
+        ).show()
+    }
+
+    fun sizeMbToBytes(value: String): Long? {
+        if (value.isBlank()) return null
+        val mb = value.trim().toLongOrNull() ?: return null
+        if (mb < 0 || mb > Long.MAX_VALUE / (1024L * 1024L)) return null
+        return mb * 1024L * 1024L
+    }
+
+    val minBytes = sizeMbToBytes(minFileSizeMb)
+    val maxBytes = sizeMbToBytes(maxFileSizeMb)
+    val hasSizeInput = minFileSizeMb.isNotBlank() || maxFileSizeMb.isNotBlank()
+    val hasAdvancedFilters = fromDate != null || toDate != null ||
+        authorFilter.isNotBlank() || messageTypeFilter.isNotBlank() || hasSizeInput
+    val hasInvalidSize = hasSizeInput &&
+        ((minFileSizeMb.isNotBlank() && minBytes == null) ||
+            (maxFileSizeMb.isNotBlank() && maxBytes == null))
+    val invalidSizeRange = minBytes != null && maxBytes != null && minBytes > maxBytes
+    val invalidDateRange = fromDate != null && toDate != null && fromDate!! > toDate!!
+
+    LaunchedEffect(
+        query, session.userId, fromDate, toDate, authorFilter,
+        messageTypeFilter, minFileSizeMb, maxFileSizeMb, sortMode
+    ) {
+        searchGeneration += 1
+        val generation = searchGeneration
+        val clean = query.trim()
+        loadingMore = false
+        hasMore = false
+        loadMoreError = null
         if (clean.length < 2) {
             results = emptyList()
             loading = false
             error = null
+        } else if (hasInvalidSize || invalidSizeRange || invalidDateRange) {
+            results = emptyList()
+            loading = false
+            error = when {
+                hasInvalidSize -> "Укажите размер файла целым неотрицательным числом в МБ."
+                invalidSizeRange -> "Минимальный размер не может быть больше максимального."
+                else -> "Начальная дата не может быть позже конечной."
+            }
         } else {
             delay(350)
             loading = true
-            val response = gateway.searchEverything(session, clean)
-            results = response.value.orEmpty()
-            error = response.error
-            loading = false
+            rememberRecentQuery(clean)
+            results = emptyList()
+            error = null
+            val response = gateway.searchEverythingAdvanced(
+                session = session,
+                query = clean,
+                fromDate = fromDate,
+                toDate = toDate,
+                authorQuery = authorFilter,
+                messageType = messageTypeFilter,
+                minSizeBytes = minBytes,
+                maxSizeBytes = maxBytes,
+                sortMode = sortMode,
+                pageSize = 51,
+                offset = 0
+            )
+            if (generation == searchGeneration) {
+                val fetched = response.value.orEmpty()
+                results = fetched.take(50)
+                hasMore = fetched.size > 50
+                error = response.error
+                loading = false
+            }
         }
     }
 
-    val filters = listOf("Всё", "Сообщения", "Чаты", "Лента", "Каналы", "Люди")
+    fun loadMoreResults() {
+        if (loading || loadingMore || !hasMore) return
+        val generation = searchGeneration
+        searchScope.launch {
+            loadingMore = true
+            loadMoreError = null
+            val response = gateway.searchEverythingAdvanced(
+                session = session,
+                query = query.trim(),
+                fromDate = fromDate,
+                toDate = toDate,
+                authorQuery = authorFilter,
+                messageType = messageTypeFilter,
+                minSizeBytes = minBytes,
+                maxSizeBytes = maxBytes,
+                sortMode = sortMode,
+                pageSize = 51,
+                offset = results.size
+            )
+            if (generation == searchGeneration) {
+                if (response.error != null) {
+                    loadMoreError = response.error
+                } else {
+                    val fetched = response.value.orEmpty()
+                    val nextPage = fetched.take(50)
+                    results = (results + nextPage).distinctBy { "${it.type}:${it.id}" }
+                    hasMore = fetched.size > 50
+                }
+                loadingMore = false
+            }
+        }
+    }
+
+    val filters = listOf("Всё", "Сообщения", "Вложения", "Чаты", "Лента", "Каналы", "Люди")
     val filtered = results.filter { item ->
         when (filter) {
             "Сообщения" -> item.type == "message"
+            "Вложения" -> item.type == "message_attachment"
             "Чаты" -> item.type == "chat"
             "Лента" -> item.type == "social_post"
             "Каналы" -> item.type == "channel" || item.type == "channel_message"
@@ -3643,6 +4062,16 @@ private fun GlobalSearchScreen(
             else -> true
         }
     }
+    val messageTypeOptions = listOf(
+        "" to "Любой тип",
+        "text" to "Текст",
+        "image" to "Фото",
+        "video" to "Видео",
+        "audio" to "Аудио",
+        "file" to "Файл",
+        "voice" to "Голосовое",
+        "system" to "Системное"
+    )
 
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 10.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -3656,7 +4085,7 @@ private fun GlobalSearchScreen(
             onValueChange = { query = it },
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
-            placeholder = { Text("Сообщения, люди, каналы, публикации") },
+            placeholder = { Text("Сообщения, файлы, люди, каналы…") },
             leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
             trailingIcon = {
                 if (query.isNotBlank()) IconButton(onClick = { query = "" }) {
@@ -3681,21 +4110,237 @@ private fun GlobalSearchScreen(
                 }
             }
         }
-        when {
-            query.trim().length < 2 -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text("Введите минимум два символа для поиска.", color = PulseMuted, fontSize = 13.sp)
+
+
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text("Сортировка", color = PulseMuted, fontSize = 12.sp)
+            listOf("relevance" to "По релевантности", "newest" to "Сначала новые").forEach { (value, label) ->
+                Surface(
+                    color = if (sortMode == value) PulsePrimary else Color(0xFFF4F6FA),
+                    shape = RoundedCornerShape(18.dp),
+                    modifier = Modifier.clickable { sortMode = value }
+                ) {
+                    Text(
+                        label,
+                        color = if (sortMode == value) Color.White else PulseMuted,
+                        fontSize = 11.sp,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                    )
+                }
             }
-            loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Spacer(Modifier.weight(1f))
+            TextButton(
+                onClick = { saveCurrentSearch() },
+                enabled = query.trim().length >= 2
+            ) {
+                Icon(Icons.Default.BookmarkAdd, contentDescription = null, modifier = Modifier.size(16.dp))
+                Text("Сохранить", fontSize = 11.sp)
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            TextButton(onClick = { filtersExpanded = !filtersExpanded }) {
+                Text(if (filtersExpanded) "Скрыть фильтры" else "Дополнительные фильтры")
+            }
+            if (hasAdvancedFilters) {
+                TextButton(onClick = {
+                    fromDate = null
+                    toDate = null
+                    authorFilter = ""
+                    messageTypeFilter = ""
+                    minFileSizeMb = ""
+                    maxFileSizeMb = ""
+                }) {
+                    Text("Сбросить")
+                }
+            }
+        }
+
+        if (filtersExpanded) {
+            Card(
+                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(containerColor = Color.White)
+            ) {
+                Column(Modifier.fillMaxWidth().padding(12.dp)) {
+                    Text("Период", color = PulseInk, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TextButton(onClick = { openDatePicker(true) }) {
+                            Text(fromDate?.let { "С: $it" } ?: "С даты")
+                        }
+                        TextButton(onClick = { openDatePicker(false) }) {
+                            Text(toDate?.let { "По: $it" } ?: "По дату")
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = authorFilter,
+                        onValueChange = { authorFilter = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        label = { Text("Автор (имя или username)") },
+                        placeholder = { Text("Например, @alex") },
+                        shape = RoundedCornerShape(12.dp)
+                    )
+
+                    Text(
+                        "Тип сообщения",
+                        color = PulseInk,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(top = 10.dp, bottom = 6.dp)
+                    )
+                    Row(
+                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        messageTypeOptions.forEach { (value, label) ->
+                            Surface(
+                                color = if (messageTypeFilter == value) PulsePrimary else Color(0xFFF4F6FA),
+                                shape = RoundedCornerShape(18.dp),
+                                modifier = Modifier.clickable { messageTypeFilter = value }
+                            ) {
+                                Text(
+                                    label,
+                                    color = if (messageTypeFilter == value) Color.White else PulseMuted,
+                                    fontSize = 11.sp,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    Text(
+                        "Размер вложения, МБ",
+                        color = PulseInk,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(top = 10.dp, bottom = 6.dp)
+                    )
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = minFileSizeMb,
+                            onValueChange = { minFileSizeMb = it.filter { char -> char.isDigit() } },
+                            modifier = Modifier.weight(1f),
+                            singleLine = true,
+                            label = { Text("От") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            shape = RoundedCornerShape(12.dp)
+                        )
+                        OutlinedTextField(
+                            value = maxFileSizeMb,
+                            onValueChange = { maxFileSizeMb = it.filter { char -> char.isDigit() } },
+                            modifier = Modifier.weight(1f),
+                            singleLine = true,
+                            label = { Text("До") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            shape = RoundedCornerShape(12.dp)
+                        )
+                    }
+                    Text(
+                        "Дополнительные фильтры применяются к сообщениям и вложениям.",
+                        color = PulseMuted,
+                        fontSize = 11.sp,
+                        modifier = Modifier.padding(top = 8.dp)
+                    )
+                }
+            }
+        }
+
+        when {
+            query.trim().length < 2 -> Column(
+                Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("Введите минимум два символа для поиска.", color = PulseMuted, fontSize = 13.sp)
+                if (savedSearches.isNotEmpty()) {
+                    Text("Сохранённые поиски", color = PulseInk, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                    savedSearches.forEach { saved ->
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = CardDefaults.cardColors(containerColor = Color.White)
+                        ) {
+                            Row(
+                                Modifier.fillMaxWidth().clickable { applySavedSearch(saved) }.padding(start = 12.dp, end = 4.dp, top = 7.dp, bottom = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(saved.query, color = PulseInk, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                    val details = buildList {
+                                        if (saved.author.isNotBlank()) add("Автор: ${saved.author}")
+                                        if (saved.fromDate != null || saved.toDate != null) add("${saved.fromDate ?: "…"} — ${saved.toDate ?: "…"}")
+                                        if (saved.messageType.isNotBlank()) add("Тип: ${saved.messageType}")
+                                        if (saved.minSizeMb.isNotBlank() || saved.maxSizeMb.isNotBlank()) add("Размер: ${saved.minSizeMb.ifBlank { "0" }}–${saved.maxSizeMb.ifBlank { "∞" }} МБ")
+                                        add(if (saved.sortMode == "newest") "Сначала новые" else "По релевантности")
+                                    }.joinToString(" · ")
+                                    Text(details, color = PulseMuted, fontSize = 10.sp, maxLines = 2)
+                                }
+                                IconButton(onClick = { removeSavedSearch(saved) }) {
+                                    Icon(Icons.Default.DeleteOutline, contentDescription = "Удалить сохранённый поиск", tint = PulseMuted)
+                                }
+                            }
+                        }
+                    }
+                }
+                if (recentQueries.isNotEmpty()) {
+                    Text("Недавние запросы", color = PulseInk, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                    recentQueries.forEach { recent ->
+                        Row(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                                .clickable { query = recent }
+                                .padding(horizontal = 10.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Default.History, contentDescription = null, tint = PulseMuted, modifier = Modifier.size(18.dp))
+                            Text(recent, color = PulseInk, fontSize = 13.sp, modifier = Modifier.weight(1f).padding(start = 10.dp))
+                            Icon(Icons.Default.NorthWest, contentDescription = "Повторить поиск", tint = PulseMuted, modifier = Modifier.size(16.dp))
+                        }
+                    }
+                    TextButton(onClick = {
+                        recentQueries = emptyList()
+                        searchPrefs.edit().remove("recent_queries").apply()
+                    }) { Text("Очистить историю") }
+                }
+            }
+            loading -> Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 androidx.compose.material3.CircularProgressIndicator()
             }
-            error != null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            error != null -> Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 Text(error.orEmpty(), color = Color(0xFFB3261E), fontSize = 13.sp)
             }
-            filtered.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text(if (results.isEmpty()) "Ничего не найдено." else "В этой категории результатов нет.",
-                    color = PulseMuted, fontSize = 13.sp)
+            filtered.isEmpty() && !hasMore -> Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Text(
+                    if (results.isEmpty()) "Ничего не найдено." else "В этой категории результатов нет.",
+                    color = PulseMuted,
+                    fontSize = 13.sp
+                )
             }
-            else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            else -> LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (filtered.isEmpty()) {
+                    item(key = "empty_page_category") {
+                        Text(
+                            "В этой странице нет результатов выбранной категории. Можно загрузить следующую.",
+                            color = PulseMuted,
+                            fontSize = 12.sp,
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 14.dp)
+                        )
+                    }
+                }
                 items(filtered, key = { "${it.type}:${it.id}" }) { item ->
                     Card(
                         modifier = Modifier.fillMaxWidth().clickable { onSelect(item) },
@@ -3708,6 +4353,7 @@ private fun GlobalSearchScreen(
                                 Icon(
                                     when (item.type) {
                                         "message", "chat" -> Icons.Default.Chat
+                                        "message_attachment" -> Icons.Default.AttachFile
                                         "social_post" -> Icons.Default.Forum
                                         "channel", "channel_message" -> Icons.Default.Groups
                                         else -> Icons.Default.Person
@@ -3722,6 +4368,32 @@ private fun GlobalSearchScreen(
                                     fontSize = 12.sp, maxLines = 2, modifier = Modifier.padding(top = 4.dp))
                             }
                             Icon(Icons.Default.ChevronRight, contentDescription = null, tint = PulseMuted)
+                        }
+                    }
+                }
+                item(key = "search_pagination_footer") {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text("Загружено результатов: ${results.size}", color = PulseMuted, fontSize = 11.sp)
+                        if (loadMoreError != null) {
+                            Text(loadMoreError.orEmpty(), color = Color(0xFFB3261E), fontSize = 11.sp)
+                        }
+                        if (hasMore) {
+                            TextButton(
+                                onClick = { loadMoreResults() },
+                                enabled = !loadingMore
+                            ) {
+                                if (loadingMore) {
+                                    androidx.compose.material3.CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp
+                                    )
+                                } else {
+                                    Text("Загрузить ещё")
+                                }
+                            }
                         }
                     }
                 }

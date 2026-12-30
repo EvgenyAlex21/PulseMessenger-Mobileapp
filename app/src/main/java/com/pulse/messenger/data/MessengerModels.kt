@@ -22,6 +22,7 @@ data class MessageUi(
     val serverId: String? = null,
     val replyToServerId: String? = null,
     val replyPreview: String? = null,
+    val replyAuthorName: String? = null,
     val edited: Boolean = false,
     val deleted: Boolean = false,
     val pinned: Boolean = false,
