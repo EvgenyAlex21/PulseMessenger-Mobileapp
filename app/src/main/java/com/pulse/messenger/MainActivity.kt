@@ -132,6 +132,7 @@ import com.pulse.messenger.cloud.SupabaseGateway
 import com.pulse.messenger.cloud.CloudUserProfile
 import com.pulse.messenger.cloud.ChannelUi
 import com.pulse.messenger.cloud.ChannelMessageUi
+import com.pulse.messenger.cloud.ChannelMemberUi
 import com.pulse.messenger.cloud.FriendUi
 import com.pulse.messenger.cloud.FriendRequestUi
 import com.pulse.messenger.cloud.SocialPostUi
@@ -1304,6 +1305,7 @@ private fun ChannelsScreen(gateway: SupabaseGateway, session: SupabaseSession) {
     var privateInviteCode by remember { mutableStateOf("") }
     var generatedInviteCode by remember { mutableStateOf<String?>(null) }
     var messages by remember { mutableStateOf<List<ChannelMessageUi>>(emptyList()) }
+    var channelMembers by remember { mutableStateOf<List<ChannelMemberUi>>(emptyList()) }
     var title by remember { mutableStateOf("") }
     var description by remember { mutableStateOf("") }
     var draft by remember { mutableStateOf("") }
@@ -1320,7 +1322,7 @@ private fun ChannelsScreen(gateway: SupabaseGateway, session: SupabaseSession) {
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(if (selected == null) "Каналы и сообщества" else selected!!.title, modifier = Modifier.weight(1f), color = PulseInk, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-            if (selected != null) TextButton(onClick = { selected = null; messages = emptyList() }) { Text("Назад") }
+            if (selected != null) TextButton(onClick = { selected = null; messages = emptyList(); channelMembers = emptyList() }) { Text("Назад") }
         }
         if (error != null) Text(error!!, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
         if (selected == null) {
@@ -1352,7 +1354,7 @@ private fun ChannelsScreen(gateway: SupabaseGateway, session: SupabaseSession) {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(channels, key = { it.id }) { channel ->
                     Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth().clickable {
-                        if (channel.isMember) scope.launch { selected = channel; val loaded = gateway.loadChannelMessages(session, channel.id); messages = loaded.value ?: emptyList(); error = loaded.error }
+                        if (channel.isMember) scope.launch { selected = channel; val loaded = gateway.loadChannelMessages(session, channel.id); messages = loaded.value ?: emptyList(); error = loaded.error; channelMembers = if (channel.canPost) gateway.loadChannelMembers(session, channel.id).value.orEmpty() else emptyList() }
                         else scope.launch { val joined = gateway.joinChannel(session, channel.id); if (joined.value == true) refreshChannels() else error = joined.error }
                     }) {
                         Column(Modifier.padding(14.dp)) {
@@ -1383,8 +1385,44 @@ private fun ChannelsScreen(gateway: SupabaseGateway, session: SupabaseSession) {
                     }
                 }
             }
+
+            if (selected?.canPost == true) {
+                Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+                    Column(Modifier.padding(12.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Участники · ${channelMembers.size}", color = PulseInk, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                            TextButton(onClick = { val active = selected ?: return@TextButton; scope.launch { val result = gateway.loadChannelMembers(session, active.id); channelMembers = result.value.orEmpty(); error = result.error } }) { Text("Обновить") }
+                        }
+                        if (channelMembers.isEmpty()) Text("Список участников пока пуст.", color = PulseMuted, fontSize = 12.sp)
+                        val myChannelRole = channelMembers.firstOrNull { it.userId == session.userId }?.role
+                        channelMembers.forEach { member ->
+                            Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(member.displayName, color = PulseInk, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                    Text("@${member.username ?: "без_username"} · " + when (member.role) { "owner" -> "владелец"; "admin" -> "администратор"; else -> "участник" }, color = PulseMuted, fontSize = 10.sp)
+                                }
+                                if (member.role != "owner" && member.userId != session.userId) {
+                                    if (myChannelRole == "owner") {
+                                        if (member.role == "admin") {
+                                            TextButton(onClick = { val active = selected ?: return@TextButton; scope.launch { val result = gateway.setChannelMemberAdmin(session, active.id, member.userId, false); if (result.value == true) channelMembers = gateway.loadChannelMembers(session, active.id).value.orEmpty() else error = result.error } }) { Text("Снять") }
+                                        } else {
+                                            TextButton(onClick = { val active = selected ?: return@TextButton; scope.launch { val result = gateway.setChannelMemberAdmin(session, active.id, member.userId, true); if (result.value == true) channelMembers = gateway.loadChannelMembers(session, active.id).value.orEmpty() else error = result.error } }) { Text("Админ") }
+                                        }
+                                    }
+                                    if (myChannelRole == "owner" || (myChannelRole == "admin" && member.role == "member")) {
+                                        TextButton(onClick = { val active = selected ?: return@TextButton; scope.launch { val result = gateway.removeChannelMember(session, active.id, member.userId); if (result.value == true) channelMembers = gateway.loadChannelMembers(session, active.id).value.orEmpty() else error = result.error } }) { Text("Удалить") }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                TextButton(onClick = { val active = selected ?: return@TextButton; scope.launch { val result = gateway.leaveChannel(session, active.id); if (result.value == true) { selected = null; messages = emptyList(); channelMembers = emptyList(); refreshChannels() } else error = result.error } }) { Text("Покинуть канал") }
+            }
             LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(messages, key = { it.id }) { message ->
+
                     Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(14.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {

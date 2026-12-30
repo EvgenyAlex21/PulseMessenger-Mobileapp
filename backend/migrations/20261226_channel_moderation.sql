@@ -1,4 +1,4 @@
--- Pulse Messenger 1.0.0: channel post moderation and invite revocation.
+-- Pulse Messenger 2.8.0: channel post moderation and invite revocation.
 -- Apply after 20261226_private_channels.sql.
 
 alter table public.pulse_channel_messages

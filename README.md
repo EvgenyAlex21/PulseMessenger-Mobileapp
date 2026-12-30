@@ -299,5 +299,9 @@ This release adds private channels and invitation codes. Apply `backend/migratio
 Private channels are listed only for their members through the authenticated `list_my_channels` RPC. Keep the Supabase RLS policies from the earlier channels migration enabled.
 
 
-### Version 1.0.0 — channel moderation
+### Version 2.8.0 — channel moderation
 Apply `backend/migrations/20261226_channel_moderation.sql` after `20261226_private_channels.sql`. Channel owners/admins can pin one post, delete channel posts, and revoke the current private invite code.
+
+## Обновление 1.0.0: управление участниками каналов
+
+Примените `backend/migrations/20261226_channel_membership_management.sql` после миграции `20261226_channel_moderation.sql`. В экране канала администраторы видят список участников. Владелец может назначать и снимать администраторов. Владелец и администраторы могут удалять обычных участников; администратор не может менять роли или удалять других администраторов. Участники могут покинуть канал. Владелец должен сначала передать владение (функция передачи владения пока не реализована).

@@ -45,6 +45,7 @@ data class SocialCommentUi(val id: String, val authorName: String, val username:
 data class StoryUi(val id: String, val authorId: String, val authorName: String, val username: String?, val mediaUrl: String, val createdAt: String, val expiresAt: String, val viewedByMe: Boolean, val viewsCount: Int)
 data class ChannelUi(val id: String, val title: String, val description: String, val ownerName: String, val isMember: Boolean, val membersCount: Int, val canPost: Boolean, val isPrivate: Boolean = false)
 data class ChannelMessageUi(val id: String, val authorName: String, val body: String, val createdAt: String, val isPinned: Boolean = false)
+data class ChannelMemberUi(val userId: String, val displayName: String, val username: String?, val role: String)
 data class CloudUserProfile(
     val id: String,
     val displayName: String,
@@ -834,6 +835,37 @@ class SupabaseGateway(
         val response = request("POST", "rest/v1/rpc/send_channel_message", session = session, body = JSONObject().put("p_channel_id", channelId).put("p_body", clean))
         if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
         GatewayResult(value = response.second.trim().trim('"').takeIf { it.isNotBlank() })
+    }
+
+
+    suspend fun loadChannelMembers(session: SupabaseSession, channelId: String): GatewayResult<List<ChannelMemberUi>> = withContext(Dispatchers.IO) {
+        val response = request("POST", "rest/v1/rpc/list_channel_members", session = session, body = JSONObject().put("p_channel_id", channelId))
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        val array = runCatching { JSONArray(response.second) }.getOrElse { return@withContext GatewayResult(error = "Не удалось разобрать список участников.") }
+        GatewayResult(value = (0 until array.length()).mapNotNull { i ->
+            val row = array.optJSONObject(i) ?: return@mapNotNull null
+            ChannelMemberUi(row.optString("member_id"), row.optString("display_name", "Пользователь"), row.optString("username").takeIf { it.isNotBlank() && it != "null" }, row.optString("role", "member"))
+        })
+    }
+
+    suspend fun setChannelMemberAdmin(session: SupabaseSession, channelId: String, userId: String, makeAdmin: Boolean): GatewayResult<Boolean> = withContext(Dispatchers.IO) {
+        val response = request("POST", "rest/v1/rpc/set_channel_member_role", session = session, body = JSONObject()
+            .put("p_channel_id", channelId).put("p_user_id", userId).put("p_role", if (makeAdmin) "admin" else "member"))
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        GatewayResult(value = true)
+    }
+
+    suspend fun removeChannelMember(session: SupabaseSession, channelId: String, userId: String): GatewayResult<Boolean> = withContext(Dispatchers.IO) {
+        val response = request("POST", "rest/v1/rpc/remove_channel_member", session = session, body = JSONObject()
+            .put("p_channel_id", channelId).put("p_user_id", userId))
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        GatewayResult(value = true)
+    }
+
+    suspend fun leaveChannel(session: SupabaseSession, channelId: String): GatewayResult<Boolean> = withContext(Dispatchers.IO) {
+        val response = request("POST", "rest/v1/rpc/leave_channel", session = session, body = JSONObject().put("p_channel_id", channelId))
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        GatewayResult(value = true)
     }
 
     suspend fun createChat(session: SupabaseSession, type: String, title: String?, memberIds: List<String>): GatewayResult<String> = withContext(Dispatchers.IO) {
