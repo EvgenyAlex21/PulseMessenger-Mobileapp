@@ -1375,6 +1375,10 @@ private fun ChannelsScreen(gateway: SupabaseGateway, session: SupabaseSession) {
                         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text(code, modifier = Modifier.weight(1f), color = PulseInk, fontWeight = FontWeight.Bold)
                             TextButton(onClick = { android.content.ClipData.newPlainText("Код приглашения", code).also { clip -> (context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager)?.setPrimaryClip(clip) } }) { Text("Копировать") }
+                            TextButton(onClick = {
+                                val active = selected ?: return@TextButton
+                                scope.launch { val result = gateway.revokeChannelInvite(session, active.id); if (result.value == true) generatedInviteCode = null else error = result.error }
+                            }) { Text("Отозвать") }
                         }
                     }
                 }
@@ -1382,7 +1386,32 @@ private fun ChannelsScreen(gateway: SupabaseGateway, session: SupabaseSession) {
             LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(messages, key = { it.id }) { message ->
                     Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(14.dp)) { Text(message.authorName, color = PulsePrimary, fontWeight = FontWeight.SemiBold, fontSize = 12.sp); Text(message.body, color = PulseInk, modifier = Modifier.padding(top = 5.dp)); Text(message.createdAt.take(16).replace('T', ' '), color = PulseMuted, fontSize = 10.sp, modifier = Modifier.padding(top = 6.dp)) }
+                        Column(Modifier.padding(14.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(message.authorName, modifier = Modifier.weight(1f), color = PulsePrimary, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                                if (message.isPinned) Text("Закреплено", color = PulsePrimary, fontSize = 10.sp)
+                            }
+                            Text(message.body, color = PulseInk, modifier = Modifier.padding(top = 5.dp))
+                            Text(message.createdAt.take(16).replace('T', ' '), color = PulseMuted, fontSize = 10.sp, modifier = Modifier.padding(top = 6.dp))
+                            if (selected?.canPost == true) {
+                                Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
+                                    TextButton(onClick = {
+                                        val active = selected ?: return@TextButton
+                                        scope.launch {
+                                            val result = gateway.setChannelMessagePinned(session, active.id, message.id, !message.isPinned)
+                                            if (result.value == true) messages = gateway.loadChannelMessages(session, active.id).value ?: messages else error = result.error
+                                        }
+                                    }) { Text(if (message.isPinned) "Открепить" else "Закрепить") }
+                                    TextButton(onClick = {
+                                        val active = selected ?: return@TextButton
+                                        scope.launch {
+                                            val result = gateway.deleteChannelMessage(session, active.id, message.id)
+                                            if (result.value == true) messages = messages.filterNot { it.id == message.id } else error = result.error
+                                        }
+                                    }) { Text("Удалить", color = MaterialTheme.colorScheme.error) }
+                                }
+                            }
+                        }
                     }
                 }
             }

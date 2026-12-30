@@ -1,4 +1,4 @@
--- Pulse Messenger 1.0.0: private channels and invite codes.
+-- Pulse Messenger 2.7.0: private channels and invite codes.
 -- Apply after 20261226_channels.sql.
 alter table public.pulse_channels drop constraint if exists pulse_channels_visibility_check;
 alter table public.pulse_channels add constraint pulse_channels_visibility_check check (visibility in ('public','private'));

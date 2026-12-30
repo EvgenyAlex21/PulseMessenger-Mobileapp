@@ -44,7 +44,7 @@ data class SocialPostUi(val id: String, val authorId: String, val authorName: St
 data class SocialCommentUi(val id: String, val authorName: String, val username: String?, val body: String, val createdAt: String)
 data class StoryUi(val id: String, val authorId: String, val authorName: String, val username: String?, val mediaUrl: String, val createdAt: String, val expiresAt: String, val viewedByMe: Boolean, val viewsCount: Int)
 data class ChannelUi(val id: String, val title: String, val description: String, val ownerName: String, val isMember: Boolean, val membersCount: Int, val canPost: Boolean, val isPrivate: Boolean = false)
-data class ChannelMessageUi(val id: String, val authorName: String, val body: String, val createdAt: String)
+data class ChannelMessageUi(val id: String, val authorName: String, val body: String, val createdAt: String, val isPinned: Boolean = false)
 data class CloudUserProfile(
     val id: String,
     val displayName: String,
@@ -805,8 +805,26 @@ class SupabaseGateway(
         val array = runCatching { JSONArray(response.second) }.getOrElse { return@withContext GatewayResult(error = "Не удалось разобрать сообщения канала.") }
         GatewayResult(value = (0 until array.length()).mapNotNull { i ->
             val row = array.optJSONObject(i) ?: return@mapNotNull null
-            ChannelMessageUi(row.optString("message_id"), row.optString("author_name", "Автор"), row.optString("body"), row.optString("created_at"))
+            ChannelMessageUi(row.optString("message_id"), row.optString("author_name", "Автор"), row.optString("body"), row.optString("created_at"), row.optBoolean("is_pinned"))
         })
+    }
+
+    suspend fun setChannelMessagePinned(session: SupabaseSession, channelId: String, messageId: String, pinned: Boolean): GatewayResult<Boolean> = withContext(Dispatchers.IO) {
+        val response = request("POST", "rest/v1/rpc/set_channel_message_pinned", session = session, body = JSONObject().put("p_channel_id", channelId).put("p_message_id", messageId).put("p_pinned", pinned))
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        GatewayResult(value = true)
+    }
+
+    suspend fun deleteChannelMessage(session: SupabaseSession, channelId: String, messageId: String): GatewayResult<Boolean> = withContext(Dispatchers.IO) {
+        val response = request("POST", "rest/v1/rpc/delete_channel_message", session = session, body = JSONObject().put("p_channel_id", channelId).put("p_message_id", messageId))
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        GatewayResult(value = true)
+    }
+
+    suspend fun revokeChannelInvite(session: SupabaseSession, channelId: String): GatewayResult<Boolean> = withContext(Dispatchers.IO) {
+        val response = request("POST", "rest/v1/rpc/revoke_channel_invite", session = session, body = JSONObject().put("p_channel_id", channelId))
+        if (response.first !in 200..299) return@withContext GatewayResult(error = errorMessage(response.second))
+        GatewayResult(value = true)
     }
 
     suspend fun sendChannelMessage(session: SupabaseSession, channelId: String, body: String): GatewayResult<String> = withContext(Dispatchers.IO) {
