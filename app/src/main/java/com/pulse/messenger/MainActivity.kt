@@ -1,0 +1,767 @@
+package com.pulse.messenger
+
+import android.os.Bundle
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.Chat
+import androidx.compose.material.icons.filled.Contacts
+import androidx.compose.material.icons.filled.DoneAll
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Phone
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Send
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.VideoCall
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.pulse.messenger.data.ChatKind
+import com.pulse.messenger.data.ChatUi
+import com.pulse.messenger.data.ContactUi
+import com.pulse.messenger.data.LocalMessengerStore
+import com.pulse.messenger.data.MainTab
+import com.pulse.messenger.data.MessageUi
+import java.util.UUID
+
+private val PulsePrimary = Color(0xFF5865E8)
+private val PulseBackground = Color(0xFFF6F7FB)
+private val PulseInk = Color(0xFF20243A)
+private val PulseMuted = Color(0xFF85899D)
+private val PulseLine = Color(0xFFE9EAF1)
+private val PulseGreen = Color(0xFF2DBE88)
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val store = LocalMessengerStore(this)
+        setContent {
+            PulseTheme {
+                MessengerApp(store = store)
+            }
+        }
+    }
+}
+
+@Composable
+private fun PulseTheme(content: @Composable () -> Unit) {
+    MaterialTheme(
+        colorScheme = lightColorScheme(
+            primary = PulsePrimary,
+            onPrimary = Color.White,
+            secondary = PulseGreen,
+            background = PulseBackground,
+            surface = Color.White,
+            onSurface = PulseInk,
+            onBackground = PulseInk
+        ),
+        content = content
+    )
+}
+
+@Composable
+private fun MessengerApp(store: LocalMessengerStore) {
+    var chats by remember { mutableStateOf(store.loadChats()) }
+    var selectedChatId by remember { mutableStateOf<String?>(null) }
+    var currentTab by remember { mutableStateOf(MainTab.CHATS) }
+    var showNewChat by remember { mutableStateOf(false) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val contacts = remember {
+        listOf(
+            ContactUi("Александр", "АС", "был(а) недавно", true),
+            ContactUi("Мария", "М", "в сети", true),
+            ContactUi("Иван Петров", "ИП", "был(а) 15 минут назад"),
+            ContactUi("Екатерина", "Е", "была сегодня"),
+            ContactUi("Дмитрий", "Д", "в сети", true),
+            ContactUi("Анна", "А", "была вчера"),
+            ContactUi("Команда проекта", "КП", "Групповой чат")
+        )
+    }
+
+    LaunchedEffect(chats) { store.saveChats(chats) }
+
+    fun openContact(contact: ContactUi) {
+        val existing = chats.firstOrNull {
+            it.title == contact.name && it.kind == if (contact.name == "Команда проекта") ChatKind.GROUP else ChatKind.PERSONAL
+        }
+        if (existing != null) {
+            selectedChatId = existing.id
+        } else {
+            val newChat = ChatUi(
+                id = UUID.randomUUID().toString(),
+                title = contact.name,
+                initials = contact.initials,
+                subtitle = if (contact.online) "в сети" else contact.subtitle,
+                lastMessage = "Начните общение",
+                time = "сейчас",
+                online = contact.online,
+                kind = if (contact.name == "Команда проекта") ChatKind.GROUP else ChatKind.PERSONAL,
+                messages = emptyList()
+            )
+            chats = listOf(newChat) + chats
+            selectedChatId = newChat.id
+        }
+    }
+
+    val selectedChat = chats.firstOrNull { it.id == selectedChatId }
+
+    Scaffold(
+        containerColor = PulseBackground,
+        contentWindowInsets = WindowInsets.statusBars,
+        bottomBar = {
+            if (selectedChat == null) {
+                NavigationBar(
+                    containerColor = Color.White,
+                    windowInsets = WindowInsets.navigationBars
+                ) {
+                    MainTab.values().forEach { tab ->
+                        NavigationBarItem(
+                            selected = currentTab == tab,
+                            onClick = { currentTab = tab },
+                            icon = {
+                                Icon(
+                                    imageVector = when (tab) {
+                                        MainTab.CHATS -> Icons.Default.Chat
+                                        MainTab.CONTACTS -> Icons.Default.Contacts
+                                        MainTab.CALLS -> Icons.Default.Call
+                                        MainTab.PROFILE -> Icons.Default.Person
+                                    },
+                                    contentDescription = tab.label
+                                )
+                            },
+                            label = { Text(tab.label, fontSize = 11.sp) },
+                            alwaysShowLabel = true
+                        )
+                    }
+                }
+            }
+        },
+        floatingActionButton = {
+            if (selectedChat == null && currentTab == MainTab.CHATS) {
+                FilledIconButton(
+                    onClick = { showNewChat = true },
+                    modifier = Modifier.size(58.dp),
+                    shape = CircleShape
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = "Новый чат", modifier = Modifier.size(28.dp))
+                }
+            }
+        }
+    ) { padding ->
+        Box(modifier = Modifier.fillMaxSize().padding(padding)) {
+            if (selectedChat != null) {
+                ChatScreen(
+                    chat = selectedChat,
+                    onBack = { selectedChatId = null },
+                    onCall = {
+                        Toast.makeText(context, "Звонки подключаются на серверном этапе", Toast.LENGTH_SHORT).show()
+                    },
+                    onSend = { text ->
+                        val now = LocalMessengerStore.currentTime()
+                        chats = chats.map { chat ->
+                            if (chat.id == selectedChat.id) {
+                                val message = MessageUi(
+                                    id = System.currentTimeMillis(),
+                                    text = text,
+                                    time = now,
+                                    isMine = true,
+                                    read = false
+                                )
+                                chat.copy(lastMessage = text, time = now, unread = 0, messages = chat.messages + message)
+                            } else chat
+                        }
+                    },
+                    onAttachment = {
+                        Toast.makeText(context, "Выбор файлов будет подключён вместе с разрешениями Android", Toast.LENGTH_SHORT).show()
+                    }
+                )
+            } else {
+                when (currentTab) {
+                    MainTab.CHATS -> ChatListScreen(
+                        chats = chats,
+                        onOpen = { selectedChatId = it.id },
+                        onNewChat = { showNewChat = true }
+                    )
+                    MainTab.CONTACTS -> ContactsScreen(
+                        contacts = contacts,
+                        onOpen = { openContact(it) },
+                        onCall = { contact ->
+                            Toast.makeText(context, "Звонок: ${contact.name} — функция требует серверной телефонии", Toast.LENGTH_SHORT).show()
+                        }
+                    )
+                    MainTab.CALLS -> CallsScreen(
+                        onCall = { name -> Toast.makeText(context, "Вызов $name требует серверной телефонии", Toast.LENGTH_SHORT).show() }
+                    )
+                    MainTab.PROFILE -> ProfileScreen()
+                }
+            }
+        }
+    }
+
+    if (showNewChat) {
+        NewChatDialog(
+            contacts = contacts,
+            onDismiss = { showNewChat = false },
+            onSelect = { contact ->
+                showNewChat = false
+                openContact(contact)
+            }
+        )
+    }
+}
+
+@Composable
+private fun ChatListScreen(
+    chats: List<ChatUi>,
+    onOpen: (ChatUi) -> Unit,
+    onNewChat: () -> Unit
+) {
+    var search by remember { mutableStateOf("") }
+    var filter by remember { mutableStateOf("Все") }
+    val filters = listOf("Все", "Личные", "Группы", "Каналы")
+    val visibleChats = chats.filter { chat ->
+        val matchesSearch = search.isBlank() || chat.title.contains(search, ignoreCase = true) || chat.lastMessage.contains(search, ignoreCase = true)
+        val matchesFilter = when (filter) {
+            "Личные" -> chat.kind == ChatKind.PERSONAL
+            "Группы" -> chat.kind == ChatKind.GROUP
+            "Каналы" -> chat.kind == ChatKind.CHANNEL
+            else -> true
+        }
+        matchesSearch && matchesFilter
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 16.dp, top = 14.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier.size(38.dp).clip(RoundedCornerShape(13.dp)).background(PulsePrimary),
+                contentAlignment = Alignment.Center
+            ) {
+                Text("P", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 23.sp)
+            }
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text("pulse", color = PulseInk, fontSize = 25.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = (-1).sp)
+                Text("Твои люди. Твои разговоры.", color = PulseMuted, fontSize = 11.sp)
+            }
+            IconButton(onClick = onNewChat) {
+                Icon(Icons.Default.Edit, contentDescription = "Создать чат", tint = PulsePrimary)
+            }
+        }
+
+        OutlinedTextField(
+            value = search,
+            onValueChange = { search = it },
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            singleLine = true,
+            placeholder = { Text("Поиск по чатам", color = PulseMuted) },
+            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = PulseMuted) },
+            shape = RoundedCornerShape(16.dp)
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 13.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            filters.forEach { item ->
+                val selected = filter == item
+                Surface(
+                    color = if (selected) PulsePrimary else Color.White,
+                    shape = RoundedCornerShape(30.dp),
+                    border = if (selected) null else androidx.compose.foundation.BorderStroke(1.dp, PulseLine),
+                    modifier = Modifier.clickable { filter = item }
+                ) {
+                    Text(
+                        item,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
+                        color = if (selected) Color.White else PulseMuted,
+                        fontSize = 13.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                    )
+                }
+            }
+        }
+
+        if (filter == "Все" && search.isBlank()) {
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = 18.dp, end = 18.dp, bottom = 13.dp),
+                horizontalArrangement = Arrangement.spacedBy(15.dp)
+            ) {
+                StoryAvatar("М", "Мария", true)
+                StoryAvatar("Д", "Дмитрий", true)
+                StoryAvatar("А", "Анна", false)
+                StoryAvatar("И", "Иван", true)
+                StoryAvatar("+", "Добавить", false, isAdd = true)
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Сообщения", color = PulseInk, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+            Spacer(Modifier.weight(1f))
+            Text("${visibleChats.size}", color = PulseMuted, fontSize = 12.sp)
+        }
+        if (visibleChats.isEmpty()) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(Icons.Default.Chat, contentDescription = null, tint = PulseMuted, modifier = Modifier.size(42.dp))
+                    Spacer(Modifier.height(10.dp))
+                    Text("Ничего не найдено", color = PulseMuted)
+                }
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 82.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                items(visibleChats, key = { it.id }) { chat ->
+                    ChatListItem(chat = chat, onClick = { onOpen(chat) })
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StoryAvatar(name: String, label: String, viewed: Boolean, isAdd: Boolean = false) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(58.dp)) {
+        Box(
+            modifier = Modifier
+                .size(55.dp)
+                .then(if (!isAdd && !viewed) Modifier.border(2.dp, PulsePrimary, CircleShape) else Modifier.border(1.dp, PulseLine, CircleShape))
+                .padding(4.dp)
+                .clip(CircleShape)
+                .background(if (isAdd) Color(0xFFEEF0FF) else avatarColor(label)),
+            contentAlignment = Alignment.Center
+        ) {
+            if (isAdd) Icon(Icons.Default.Add, contentDescription = null, tint = PulsePrimary)
+            else Text(name, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+        }
+        Spacer(Modifier.height(5.dp))
+        Text(label, color = PulseMuted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+private fun ChatListItem(chat: ChatUi, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Color.White)
+            .clickable(onClick = onClick).padding(horizontal = 11.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Avatar(chat.initials, size = 53, online = chat.online)
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(chat.title, color = PulseInk, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                if (chat.pinned) {
+                    Spacer(Modifier.width(5.dp))
+                    Text("◆", color = PulseMuted, fontSize = 8.sp)
+                }
+                if (chat.muted) {
+                    Spacer(Modifier.width(4.dp))
+                    Text("◌", color = PulseMuted, fontSize = 10.sp)
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(chat.lastMessage, color = PulseMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Spacer(Modifier.width(8.dp))
+        Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.Center) {
+            Text(chat.time, color = if (chat.unread > 0) PulsePrimary else PulseMuted, fontSize = 10.sp)
+            Spacer(Modifier.height(7.dp))
+            if (chat.unread > 0) {
+                Box(modifier = Modifier.clip(CircleShape).background(PulsePrimary).padding(horizontal = 7.dp, vertical = 3.dp)) {
+                    Text(chat.unread.toString(), color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                }
+            } else if (chat.messages.lastOrNull()?.isMine == true) {
+                Icon(Icons.Default.DoneAll, contentDescription = "Прочитано", tint = PulsePrimary, modifier = Modifier.size(15.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatScreen(
+    chat: ChatUi,
+    onBack: () -> Unit,
+    onCall: () -> Unit,
+    onSend: (String) -> Unit,
+    onAttachment: () -> Unit
+) {
+    var draft by remember(chat.id) { mutableStateOf("") }
+    val listState = rememberLazyListState()
+    LaunchedEffect(chat.messages.size) {
+        if (chat.messages.isNotEmpty()) listState.animateScrollToItem(chat.messages.lastIndex)
+    }
+
+    Column(modifier = Modifier.fillMaxSize().background(PulseBackground)) {
+        Row(
+            modifier = Modifier.fillMaxWidth().background(Color.White).padding(horizontal = 8.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, contentDescription = "Назад", tint = PulseInk) }
+            Avatar(chat.initials, size = 42, online = chat.online)
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(chat.title, color = PulseInk, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(if (chat.online) "в сети" else chat.subtitle, color = if (chat.online) PulseGreen else PulseMuted, fontSize = 11.sp)
+            }
+            IconButton(onClick = onCall) { Icon(Icons.Default.Phone, contentDescription = "Позвонить", tint = PulsePrimary) }
+            IconButton(onClick = onCall) { Icon(Icons.Default.VideoCall, contentDescription = "Видеозвонок", tint = PulsePrimary) }
+            IconButton(onClick = { }) { Icon(Icons.Default.MoreVert, contentDescription = "Ещё", tint = PulseMuted) }
+        }
+
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            if (chat.messages.isEmpty()) {
+                Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Avatar(chat.initials, size = 72, online = chat.online)
+                    Spacer(Modifier.height(12.dp))
+                    Text("Это начало вашей переписки", color = PulseMuted, fontSize = 13.sp)
+                    Text("Отправьте первое сообщение 👋", color = PulseMuted, fontSize = 12.sp)
+                }
+            } else {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 18.dp),
+                    verticalArrangement = Arrangement.spacedBy(9.dp)
+                ) {
+                    item {
+                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            Surface(color = Color(0xFFE9EAF2), shape = RoundedCornerShape(20.dp)) {
+                                Text("Сегодня", color = PulseMuted, fontSize = 10.sp, modifier = Modifier.padding(horizontal = 13.dp, vertical = 6.dp))
+                            }
+                        }
+                    }
+                    items(chat.messages, key = { it.id }) { message ->
+                        MessageBubble(message)
+                    }
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth().background(Color.White).padding(horizontal = 9.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onAttachment) { Icon(Icons.Default.AttachFile, contentDescription = "Прикрепить", tint = PulseMuted) }
+            TextField(
+                value = draft,
+                onValueChange = { draft = it },
+                modifier = Modifier.weight(1f),
+                placeholder = { Text("Сообщение…", color = PulseMuted, fontSize = 14.sp) },
+                shape = RoundedCornerShape(22.dp),
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                keyboardActions = KeyboardActions(onSend = {
+                    val ready = draft.trim()
+                    if (ready.isNotEmpty()) { onSend(ready); draft = "" }
+                }),
+                colors = TextFieldDefaults.colors(
+                    focusedContainerColor = PulseBackground,
+                    unfocusedContainerColor = PulseBackground,
+                    focusedIndicatorColor = Color.Transparent,
+                    unfocusedIndicatorColor = Color.Transparent,
+                    cursorColor = PulsePrimary
+                )
+            )
+            Spacer(Modifier.width(7.dp))
+            FilledIconButton(
+                onClick = {
+                    val ready = draft.trim()
+                    if (ready.isNotEmpty()) { onSend(ready); draft = "" }
+                },
+                modifier = Modifier.size(46.dp),
+                shape = CircleShape
+            ) {
+                Icon(if (draft.isBlank()) Icons.Default.Mic else Icons.Default.Send, contentDescription = "Отправить")
+            }
+        }
+    }
+}
+
+@Composable
+private fun MessageBubble(message: MessageUi) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = if (message.isMine) Arrangement.End else Arrangement.Start
+    ) {
+        Surface(
+            color = if (message.isMine) Color(0xFFE8EAFE) else Color.White,
+            shape = RoundedCornerShape(
+                topStart = 17.dp,
+                topEnd = 17.dp,
+                bottomEnd = if (message.isMine) 5.dp else 17.dp,
+                bottomStart = if (message.isMine) 17.dp else 5.dp
+            ),
+            shadowElevation = 1.dp,
+            modifier = Modifier.fillMaxWidth(0.84f)
+        ) {
+            Column(modifier = Modifier.padding(horizontal = 13.dp, vertical = 9.dp)) {
+                Text(message.text, color = PulseInk, fontSize = 14.sp, lineHeight = 19.sp)
+                Spacer(Modifier.height(4.dp))
+                Row(modifier = Modifier.align(Alignment.End), verticalAlignment = Alignment.CenterVertically) {
+                    Text(message.time, color = PulseMuted, fontSize = 9.sp)
+                    if (message.isMine) {
+                        Spacer(Modifier.width(4.dp))
+                        Icon(Icons.Default.DoneAll, contentDescription = null, tint = PulsePrimary, modifier = Modifier.size(13.dp))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ContactsScreen(contacts: List<ContactUi>, onOpen: (ContactUi) -> Unit, onCall: (ContactUi) -> Unit) {
+    Column(modifier = Modifier.fillMaxSize()) {
+        Text("Контакты", modifier = Modifier.padding(start = 20.dp, top = 20.dp, bottom = 5.dp), color = PulseInk, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+        Text("Люди, с которыми вы общаетесь", modifier = Modifier.padding(start = 20.dp, bottom = 15.dp), color = PulseMuted, fontSize = 12.sp)
+        LazyColumn(contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            items(contacts, key = { it.name }) { contact ->
+                Row(
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Color.White).clickable { onOpen(contact) }.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Avatar(contact.initials, size = 48, online = contact.online)
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(contact.name, color = PulseInk, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                        Text(contact.subtitle, color = PulseMuted, fontSize = 11.sp)
+                    }
+                    IconButton(onClick = { onCall(contact) }) { Icon(Icons.Default.Call, contentDescription = "Позвонить", tint = PulsePrimary) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CallsScreen(onCall: (String) -> Unit) {
+    val calls = listOf(
+        Triple("Мария", "Исходящий · Сегодня, 20:12", true),
+        Triple("Александр", "Входящий · Сегодня, 18:46", true),
+        Triple("Иван Петров", "Пропущенный · Вчера, 22:03", false),
+        Triple("Екатерина", "Видеозвонок · Вчера, 17:20", true)
+    )
+    Column(modifier = Modifier.fillMaxSize()) {
+        Text("Звонки", modifier = Modifier.padding(start = 20.dp, top = 20.dp, bottom = 5.dp), color = PulseInk, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+        Text("История вызовов", modifier = Modifier.padding(start = 20.dp, bottom = 15.dp), color = PulseMuted, fontSize = 12.sp)
+        LazyColumn(contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            items(calls) { item ->
+                Row(
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Color.White).padding(horizontal = 12.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Avatar(item.first.take(1), size = 48)
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(item.first, color = PulseInk, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                        Text(item.second, color = if (item.third) PulseMuted else Color(0xFFE05C67), fontSize = 11.sp)
+                    }
+                    IconButton(onClick = { onCall(item.first) }) { Icon(Icons.Default.Call, contentDescription = "Повторить вызов", tint = PulsePrimary) }
+                }
+            }
+        }
+        Card(
+            modifier = Modifier.fillMaxWidth().padding(16.dp),
+            colors = CardDefaults.cardColors(containerColor = Color(0xFFEDEEFF)),
+            shape = RoundedCornerShape(18.dp)
+        ) {
+            Row(Modifier.padding(15.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.VideoCall, contentDescription = null, tint = PulsePrimary, modifier = Modifier.size(28.dp))
+                Spacer(Modifier.width(12.dp))
+                Column {
+                    Text("Голосовые и видеозвонки", color = PulseInk, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    Text("Интерфейс готов; для реальных вызовов нужен VoIP-сервер.", color = PulseMuted, fontSize = 11.sp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProfileScreen() {
+    var notifications by remember { mutableStateOf(true) }
+    var showOnline by remember { mutableStateOf(true) }
+    var saveMedia by remember { mutableStateOf(false) }
+    Column(modifier = Modifier.fillMaxSize()) {
+        Text("Профиль", modifier = Modifier.padding(start = 20.dp, top = 20.dp, bottom = 18.dp), color = PulseInk, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+        Card(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
+            colors = CardDefaults.cardColors(containerColor = Color.White),
+            shape = RoundedCornerShape(22.dp)
+        ) {
+            Row(Modifier.fillMaxWidth().padding(17.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(modifier = Modifier.size(64.dp).clip(CircleShape).background(PulsePrimary), contentAlignment = Alignment.Center) {
+                    Text("Р", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 27.sp)
+                }
+                Spacer(Modifier.width(14.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Ваш профиль", color = PulseInk, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                    Text("Настройте имя и фотографию", color = PulseMuted, fontSize = 11.sp)
+                }
+                Icon(Icons.Default.Edit, contentDescription = "Редактировать", tint = PulsePrimary)
+            }
+        }
+        Text("НАСТРОЙКИ", modifier = Modifier.padding(start = 21.dp, top = 22.dp, bottom = 8.dp), color = PulseMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+        SettingToggle(Icons.Default.Notifications, "Уведомления", "Звуки и уведомления о сообщениях", notifications) { notifications = it }
+        SettingToggle(Icons.Default.Shield, "Конфиденциальность", "Показывать статус «в сети»", showOnline) { showOnline = it }
+        SettingToggle(Icons.Default.Image, "Автозагрузка медиа", "Сохранять фото и видео на устройстве", saveMedia) { saveMedia = it }
+        Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Default.Settings, contentDescription = null, tint = PulseMuted)
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text("О приложении", color = PulseInk, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                Text("Pulse Messenger · версия 1.0.0 (демо)", color = PulseMuted, fontSize = 11.sp)
+            }
+        }
+        Spacer(Modifier.weight(1f))
+        Text("Ваши сообщения хранятся локально на этом устройстве.", modifier = Modifier.fillMaxWidth().padding(18.dp), color = PulseMuted, fontSize = 11.sp)
+    }
+}
+
+@Composable
+private fun SettingToggle(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, subtitle: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(icon, contentDescription = null, tint = PulsePrimary, modifier = Modifier.size(22.dp))
+        Spacer(Modifier.width(13.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, color = PulseInk, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Text(subtitle, color = PulseMuted, fontSize = 10.sp)
+        }
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+@Composable
+private fun NewChatDialog(contacts: List<ContactUi>, onDismiss: () -> Unit, onSelect: (ContactUi) -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Новое сообщение", color = PulseInk, fontWeight = FontWeight.Bold) },
+        text = {
+            Column {
+                Text("Выберите контакт, чтобы начать переписку", color = PulseMuted, fontSize = 12.sp)
+                Spacer(Modifier.height(10.dp))
+                contacts.forEach { contact ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { onSelect(contact) }.padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Avatar(contact.initials, size = 40, online = contact.online)
+                        Spacer(Modifier.width(10.dp))
+                        Column {
+                            Text(contact.name, color = PulseInk, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Text(contact.subtitle, color = PulseMuted, fontSize = 10.sp)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Закрыть") } },
+        containerColor = Color.White
+    )
+}
+
+@Composable
+private fun Avatar(initials: String, size: Int, online: Boolean = false) {
+    Box(modifier = Modifier.size(size.dp)) {
+        Box(
+            modifier = Modifier.fillMaxSize().clip(CircleShape).background(avatarColor(initials)),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(initials.take(2), color = Color.White, fontWeight = FontWeight.Bold, fontSize = (size / 2.8f).sp)
+        }
+        if (online) {
+            Box(
+                modifier = Modifier.size(12.dp).align(Alignment.BottomEnd).clip(CircleShape).background(PulseGreen).border(2.dp, Color.White, CircleShape)
+            )
+        }
+    }
+}
+
+private fun avatarColor(seed: String): Color {
+    val palette = listOf(
+        Color(0xFF8A78D7), Color(0xFFE39B70), Color(0xFF58A9A1),
+        Color(0xFF6D8EDB), Color(0xFFD77C9B), Color(0xFF8AAB67),
+        Color(0xFFB18A65), Color(0xFF6587A8)
+    )
+    val index = (seed.hashCode().toLong().and(0x7FFFFFFF) % palette.size).toInt()
+    return palette[index]
+}
