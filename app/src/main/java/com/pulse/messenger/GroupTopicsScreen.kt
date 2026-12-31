@@ -82,7 +82,8 @@ fun GroupTopicsScreen(
     gateway: SupabaseGateway,
     session: SupabaseSession,
     chat: ChatUi,
-    onClose: () -> Unit
+    onClose: () -> Unit,
+    dontMarkRead: Boolean = false
 ) {
     val scope = rememberCoroutineScope()
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -181,19 +182,19 @@ fun GroupTopicsScreen(
         refreshTopics()
     }
 
-    LaunchedEffect(selectedTopic?.id, selectedThreadRoot?.serverId) {
+    LaunchedEffect(selectedTopic?.id, selectedThreadRoot?.serverId, dontMarkRead) {
         val topic = selectedTopic ?: return@LaunchedEffect
         messages = emptyList()
         hasOlderMessages = false
         refreshMessages(topic, selectedThreadRoot?.serverId)
-        if (selectedThreadRoot == null) {
+        if (selectedThreadRoot == null && !dontMarkRead) {
             gateway.markGroupTopicRead(session, chat.id, topic.id)
             refreshTopics()
         }
         while (true) {
             delay(15_000L)
             refreshMessages(topic, selectedThreadRoot?.serverId)
-            if (selectedThreadRoot == null) gateway.markGroupTopicRead(session, chat.id, topic.id)
+            if (selectedThreadRoot == null && !dontMarkRead) gateway.markGroupTopicRead(session, chat.id, topic.id)
         }
     }
 
@@ -217,7 +218,7 @@ fun GroupTopicsScreen(
                         selectedThreadRoot != null -> "Ветка обсуждения"
                         selectedTopic != null -> selectedTopic!!.title
                         else -> "Темы группы"
-                    }, color = TopicInk, fontWeight = FontWeight.Bold, fontSize = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+                    }, color = TopicInk, fontWeight = FontWeight.SemiBold, fontSize = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
                 )
                 Text(chat.title, color = TopicMuted, fontSize = 11.sp)
             }

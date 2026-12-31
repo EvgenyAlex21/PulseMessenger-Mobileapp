@@ -54,6 +54,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -267,6 +268,7 @@ internal fun ChatListScreen(
     userId: String? = null,
     hiddenAccessGranted: Boolean = false,
     onHiddenUnlocked: () -> Unit = {},
+    settings: PulseSettings = PulseSettings(),
     onUpdateSettings: (ChatUi, Boolean, Boolean, String?, Boolean, Boolean, Boolean) -> Unit
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -281,61 +283,107 @@ internal fun ChatListScreen(
     var hiddenPin by remember { mutableStateOf("") }
     var hiddenPinError by remember { mutableStateOf<String?>(null) }
     val folders = chats.mapNotNull { it.folderName }.distinct().sorted()
-    val filters = listOf("Все", "Личные", "Группы", "Каналы", "Избранное", "Архив", "Скрытые") + folders
+    val filters = (if (settings.hideAllChatsTab) emptyList() else listOf("Все")) +
+        listOf("Личные", "Группы", "Каналы", "Избранное") +
+        (if (settings.hideArchiveFromList) emptyList() else listOf("Архив")) + listOf("Скрытые") + folders
+    LaunchedEffect(settings.showChatFilters) { if (!settings.showChatFilters) filter = "Все" }
     val visibleChats = if (filter == "Скрытые" && !hiddenUnlocked) emptyList() else organizeChats(chats, filter, search)
 
-    Column(modifier = Modifier.fillMaxSize()) {
+    Column(modifier = Modifier.fillMaxSize().background(Color.White)) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 16.dp, top = 14.dp, bottom = 10.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(Color.White)
+                .padding(start = 16.dp, end = 4.dp, top = 8.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
-                modifier = Modifier.size(38.dp).clip(RoundedCornerShape(13.dp)).background(PulsePrimary),
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(PulsePrimary),
                 contentAlignment = Alignment.Center
-            ) { Text("P", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 23.sp) }
-            Spacer(Modifier.width(10.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text("pulse", color = PulseInk, fontSize = 25.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = (-1).sp)
-                Text("Твои люди. Твои разговоры.", color = PulseMuted, fontSize = 11.sp)
+            ) {
+                Text("P", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 20.sp)
             }
-            IconButton(onClick = onGlobalSearch) { Icon(Icons.Default.Search, contentDescription = "Поиск по Pulse", tint = PulsePrimary) }
-            IconButton(onClick = onNewChat) { Icon(Icons.Default.Edit, contentDescription = "Создать чат", tint = PulsePrimary) }
-        }
-
-        OutlinedTextField(
-            value = search, onValueChange = { search = it },
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp), singleLine = true,
-            placeholder = { Text("Поиск по чатам", color = PulseMuted) },
-            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = PulseMuted) },
-            shape = RoundedCornerShape(16.dp)
-        )
-
-        Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 13.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            filters.forEach { item ->
-                val selected = filter == item
-                Surface(
-                    color = if (selected) PulsePrimary else Color.White,
-                    shape = RoundedCornerShape(30.dp),
-                    border = if (selected) null else androidx.compose.foundation.BorderStroke(1.dp, PulseLine),
-                    modifier = Modifier.clickable {
-                        if (item == "Скрытые") {
-                            if (userId != null && com.pulse.messenger.security.AppLockStore.isEnabled(context, userId)) {
-                                showHiddenPinDialog = true; hiddenPin = ""; hiddenPinError = null
-                            } else Toast.makeText(context, "Сначала включите блокировку приложения с PIN в настройках профиля.", Toast.LENGTH_LONG).show()
-                        } else { filter = item; hiddenUnlocked = false }
-                    }
-                ) {
-                    Text(item, modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
-                        color = if (selected) Color.White else PulseMuted, fontSize = 13.sp,
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium)
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(settings.chatHeaderText, color = PulseInk, fontSize = 22.sp, fontWeight = FontWeight.Bold, textAlign = if (settings.centerChatTitle) androidx.compose.ui.text.style.TextAlign.Center else androidx.compose.ui.text.style.TextAlign.Start)
+                if (!settings.hideProfileStatus) Text("Мессенджер", color = PulseMuted, fontSize = 12.sp, textAlign = if (settings.centerChatTitle) androidx.compose.ui.text.style.TextAlign.Center else androidx.compose.ui.text.style.TextAlign.Start)
+            }
+            if (settings.showChatSearch) {
+                IconButton(onClick = onGlobalSearch) {
+                    Icon(Icons.Default.Search, contentDescription = "Поиск", tint = PulseInk)
+                }
+            }
+            if (!settings.hideNewChatButton) {
+                IconButton(onClick = onNewChat) {
+                    Icon(Icons.Default.Edit, contentDescription = "Новый чат", tint = PulsePrimary)
                 }
             }
         }
 
-        if (filter == "Все" && search.isBlank()) {
+        if (settings.showChatSearch) {
+            OutlinedTextField(
+                value = search, onValueChange = { search = it },
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                singleLine = true,
+                placeholder = { Text("Поиск", color = PulseMuted) },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = PulseMuted) },
+                colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = PulseBackground,
+                    unfocusedContainerColor = PulseBackground,
+                    disabledContainerColor = PulseBackground,
+                    focusedBorderColor = Color.Transparent,
+                    unfocusedBorderColor = Color.Transparent
+                ),
+                shape = RoundedCornerShape(22.dp)
+            )
+        }
+
+        if (settings.showChatFilters) {
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                filters.forEach { item ->
+                    val selected = filter == item
+                    val folderIcon = when (item) {
+                        "Все" -> "▦"; "Личные" -> "●"; "Группы" -> "♧"; "Каналы" -> "◉"
+                        "Избранное" -> "★"; "Архив" -> "▣"; "Скрытые" -> "▤"; else -> "▱"
+                    }
+                    val folderTitle = when (settings.folderHeaderStyle) {
+                        "Только иконки" -> folderIcon
+                        "Иконки и названия" -> "$folderIcon  $item"
+                        else -> item
+                    }
+                    val folderUnread = when (settings.folderUnreadCounter) {
+                        "Все чаты" -> organizeChats(chats, item, "").sumOf { it.unread }
+                        "Текущая папка" -> if (item == filter) visibleChats.sumOf { it.unread } else 0
+                        else -> 0
+                    }
+                    val filterLabel = if (folderUnread > 0) "$folderTitle  $folderUnread" else folderTitle
+                    Surface(
+                        color = if (selected) PulsePrimary else PulseBackground,
+                        shape = RoundedCornerShape(16.dp),
+                        border = null,
+                        modifier = Modifier.clickable {
+                            if (item == "Скрытые") {
+                                if (userId != null && com.pulse.messenger.security.AppLockStore.isEnabled(context, userId)) {
+                                    showHiddenPinDialog = true; hiddenPin = ""; hiddenPinError = null
+                                } else Toast.makeText(context, "Сначала включите блокировку приложения с PIN в настройках профиля.", Toast.LENGTH_LONG).show()
+                            } else { filter = item; hiddenUnlocked = false }
+                        }
+                    ) {
+                        Text(filterLabel, modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
+                            color = if (selected) Color.White else PulseMuted, fontSize = 13.sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium)
+                    }
+                }
+            }
+        }
+
+        if (filter == "Все" && search.isBlank() && !settings.hideStories) {
             Row(
                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = 18.dp, end = 18.dp, bottom = 13.dp),
                 horizontalArrangement = Arrangement.spacedBy(15.dp)
@@ -361,11 +409,16 @@ internal fun ChatListScreen(
         } else {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 82.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 0.dp, end = 0.dp, top = 4.dp, bottom = 88.dp),
+                verticalArrangement = Arrangement.spacedBy(0.dp)
             ) {
                 items(visibleChats, key = { it.id }) { chat ->
-                    ChatListItem(chat = chat, userId = userId, onClick = { onOpen(chat) }, onUpdateSettings = onUpdateSettings)
+                    ChatListItem(chat = chat, userId = userId, settings = settings, onClick = { onOpen(chat) }, onUpdateSettings = onUpdateSettings)
+                    androidx.compose.material3.HorizontalDivider(
+                        modifier = Modifier.padding(start = 78.dp),
+                        thickness = 0.5.dp,
+                        color = PulseLine
+                    )
                 }
             }
         }
@@ -412,6 +465,7 @@ internal fun StoryAvatar(name: String, label: String, viewed: Boolean, isAdd: Bo
 internal fun ChatListItem(
     chat: ChatUi,
     userId: String?,
+    settings: PulseSettings = PulseSettings(),
     onClick: () -> Unit,
     onUpdateSettings: (ChatUi, Boolean, Boolean, String?, Boolean, Boolean, Boolean) -> Unit
 ) {
@@ -421,29 +475,77 @@ internal fun ChatListItem(
     var showVaultActionDialog by remember(chat.id) { mutableStateOf(false) }
     var folderDraft by remember(chat.id, chat.folderName) { mutableStateOf(chat.folderName.orEmpty()) }
     Row(
-        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Color.White)
-            .clickable(onClick = onClick).padding(start = 11.dp, end = 4.dp, top = 9.dp, bottom = 9.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Color.White)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Avatar(chat.initials, size = 53, online = chat.online)
-        Spacer(Modifier.width(12.dp))
+        if (settings.showChatAvatars) {
+            Avatar(chat.initials, size = if (settings.showMiniAvatars) 46 else 54, online = chat.online, rounding = settings.avatarRounding)
+            Spacer(Modifier.width(12.dp))
+        }
         Column(modifier = Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(chat.title, color = PulseInk, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                if (chat.pinned) { Spacer(Modifier.width(5.dp)); Text("◆", color = PulseMuted, fontSize = 8.sp) }
-                if (chat.favorite) { Spacer(Modifier.width(5.dp)); Icon(Icons.Default.Favorite, contentDescription = "Избранное", tint = PulsePrimary, modifier = Modifier.size(12.dp)) }
-                if (chat.muted) { Spacer(Modifier.width(4.dp)); Text("◌", color = PulseMuted, fontSize = 10.sp) }
+                Text(
+                    chat.title,
+                    color = PulseInk,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                if (chat.pinned) {
+                    Spacer(Modifier.width(4.dp))
+                    Icon(Icons.Default.PushPin, contentDescription = null, tint = PulseMuted, modifier = Modifier.size(12.dp))
+                }
+                if (chat.favorite) {
+                    Spacer(Modifier.width(4.dp))
+                    Icon(Icons.Default.Favorite, contentDescription = "Избранное", tint = Color(0xFFE53935), modifier = Modifier.size(12.dp))
+                }
+                if (chat.muted) {
+                    Spacer(Modifier.width(4.dp))
+                    Text("🔕", fontSize = 11.sp)
+                }
             }
-            Spacer(Modifier.height(4.dp))
-            Text(chat.folderName?.let { "$it · ${chat.lastMessage}" } ?: chat.lastMessage, color = PulseMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Spacer(Modifier.height(3.dp))
+            Text(
+                chat.folderName?.let { "$it · ${chat.lastMessage}" } ?: chat.lastMessage,
+                color = if (chat.unread > 0) PulseInk else PulseMuted,
+                fontSize = 14.sp,
+                fontWeight = if (chat.unread > 0) FontWeight.Medium else FontWeight.Normal,
+                maxLines = if (settings.chatListStyle == "Трёхстрочный") 2 else 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (settings.chatListStyle == "Трёхстрочный" && chat.subtitle.isNotBlank()) {
+                Text(chat.subtitle, color = PulseMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
         }
         Spacer(Modifier.width(8.dp))
         Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.Center) {
-            Text(chat.time, color = if (chat.unread > 0) PulsePrimary else PulseMuted, fontSize = 10.sp)
-            Spacer(Modifier.height(7.dp))
+            Text(
+                chat.time,
+                color = if (chat.unread > 0) PulsePrimary else PulseMuted,
+                fontSize = 12.sp,
+                fontWeight = if (chat.unread > 0) FontWeight.Medium else FontWeight.Normal
+            )
+            Spacer(Modifier.height(6.dp))
             if (chat.unread > 0) {
-                Box(modifier = Modifier.clip(CircleShape).background(PulsePrimary).padding(horizontal = 7.dp, vertical = 3.dp)) {
-                    Text(chat.unread.toString(), color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (chat.muted) PulseMuted else PulsePrimary)
+                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        if (chat.unread > 99) "99+" else chat.unread.toString(),
+                        color = Color.White,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
                 }
             } else if (chat.messages.lastOrNull()?.isMine == true) {
                 val status = chat.messages.last().deliveryStatus
@@ -451,7 +553,7 @@ internal fun ChatListItem(
                     contentDescription = when (status) {
                         DeliveryStatus.QUEUED -> "В очереди на отправку"; DeliveryStatus.SENDING -> "Отправляется"
                         DeliveryStatus.SENT -> "Отправлено"; DeliveryStatus.DELIVERED -> "Доставлено"; DeliveryStatus.READ -> "Прочитано"
-                    }, tint = if (status == DeliveryStatus.READ) PulsePrimary else PulseMuted, modifier = Modifier.size(15.dp))
+                    }, tint = if (status == DeliveryStatus.READ) Color(0xFF4FC3F7) else PulseMuted, modifier = Modifier.size(15.dp))
             }
         }
         Box {
@@ -569,6 +671,7 @@ internal fun ChatScreen(
     chat: ChatUi,
     draftOwnerId: String? = null,
     initialMessageId: String? = null,
+    settings: PulseSettings = PulseSettings(),
     gateway: SupabaseGateway? = null,
     session: SupabaseSession? = null,
     mutationOutbox: PendingMessageOutbox? = null,
@@ -609,14 +712,14 @@ internal fun ChatScreen(
         val securityUnknown = !chat.isSecurityStateVerified
         Column(Modifier.fillMaxSize().background(PulseBackground)) {
             Row(
-                modifier = Modifier.fillMaxWidth().background(Color.White).padding(horizontal = 8.dp, vertical = 10.dp),
+                modifier = Modifier.fillMaxWidth().background(Color.White).padding(horizontal = 4.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, contentDescription = "Назад", tint = PulseInk) }
-                Avatar(chat.initials, size = 42, online = false)
+                Avatar(chat.initials, size = 40, online = false)
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(chat.title, color = PulseInk, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Text(chat.title, color = PulseInk, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(if (securityUnknown) "Проверка безопасности" else "Защищённый чат", color = PulseMuted, fontSize = 11.sp)
                 }
                 Icon(Icons.Default.Lock, contentDescription = "E2E", tint = PulsePrimary)
@@ -754,12 +857,22 @@ internal fun ChatScreen(
             if (textMatches || attachmentMatches) index else null
         }
     }
-    val visibleMessages = remember(chat.messages, showPinnedOnly) {
-        if (showPinnedOnly) chat.messages.filter { it.pinned } else chat.messages
+    val visibleMessages = remember(chat.messages, showPinnedOnly, settings.filtersEnabled, settings.filterKeywords, settings.filterUseRegex) {
+        val baseMessages = if (showPinnedOnly) chat.messages.filter { it.pinned } else chat.messages
+        val filterTerms = settings.filterKeywords
+            .split(',', ';', '\n')
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+        if (!settings.filtersEnabled || filterTerms.isEmpty()) baseMessages else baseMessages.filterNot { message ->
+            filterTerms.any { term ->
+                if (settings.filterUseRegex) runCatching { Regex(term, RegexOption.IGNORE_CASE).containsMatchIn(message.text) }.getOrDefault(false)
+                else message.text.contains(term, ignoreCase = true)
+            }
+        }
     }
     LaunchedEffect(chat.messages.lastOrNull()?.id) {
         if (chat.messages.isNotEmpty() && highlightedMessageId == null) {
-            listState.animateScrollToItem(chat.messages.lastIndex + 1)
+            if (settings.smoothTransitionsEnabled && !settings.energySaverEnabled) listState.animateScrollToItem(chat.messages.lastIndex + 1) else listState.scrollToItem(chat.messages.lastIndex + 1)
         }
     }
     LaunchedEffect(pendingReplyServerId, chat.messages) {
@@ -767,7 +880,7 @@ internal fun ChatScreen(
         val targetIndex = chat.messages.indexOfFirst { it.serverId == pendingId }
         if (targetIndex >= 0) {
             highlightedMessageId = chat.messages[targetIndex].id
-            listState.animateScrollToItem(targetIndex + 1)
+            if (settings.smoothTransitionsEnabled && !settings.energySaverEnabled) listState.animateScrollToItem(targetIndex + 1) else listState.scrollToItem(targetIndex + 1)
             pendingReplyServerId = null
         }
     }
@@ -776,7 +889,7 @@ internal fun ChatScreen(
         val targetIndex = chat.messages.indexOfFirst { it.serverId == targetId }
         if (targetIndex >= 0) {
             highlightedMessageId = chat.messages[targetIndex].id
-            listState.animateScrollToItem(targetIndex + 1)
+            if (settings.smoothTransitionsEnabled && !settings.energySaverEnabled) listState.animateScrollToItem(targetIndex + 1) else listState.scrollToItem(targetIndex + 1)
         } else {
             pendingReplyServerId = targetId
             onLoadReplyMessage(targetId)
@@ -793,25 +906,44 @@ internal fun ChatScreen(
             val messageIndex = chatSearchMatches[safePosition]
             highlightedMessageId = chat.messages[messageIndex].id
             searchScope.launch {
-                listState.animateScrollToItem(messageIndex + 1)
+                if (settings.smoothTransitionsEnabled && !settings.energySaverEnabled) listState.animateScrollToItem(messageIndex + 1) else listState.scrollToItem(messageIndex + 1)
             }
         }
     }
 
     Column(modifier = Modifier.fillMaxSize().background(PulseBackground)) {
         Row(
-            modifier = Modifier.fillMaxWidth().background(Color.White).padding(horizontal = 8.dp, vertical = 10.dp),
+            modifier = Modifier.fillMaxWidth().background(Color.White).padding(horizontal = 4.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, contentDescription = "Назад", tint = PulseInk) }
-            Avatar(chat.initials, size = 42, online = chat.online)
+            IconButton(onClick = onBack) {
+                Icon(Icons.Default.ArrowBack, contentDescription = "Назад", tint = PulseInk)
+            }
+            Avatar(chat.initials, size = 40, online = chat.online)
             Spacer(Modifier.width(10.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(chat.title, color = PulseInk, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .clickable(onClick = onGroupInfo)
+            ) {
                 Text(
-                    when { isPeerTyping -> "печатает…"; chat.online -> "в сети"; else -> chat.subtitle },
+                    chat.title,
+                    color = PulseInk,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 16.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    when {
+                        isPeerTyping -> "печатает…"
+                        chat.online -> "в сети"
+                        else -> chat.subtitle
+                    },
                     color = if (isPeerTyping || chat.online) PulseGreen else PulseMuted,
-                    fontSize = 11.sp
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
             if (chat.kind == ChatKind.PERSONAL) {
@@ -953,9 +1085,9 @@ internal fun ChatScreen(
             } else {
                 LazyColumn(
                     state = listState,
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 18.dp),
-                    verticalArrangement = Arrangement.spacedBy(9.dp)
+                    modifier = Modifier.fillMaxSize().background(PulseBackground),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     item(key = "load_older_messages") {
                         if (canLoadOlderMessages || isLoadingOlderMessages) {
@@ -972,6 +1104,16 @@ internal fun ChatScreen(
                             }
                         } else {
                             Spacer(Modifier.height(0.dp))
+                        }
+                    }
+                    if (visibleMessages.isEmpty() && chat.messages.isNotEmpty()) {
+                        item(key = "messages_hidden_by_filters") {
+                            Text(
+                                "Сообщения скрыты активными фильтрами",
+                                color = PulseMuted, fontSize = 12.sp,
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
+                                textAlign = TextAlign.Center
+                            )
                         }
                     }
                     itemsIndexed(visibleMessages, key = { _, message -> message.id }) { index, message ->
@@ -1005,6 +1147,7 @@ internal fun ChatScreen(
                             ) {
                                 MessageBubble(
                                     message = message,
+                                    settings = settings,
                                     gateway = gateway,
                                     session = session,
                                     onOpenAttachment = onOpenAttachment,
@@ -1018,7 +1161,7 @@ internal fun ChatScreen(
                                             val target = chat.messages[targetIndex]
                                             highlightedMessageId = target.id
                                             searchScope.launch {
-                                                listState.animateScrollToItem(targetIndex + 1)
+                                                if (settings.smoothTransitionsEnabled && !settings.energySaverEnabled) listState.animateScrollToItem(targetIndex + 1) else listState.scrollToItem(targetIndex + 1)
                                             }
                                         } else {
                                             pendingReplyServerId = replyServerId
@@ -1040,7 +1183,7 @@ internal fun ChatScreen(
                         IconButton(
                             onClick = {
                                 searchScope.launch {
-                                    listState.animateScrollToItem(chat.messages.lastIndex + 1)
+                                    if (settings.smoothTransitionsEnabled && !settings.energySaverEnabled) listState.animateScrollToItem(chat.messages.lastIndex + 1) else listState.scrollToItem(chat.messages.lastIndex + 1)
                                 }
                             }
                         ) {
@@ -1114,10 +1257,15 @@ internal fun ChatScreen(
                 Text("Это восстановленная резервная копия. Архив доступен только для чтения.", color = PulseMuted, fontSize = 12.sp)
             }
         } else Row(
-            modifier = Modifier.fillMaxWidth().background(Color.White).padding(horizontal = 9.dp, vertical = 8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(Color.White)
+                .padding(horizontal = 6.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = onAttachment) { Icon(Icons.Default.AttachFile, contentDescription = "Прикрепить", tint = PulseMuted) }
+            IconButton(onClick = onAttachment) {
+                Icon(Icons.Default.AttachFile, contentDescription = "Прикрепить", tint = PulseMuted)
+            }
             IconButton(onClick = { requestLocationShare() }) {
                 Icon(Icons.Default.LocationOn, contentDescription = "Отправить геопозицию", tint = PulsePrimary)
             }
@@ -1151,11 +1299,11 @@ internal fun ChatScreen(
                     onTypingChange(it.isNotBlank())
                 },
                 modifier = Modifier.weight(1f),
-                placeholder = { Text("Сообщение…", color = PulseMuted, fontSize = 14.sp) },
-                shape = RoundedCornerShape(18.dp),
+                placeholder = { Text("Сообщение", color = PulseMuted, fontSize = 15.sp) },
+                shape = RoundedCornerShape(22.dp),
                 singleLine = false,
-                maxLines = 5,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default),
+                maxLines = 6,
+                keyboardOptions = KeyboardOptions(imeAction = if (settings.sendByEnter) ImeAction.Send else ImeAction.Default),
                 keyboardActions = KeyboardActions(onSend = {
                     val ready = draft.trim()
                     if (ready.isNotEmpty()) { onSend(ready, replyTarget); clearComposerDraft(); replyTarget = null; onTypingChange(false) }
@@ -1178,13 +1326,24 @@ internal fun ChatScreen(
                         else onVoiceToggle()
                     }
                 },
-                modifier = Modifier.size(46.dp),
+                modifier = Modifier.size(48.dp),
                 shape = CircleShape,
-                enabled = !isUploadingAttachment
+                enabled = !isUploadingAttachment,
+                colors = androidx.compose.material3.IconButtonDefaults.filledIconButtonColors(
+                    containerColor = if (isRecordingVoice) PulseDanger else PulsePrimary,
+                    contentColor = Color.White,
+                    disabledContainerColor = PulseLine,
+                    disabledContentColor = PulseMuted
+                )
             ) {
                 Icon(
-                    when { isRecordingVoice -> Icons.Default.Stop; draft.isNotBlank() -> Icons.Default.Send; else -> Icons.Default.Mic },
-                    contentDescription = if (isRecordingVoice) "Остановить запись" else if (draft.isBlank()) "Записать голосовое сообщение" else "Отправить"
+                    when {
+                        isRecordingVoice -> Icons.Default.Stop
+                        draft.isNotBlank() -> Icons.Default.Send
+                        else -> Icons.Default.Mic
+                    },
+                    contentDescription = if (isRecordingVoice) "Остановить запись" else if (draft.isBlank()) "Записать голосовое сообщение" else "Отправить",
+                    modifier = Modifier.size(22.dp)
                 )
             }
         }
@@ -1243,6 +1402,7 @@ internal fun ChatScreen(
 @Composable
 internal fun MessageBubble(
     message: MessageUi,
+    settings: PulseSettings = PulseSettings(),
     gateway: SupabaseGateway? = null,
     session: SupabaseSession? = null,
     onOpenAttachment: (AttachmentUi) -> Unit,
@@ -1257,24 +1417,31 @@ internal fun MessageBubble(
     val callbackContext = LocalContext.current
     var callbackFeedback by remember(message.id) { mutableStateOf("") }
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 4.dp, vertical = 1.dp),
         horizontalArrangement = if (message.isMine) Arrangement.End else Arrangement.Start
     ) {
         Surface(
-            color = if (message.isMine) Color(0xFFE8EAFE) else Color.White,
-            shape = RoundedCornerShape(
-                topStart = 17.dp,
-                topEnd = 17.dp,
-                bottomEnd = if (message.isMine) 5.dp else 17.dp,
-                bottomStart = if (message.isMine) 17.dp else 5.dp
+            color = if (message.deleted && settings.semiTransparentDeleted) {
+                (if (message.isMine) PulseBubbleMine else PulseBubblePeer).copy(alpha = 0.38f)
+            } else if (message.isMine) PulseBubbleMine else PulseBubblePeer,
+            shape = if (settings.removeMessageTail) RoundedCornerShape(settings.chatBubbleRadius.coerceIn(0, 32).dp) else RoundedCornerShape(
+                topStart = settings.chatBubbleRadius.coerceIn(0, 32).dp,
+                topEnd = settings.chatBubbleRadius.coerceIn(0, 32).dp,
+                bottomEnd = if (message.isMine) 4.dp else settings.chatBubbleRadius.coerceIn(0, 32).dp,
+                bottomStart = if (message.isMine) settings.chatBubbleRadius.coerceIn(0, 32).dp else 4.dp
             ),
-            shadowElevation = 1.dp,
-            modifier = Modifier.fillMaxWidth(0.84f).combinedClickable(
-                onClick = {},
-                onLongClick = { onLongClick(message) }
-            )
+            shadowElevation = if (message.isMine) 0.dp else 0.5.dp,
+            tonalElevation = 0.dp,
+            modifier = Modifier
+                .widthIn(max = 320.dp)
+                .combinedClickable(
+                    onClick = {},
+                    onLongClick = { onLongClick(message) }
+                )
         ) {
-            Column(modifier = Modifier.padding(horizontal = 13.dp, vertical = 9.dp)) {
+            Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
                 message.archivedSenderName?.takeIf { it.isNotBlank() }?.let { archivedName ->
                     Text(archivedName, color = PulsePrimary, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(bottom = 4.dp))
                 }
@@ -1347,14 +1514,14 @@ internal fun MessageBubble(
                 }
                 if (message.messageType == "sticker") {
                     if (!message.stickerId.isNullOrBlank()) {
-                        StickerMessageAsset(gateway, session, message.stickerId)
+                        StickerMessageAsset(gateway, session, message.stickerId, size = (settings.stickerSize * 12.5f).dp, animated = settings.stickerAnimationsEnabled && settings.emojiAnimationsEnabled && settings.chatAnimationsEnabled && !settings.energySaverEnabled)
                     } else {
                         Text(message.text, color = PulseInk, fontSize = 38.sp, modifier = Modifier.padding(vertical = 3.dp))
                     }
                 }
                 if (message.text.isNotBlank() && message.messageType !in setOf("album", "sticker") && (message.attachment == null || message.text !in setOf("Фотография", "Видео", "Аудио", "Голосовое сообщение", "Файл"))) {
                     if (messageAttachments.isNotEmpty()) Spacer(Modifier.height(7.dp))
-                    RichMessageText(message.text, color = PulseInk, fontSize = 14.sp, lineHeight = 19.sp)
+                    RichMessageText(message.text, color = if (message.deleted) PulseMuted else PulseInk, fontSize = settings.chatMessageTextSize.coerceIn(12, 22).sp, lineHeight = (settings.chatMessageTextSize.coerceIn(12, 22) * 1.35f).sp)
                 }
                 if (message.botInlineKeyboard.isNotEmpty() && !message.deleted) {
                     Spacer(Modifier.height(6.dp))
@@ -1413,8 +1580,14 @@ internal fun MessageBubble(
                 }
                 Spacer(Modifier.height(4.dp))
                 Row(modifier = Modifier.align(Alignment.End), verticalAlignment = Alignment.CenterVertically) {
+                    if (message.deleted) {
+                        val markerTint = runCatching { Color(android.graphics.Color.parseColor(settings.deletedMarkerColor)) }.getOrDefault(Color(0xFFF44336))
+                        Text("● удалено · ", color = markerTint, fontSize = 9.sp)
+                    }
                     if (message.edited) Text("изменено · ", color = PulseMuted, fontSize = 9.sp)
-                    Text(message.time, color = PulseMuted, fontSize = 9.sp)
+                    if (message.messageType != "sticker" || settings.stickerTime) {
+                        Text(message.time, color = PulseMuted, fontSize = 9.sp)
+                    }
                     if (message.isMine) {
                         Spacer(Modifier.width(4.dp))
                         val status = message.deliveryStatus
@@ -1427,7 +1600,7 @@ internal fun MessageBubble(
                                 DeliveryStatus.DELIVERED -> "Доставлено"
                                 DeliveryStatus.READ -> "Прочитано"
                             },
-                            tint = if (status == DeliveryStatus.READ) PulsePrimary else PulseMuted,
+                            tint = if (status == DeliveryStatus.READ) Color(0xFF4FC3F7) else PulseMuted,
                             modifier = Modifier.size(13.dp)
                         )
                     }
@@ -1439,23 +1612,47 @@ internal fun MessageBubble(
 
 @Composable
 internal fun ContactsScreen(contacts: List<ContactUi>, onOpen: (ContactUi) -> Unit, onCall: (ContactUi) -> Unit) {
-    Column(modifier = Modifier.fillMaxSize()) {
-        Text("Контакты", modifier = Modifier.padding(start = 20.dp, top = 20.dp, bottom = 5.dp), color = PulseInk, fontSize = 26.sp, fontWeight = FontWeight.Bold)
-        Text("Люди, с которыми вы общаетесь", modifier = Modifier.padding(start = 20.dp, bottom = 15.dp), color = PulseMuted, fontSize = 12.sp)
-        LazyColumn(contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+    Column(modifier = Modifier.fillMaxSize().background(Color.White)) {
+        Text(
+            "Контакты",
+            modifier = Modifier.padding(start = 16.dp, top = 16.dp, bottom = 2.dp),
+            color = PulseInk,
+            fontSize = 22.sp,
+            fontWeight = FontWeight.Bold
+        )
+        Text(
+            "Люди, с которыми вы общаетесь",
+            modifier = Modifier.padding(start = 16.dp, bottom = 12.dp),
+            color = PulseMuted,
+            fontSize = 13.sp
+        )
+        LazyColumn(
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 88.dp),
+            verticalArrangement = Arrangement.spacedBy(0.dp)
+        ) {
             items(contacts, key = { it.name }) { contact ->
                 Row(
-                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Color.White).clickable { onOpen(contact) }.padding(horizontal = 12.dp, vertical = 10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onOpen(contact) }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Avatar(contact.initials, size = 48, online = contact.online)
                     Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(contact.name, color = PulseInk, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                        Text(contact.subtitle, color = PulseMuted, fontSize = 11.sp)
+                        Text(contact.name, color = PulseInk, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+                        Text(contact.subtitle, color = PulseMuted, fontSize = 13.sp)
                     }
-                    IconButton(onClick = { onCall(contact) }) { Icon(Icons.Default.Call, contentDescription = "Позвонить", tint = PulsePrimary) }
+                    IconButton(onClick = { onCall(contact) }) {
+                        Icon(Icons.Default.Call, contentDescription = "Позвонить", tint = PulsePrimary)
+                    }
                 }
+                androidx.compose.material3.HorizontalDivider(
+                    modifier = Modifier.padding(start = 72.dp),
+                    thickness = 0.5.dp,
+                    color = PulseLine
+                )
             }
         }
     }
@@ -1585,9 +1782,20 @@ internal fun CallsScreen(
     isCloud: Boolean,
     onCall: (CallHistoryItem) -> Unit
 ) {
-    Column(modifier = Modifier.fillMaxSize()) {
-        Text("Звонки", modifier = Modifier.padding(start = 20.dp, top = 20.dp, bottom = 5.dp), color = PulseInk, fontSize = 26.sp, fontWeight = FontWeight.Bold)
-        Text("История вызовов", modifier = Modifier.padding(start = 20.dp, bottom = 15.dp), color = PulseMuted, fontSize = 12.sp)
+    Column(modifier = Modifier.fillMaxSize().background(Color.White)) {
+        Text(
+            "Звонки",
+            modifier = Modifier.padding(start = 16.dp, top = 16.dp, bottom = 2.dp),
+            color = PulseInk,
+            fontSize = 22.sp,
+            fontWeight = FontWeight.Bold
+        )
+        Text(
+            "История вызовов",
+            modifier = Modifier.padding(start = 16.dp, bottom = 12.dp),
+            color = PulseMuted,
+            fontSize = 13.sp
+        )
         if (!isCloud || history.isEmpty()) {
             Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1598,18 +1806,21 @@ internal fun CallsScreen(
         } else {
             LazyColumn(
                 modifier = Modifier.weight(1f),
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(5.dp)
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 88.dp),
+                verticalArrangement = Arrangement.spacedBy(0.dp)
             ) {
                 items(history, key = { it.id }) { item ->
                     Row(
-                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Color.White).padding(horizontal = 12.dp, vertical = 12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onCall(item) }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Avatar(item.peerName.take(1), size = 48)
                         Spacer(Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(item.peerName, color = PulseInk, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                            Text(item.peerName, color = PulseInk, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
                             val direction = if (item.isOutgoing) "Исходящий" else "Входящий"
                             val kind = if (item.isVideo) "видеозвонок" else "аудиозвонок"
                             val status = when (item.status) {

@@ -423,7 +423,7 @@ private fun StickerTile(sticker:StickerUi,imageLoader:ImageLoader,onClick:()->Un
 }
 
 @Composable
-fun StickerMessageAsset(gateway:SupabaseGateway?,session:SupabaseSession?,stickerId:String?,size: androidx.compose.ui.unit.Dp = 150.dp) {
+fun StickerMessageAsset(gateway:SupabaseGateway?,session:SupabaseSession?,stickerId:String?,size: androidx.compose.ui.unit.Dp = 150.dp, animated: Boolean = true) {
     val scope= rememberCoroutineScope()
     var media by remember(stickerId) { mutableStateOf<StickerMediaUi?>(null) }
     var error by remember(stickerId) { mutableStateOf(false) }
@@ -437,22 +437,23 @@ fun StickerMessageAsset(gateway:SupabaseGateway?,session:SupabaseSession?,sticke
     when {
         media==null && !error -> CircularProgressIndicator(Modifier.size(size * .35f),strokeWidth=2.dp)
         media==null -> Text("—",color=StickerMuted,fontSize=9.sp)
-        media!!.mimeType in setOf("image/webm","video/webm","video/mp4") -> StickerVideo(media!!.mediaUrl,size)
-        else -> AsyncStickerImage(media!!.mediaUrl,size)
+        media!!.mimeType in setOf("image/webm","video/webm","video/mp4") -> StickerVideo(media!!.mediaUrl,size, play = animated)
+        else -> AsyncStickerImage(media!!.mediaUrl,size, animated = animated)
     }
 }
 
 @Composable
-private fun AsyncStickerImage(url:String,size: androidx.compose.ui.unit.Dp = 150.dp) {
+private fun AsyncStickerImage(url:String,size: androidx.compose.ui.unit.Dp = 150.dp, animated: Boolean = true) {
     val context=LocalContext.current
-    val loader= remember { ImageLoader.Builder(context).components { add(GifDecoder.Factory()) }.build() }
+    val loader= remember(animated) { ImageLoader.Builder(context).apply { if (animated) components { add(GifDecoder.Factory()) } }.build() }
     AsyncImage(model=url,imageLoader=loader,contentDescription="Стикер",modifier=Modifier.size(size))
 }
 
 @Composable
-private fun StickerVideo(url:String,size: androidx.compose.ui.unit.Dp = 150.dp) {
+private fun StickerVideo(url:String,size: androidx.compose.ui.unit.Dp = 150.dp, play: Boolean = true) {
     val context=LocalContext.current
-    val player= remember(url) { ExoPlayer.Builder(context).build().apply { setMediaItem(MediaItem.fromUri(url));repeatMode=Player.REPEAT_MODE_ONE;volume=0f;prepare();playWhenReady=true } }
+    val player= remember(url) { ExoPlayer.Builder(context).build().apply { setMediaItem(MediaItem.fromUri(url));repeatMode=Player.REPEAT_MODE_ONE;volume=0f;prepare();playWhenReady=play } }
+    LaunchedEffect(player, play) { player.playWhenReady = play }
     DisposableEffect(player){onDispose{player.release()}}
     AndroidView(factory={ctx->PlayerView(ctx).apply{this.player=player;useController=false}},modifier=Modifier.size(size))
 }

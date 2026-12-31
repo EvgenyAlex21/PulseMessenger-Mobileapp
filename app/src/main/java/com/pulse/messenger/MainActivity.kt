@@ -121,6 +121,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Scaffold
@@ -256,12 +257,17 @@ import androidx.compose.ui.window.DialogProperties
 import okhttp3.WebSocket
 import kotlinx.coroutines.Job
 
-internal val PulsePrimary = Color(0xFF5865E8)
-internal val PulseBackground = Color(0xFFF6F7FB)
-internal val PulseInk = Color(0xFF20243A)
-internal val PulseMuted = Color(0xFF85899D)
-internal val PulseLine = Color(0xFFE9EAF1)
-internal val PulseGreen = Color(0xFF2DBE88)
+internal val PulsePrimary = Color(0xFF2AABEE)
+internal val PulsePrimaryDark = Color(0xFF229ED9)
+internal val PulseBackground = Color(0xFFEFF2F5)
+internal val PulseInk = Color(0xFF0E1621)
+internal val PulseMuted = Color(0xFF707579)
+internal val PulseLine = Color(0xFFD7DCE0)
+internal val PulseGreen = Color(0xFF4FAE4E)
+internal val PulseBubbleMine = Color(0xFFEFFDDE)
+internal val PulseBubblePeer = Color(0xFFFFFFFF)
+internal val PulseOnline = Color(0xFF4FAE4E)
+internal val PulseDanger = Color(0xFFE53935)
 
 class MainActivity : ComponentActivity() {
     private var notificationChatId by mutableStateOf<String?>(null)
@@ -673,11 +679,23 @@ private fun PulseTheme(content: @Composable () -> Unit) {
         colorScheme = lightColorScheme(
             primary = PulsePrimary,
             onPrimary = Color.White,
+            primaryContainer = Color(0xFFD6F0FC),
+            onPrimaryContainer = Color(0xFF0A3A4A),
             secondary = PulseGreen,
+            onSecondary = Color.White,
+            secondaryContainer = Color(0xFFE8F5E9),
+            onSecondaryContainer = Color(0xFF1B5E20),
+            tertiary = Color(0xFF7B68EE),
             background = PulseBackground,
+            onBackground = PulseInk,
             surface = Color.White,
             onSurface = PulseInk,
-            onBackground = PulseInk
+            surfaceVariant = Color(0xFFF0F2F5),
+            onSurfaceVariant = PulseMuted,
+            outline = PulseLine,
+            outlineVariant = Color(0xFFE8EBEE),
+            error = PulseDanger,
+            onError = Color.White
         ),
         content = content
     )
@@ -716,6 +734,8 @@ private fun MessengerApp(
     var showNewChat by remember { mutableStateOf(false) }
     var showPlatformHub by remember { mutableStateOf(false) }
     var showBusinessSuite by remember { mutableStateOf(false) }
+    var showPulseSettings by remember { mutableStateOf(false) }
+    var pulseSettings by remember(context) { mutableStateOf(PulseSettingsStore.load(context)) }
     LaunchedEffect(initialProfileUsername) {
         if (!initialProfileUsername.isNullOrBlank()) showNewChat = true
     }
@@ -1274,6 +1294,7 @@ private fun MessengerApp(
         deviceProofsBusyState = deviceProofsBusyState,
         deviceProofsRefreshRevision = deviceProofsRefreshRevision,
         activeChatSocketState = activeChatSocketState,
+        ghostDoNotPublishOnline = pulseSettings.ghostModeEnabled && pulseSettings.ghostDontSendOnline,
         onSignOut = onSignOut
     )
 
@@ -1438,6 +1459,7 @@ private fun MessengerApp(
         activeChatSocketState = activeChatSocketState,
         peerTypingState = peerTypingState,
         typingStopJobState = typingStopJobState,
+        ghostDontMarkRead = pulseSettings.ghostModeEnabled && pulseSettings.ghostDontReadMessages,
         scope = scope,
         mainHandler = mainHandler
     )
@@ -1482,9 +1504,10 @@ private fun MessengerApp(
         containerColor = PulseBackground,
         contentWindowInsets = WindowInsets.statusBars,
         bottomBar = {
-            if (selectedChat == null) {
+            if (selectedChat == null && !showPulseSettings) {
                 NavigationBar(
                     containerColor = Color.White,
+                    tonalElevation = 0.dp,
                     windowInsets = WindowInsets.navigationBars
                 ) {
                     MainTab.values().forEach { tab ->
@@ -1506,21 +1529,38 @@ private fun MessengerApp(
                                     contentDescription = tab.label
                                 )
                             },
-                            label = { Text(tab.label, fontSize = 11.sp) },
-                            alwaysShowLabel = true
+                            label = {
+                                Text(
+                                    tab.label,
+                                    fontSize = 10.sp,
+                                    maxLines = 1
+                                )
+                            },
+                            alwaysShowLabel = true,
+                            colors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = PulsePrimary,
+                                selectedTextColor = PulsePrimary,
+                                indicatorColor = Color(0xFFD6F0FC),
+                                unselectedIconColor = PulseMuted,
+                                unselectedTextColor = PulseMuted
+                            )
                         )
                     }
                 }
             }
         },
         floatingActionButton = {
-            if (selectedChat == null && currentTab == MainTab.CHATS) {
+            if (selectedChat == null && currentTab == MainTab.CHATS && !pulseSettings.hideNewChatButton) {
                 FilledIconButton(
                     onClick = { showNewChat = true },
-                    modifier = Modifier.size(58.dp),
-                    shape = CircleShape
+                    modifier = Modifier.size(56.dp),
+                    shape = CircleShape,
+                    colors = androidx.compose.material3.IconButtonDefaults.filledIconButtonColors(
+                        containerColor = PulsePrimary,
+                        contentColor = Color.White
+                    )
                 ) {
-                    Icon(Icons.Default.Add, contentDescription = "Новый чат", modifier = Modifier.size(28.dp))
+                    Icon(Icons.Default.Add, contentDescription = "Новый чат", modifier = Modifier.size(26.dp))
                 }
             }
         }
@@ -1561,7 +1601,11 @@ private fun MessengerApp(
                 )
             }
             if (selectedChat != null && showGroupTopics && selectedChat.kind == ChatKind.GROUP && gateway != null && session != null) {
-                GroupTopicsScreen(gateway, session, selectedChat, onClose = { showGroupTopics = false })
+                GroupTopicsScreen(
+                    gateway, session, selectedChat,
+                    onClose = { showGroupTopics = false },
+                    dontMarkRead = pulseSettings.ghostModeEnabled && pulseSettings.ghostDontReadMessages
+                )
             } else if (selectedChat != null && showGroupActivities && selectedChat.kind == ChatKind.GROUP && gateway != null && session != null) {
                 GroupActivitiesScreen(gateway, session, selectedChat, onClose = { showGroupActivities = false })
             } else if (selectedChat != null && showGroupManagement && selectedChat.kind == ChatKind.GROUP && gateway != null && session != null) {
@@ -1627,6 +1671,7 @@ private fun MessengerApp(
                     chat = selectedChat,
                     draftOwnerId = session?.userId,
                     initialMessageId = pendingGlobalSearchMessageId,
+                    settings = pulseSettings,
                     gateway = gateway,
                     session = session,
                     mutationOutbox = outbox,
@@ -1651,7 +1696,12 @@ private fun MessengerApp(
                     isRecordingVoice = isRecordingVoice,
                     isUploadingAttachment = attachmentUploadBusy,
                     isPeerTyping = peerTyping,
-                    onTypingChange = chatActions::onTypingChange,
+                    onTypingChange = { typing ->
+                        // Always send the stop event so a previously published typing state clears.
+                        if (!typing || !(pulseSettings.ghostModeEnabled && pulseSettings.ghostDontSendTyping)) {
+                            chatActions.onTypingChange(typing)
+                        }
+                    },
                     onEditMessage = chatActions::onEditMessage,
                     onDeleteMessage = chatActions::onDeleteMessage,
                     onModerateDeleteMessage = chatActions::onModerateDeleteMessage,
@@ -1690,6 +1740,7 @@ private fun MessengerApp(
                 when (currentTab) {
                     MainTab.CHATS -> ChatListScreen(
                         chats = chats,
+                        settings = pulseSettings,
                         userId = session?.userId,
                         hiddenAccessGranted = hiddenChatsUnlocked,
                         onHiddenUnlocked = { hiddenChatsUnlocked = true },
@@ -1730,7 +1781,7 @@ private fun MessengerApp(
                         ChannelsScreen(gateway = gateway, session = session)
                     } else {
                         Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text("Каналы Pulse", color = PulseInk, fontSize = 23.sp, fontWeight = FontWeight.Bold)
+                            Text("Каналы", color = PulseInk, fontSize = 22.sp, fontWeight = FontWeight.Bold)
                             Text("Войдите в облачный аккаунт, чтобы находить каналы и подписываться на них.", color = PulseMuted, modifier = Modifier.padding(top = 8.dp))
                         }
                     }
@@ -1738,7 +1789,7 @@ private fun MessengerApp(
                         SocialFeedScreen(gateway = gateway, session = session)
                     } else {
                         Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text("Социальная лента", color = PulseInk, fontSize = 23.sp, fontWeight = FontWeight.Bold)
+                            Text("Лента", color = PulseInk, fontSize = 22.sp, fontWeight = FontWeight.Bold)
                             Text("Войдите в облачный аккаунт, чтобы публиковать записи и видеть ленту.", color = PulseMuted, modifier = Modifier.padding(top = 8.dp))
                         }
                     }
@@ -1746,7 +1797,7 @@ private fun MessengerApp(
                         com.pulse.messenger.music.MusicLibraryScreen(gateway, session)
                     } else {
                         Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text("Музыкальная библиотека", color = PulseInk, fontSize = 23.sp, fontWeight = FontWeight.Bold)
+                            Text("Музыка", color = PulseInk, fontSize = 22.sp, fontWeight = FontWeight.Bold)
                             Text("Войдите в облачный аккаунт, чтобы хранить и синхронизировать личную аудиотеку.", color = PulseMuted, modifier = Modifier.padding(top = 8.dp))
                         }
                     }
@@ -1754,7 +1805,7 @@ private fun MessengerApp(
                         NotificationCenterScreen(gateway = gateway, session = session)
                     } else {
                         Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center) {
-                            Text("Уведомления", color = PulseInk, fontSize = 23.sp, fontWeight = FontWeight.Bold)
+                            Text("Уведомления", color = PulseInk, fontSize = 22.sp, fontWeight = FontWeight.Bold)
                             Text("Войдите в облачный аккаунт, чтобы получать уведомления о событиях.", color = PulseMuted, modifier = Modifier.padding(top = 8.dp))
                         }
                     }
@@ -1818,7 +1869,129 @@ private fun MessengerApp(
                         isCloud = session != null,
                         onCall = { item -> requestOutgoingCall(item.peerUserId, item.peerName, item.isVideo) }
                     )
-                    MainTab.PROFILE -> if (showBusinessSuite && gateway != null && session != null) {
+                    MainTab.PROFILE -> if (showPulseSettings) {
+                        PulseSettingsScreen(
+                            settings = pulseSettings,
+                            onSettingsChange = { next ->
+                                pulseSettings = next
+                                PulseSettingsStore.save(context, next)
+                            },
+                            onBack = { showPulseSettings = false },
+                            chats = chats,
+                            onUpdateChatFolder = { chat, folderName ->
+                                val updated = chat.copy(folderName = folderName)
+                                val active = session
+                                val api = gateway
+                                if (active != null && api != null) {
+                                    scope.launch {
+                                        val saved = api.updateChatUserSettings(active, chat.id, chat.archived, chat.favorite, folderName, chat.pinned, chat.hidden, chat.hideNotificationContent)
+                                        if (saved.error == null) {
+                                            chats = chats.map { if (it.id == chat.id) updated else it }
+                                        } else if (isRetryableNetworkError(saved.error)) {
+                                            withContext(Dispatchers.IO) { outbox.enqueueMutation(active.userId, PendingChatMutation(
+                                                operationId = java.util.UUID.randomUUID().toString(), kind = "chat_settings", chatId = chat.id,
+                                                archived = chat.archived, favorite = chat.favorite, folderName = folderName, pinned = chat.pinned,
+                                                hidden = chat.hidden, hideNotificationContent = chat.hideNotificationContent,
+                                                payloadJson = org.json.JSONObject().put("is_archived", chat.archived).put("is_favorite", chat.favorite)
+                                                    .put("folder_name", folderName).put("is_pinned", chat.pinned).put("is_hidden", chat.hidden)
+                                                    .put("hide_notification_content", chat.hideNotificationContent).toString(),
+                                                baseRevision = chat.syncRevision
+                                            )) }
+                                            chats = chats.map { if (it.id == chat.id) updated else it }
+                                            OutboxSyncWorker.enqueue(context)
+                                            Toast.makeText(context, "Папка сохранена и синхронизируется при появлении сети.", Toast.LENGTH_SHORT).show()
+                                        } else Toast.makeText(context, "Не удалось изменить папку: ${saved.error}", Toast.LENGTH_LONG).show()
+                                    }
+                                } else {
+                                    chats = chats.map { if (it.id == chat.id) updated else it }
+                                    store.saveChats(chats)
+                                }
+                            },
+                            authSessions = authSessions,
+                            authSessionsError = authSessionsError,
+                            authSessionsBusy = authSessionsBusy,
+                            onRefreshAuthSessions = { authSessionsRefreshRevision += 1 },
+                            onRevokeOtherAuthSessions = {
+                                val active = session
+                                val api = gateway
+                                if (active != null && api != null) scope.launch {
+                                    val result = api.revokeOtherAuthSessions(active)
+                                    if (result.error == null) {
+                                        val refreshed = api.listAuthSessions(active)
+                                        authSessions = refreshed.value ?: listOfNotNull(authSessions.firstOrNull { it.isCurrent })
+                                        authSessionsError = refreshed.error
+                                        Toast.makeText(context, "Завершено других сеансов: ${result.value ?: 0}.", Toast.LENGTH_LONG).show()
+                                    } else Toast.makeText(context, "Не удалось завершить другие сеансы: ${result.error}", Toast.LENGTH_LONG).show()
+                                }
+                            },
+                            onRevokeAuthSession = { targetId ->
+                                val active = session
+                                val api = gateway
+                                if (active != null && api != null) scope.launch {
+                                    val result = api.revokeAuthSession(active, targetId)
+                                    if (result.error == null) {
+                                        val refreshed = api.listAuthSessions(active)
+                                        authSessions = refreshed.value ?: authSessions.filterNot { it.sessionId == targetId }
+                                        authSessionsError = refreshed.error
+                                        Toast.makeText(context, "Сеанс завершён.", Toast.LENGTH_LONG).show()
+                                    } else Toast.makeText(context, "Не удалось завершить сеанс: ${result.error}", Toast.LENGTH_LONG).show()
+                                }
+                            },
+                            mediaCacheUsageBytes = mediaCacheUsage,
+                            mediaCacheQuotaMb = mediaCacheQuotaMb,
+                            onMediaCacheQuotaChange = { quota ->
+                                mediaCacheQuotaMb = quota
+                                mediaCache.quotaBytes = quota.toLong() * 1024L * 1024L
+                                mediaCacheUsage = mediaCache.usageBytes()
+                            },
+                            autoDownloadEnabled = autoSaveMedia,
+                            onAutoDownloadChange = { enabled ->
+                                autoSaveMedia = enabled
+                                mediaCache.autoDownloadEnabled = enabled
+                            },
+                            onClearMediaCache = { mediaCache.clear(); mediaCacheUsage = mediaCache.usageBytes() },
+                            notificationsEnabled = masterNotificationsEnabled,
+                            onNotificationsChanged = { enabled ->
+                                val active = session
+                                masterNotificationsEnabled = enabled
+                                if (active != null) com.pulse.messenger.push.NotificationSettingsCache.cacheMasterEnabled(context, active.userId, enabled)
+                                if (active == null || gateway == null) {
+                                    Toast.makeText(context, "Главные настройки push доступны после входа в облачный аккаунт.", Toast.LENGTH_LONG).show()
+                                } else scope.launch {
+                                    val saved = gateway.setNotificationsMasterEnabled(active, enabled)
+                                    val setting = saved.value
+                                    if (setting == null) {
+                                        masterNotificationsEnabled = !enabled
+                                        com.pulse.messenger.push.NotificationSettingsCache.cacheMasterEnabled(context, active.userId, !enabled)
+                                        Toast.makeText(context, "Не удалось синхронизировать уведомления: ${saved.error}", Toast.LENGTH_LONG).show()
+                                    } else {
+                                        masterNotificationsEnabled = setting.enabled
+                                        com.pulse.messenger.push.NotificationSettingsCache.cacheServerMasterEnabled(context, active.userId, setting.enabled, setting.updatedAtEpochMs)
+                                    }
+                                }
+                            },
+                            onOpenNotificationCenter = { showPulseSettings = false; currentTab = MainTab.NOTIFICATIONS },
+                            accountControlsEnabled = session != null && gateway != null,
+                            showOnlineStatus = showOnlineStatus,
+                            showLastSeen = showLastSeen,
+                            onPrivacyChanged = { online, lastSeen ->
+                                showOnlineStatus = online
+                                showLastSeen = lastSeen
+                                val active = session
+                                val api = gateway
+                                if (active != null && api != null) scope.launch {
+                                    val result = api.updatePresence(
+                                        active,
+                                        !(pulseSettings.ghostModeEnabled && pulseSettings.ghostDontSendOnline),
+                                        online && !(pulseSettings.ghostModeEnabled && pulseSettings.ghostDontSendOnline),
+                                        lastSeen
+                                    )
+                                    if (result.error != null) Toast.makeText(context, "Не удалось сохранить параметры видимости: ${result.error}", Toast.LENGTH_LONG).show()
+                                }
+                            },
+                            onOpenProfileSecurity = { showPulseSettings = false }
+                        )
+                    } else if (showBusinessSuite && gateway != null && session != null) {
                         BusinessSuiteScreen(
                             gateway = gateway,
                             session = session,
@@ -1842,6 +2015,7 @@ private fun MessengerApp(
                     } else ProfileScreen(
                         onOpenPlatformHub = { showPlatformHub = true; showBusinessSuite = false },
                         onOpenBusinessSuite = { showBusinessSuite = true; showPlatformHub = false },
+                        onOpenPulseSettings = { showPulseSettings = true; showPlatformHub = false; showBusinessSuite = false },
                         email = session?.email,
                         isCloudAccount = session != null,
                         profile = ownProfile,
@@ -1949,7 +2123,12 @@ private fun MessengerApp(
                             showOnlineStatus = online
                             showLastSeen = lastSeen
                             if (gateway != null && session != null) scope.launch {
-                                gateway.updatePresence(session, true, online, lastSeen)
+                                gateway.updatePresence(
+                                    session,
+                                    !(pulseSettings.ghostModeEnabled && pulseSettings.ghostDontSendOnline),
+                                    online && !(pulseSettings.ghostModeEnabled && pulseSettings.ghostDontSendOnline),
+                                    lastSeen
+                                )
                             }
                         },
                         passkeys = passkeys,

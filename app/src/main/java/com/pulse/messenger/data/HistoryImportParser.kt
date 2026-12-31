@@ -59,7 +59,7 @@ object HistoryImportParser {
         val messages = root.optJSONArray("messages") ?: root.optJSONArray("items")
             ?: root.optJSONObject("response")?.optJSONArray("items")
         if (messages != null) return parseGenericJson(root, messages)
-        error("Неизвестный JSON-формат. Поддерживаются экспорты Telegram Desktop, VK JSON и совместимые массивы messages/items.")
+        error("Неизвестный JSON-формат. Поддерживаются совместимые архивы переписок и массивы messages/items.")
     }
 
     private fun parseTelegram(list: JSONArray): ParsedHistoryImport {
@@ -106,12 +106,12 @@ object HistoryImportParser {
             if (parsed.isNotEmpty()) {
                 conversations += ImportedHistoryConversation(
                     sourceId = chat.optString("id").ifBlank { "telegram-chat-$i" },
-                    title = chat.optString("name").ifBlank { "Telegram ${i + 1}" }.take(100),
+                    title = chat.optString("name").ifBlank { "Импортированный чат ${i + 1}" }.take(100),
                     messages = parsed.sortedBy { it.createdAt }, memberNames = members.toList()
                 )
             }
         }
-        require(conversations.isNotEmpty()) { "В Telegram-экспорте не найдены сообщения." }
+        require(conversations.isNotEmpty()) { "В архиве не найдены сообщения." }
         return ParsedHistoryImport("telegram", conversations)
     }
 
@@ -286,14 +286,14 @@ object HistoryImportParser {
                 else -> "text"
             }, row.date, mediaPath = mediaName, mediaName = mediaName?.take(160), mediaMime = mime)
         }
-        require(parsed.isNotEmpty()) { "Не распознаны строки экспорта WhatsApp. Выберите текстовый экспорт с датой, временем и отправителем." }
+        require(parsed.isNotEmpty()) { "Не распознаны строки текстового экспорта. Проверьте наличие даты, времени и отправителя." }
         val ambiguousSlashDate = raw.lineSequence().any { line ->
             val match = Regex("^\\u200e?\\[?(\\d{1,2})/(\\d{1,2})/(\\d{2,4}),?").find(line)
             val first = match?.groupValues?.getOrNull(1)?.toIntOrNull()
             val second = match?.groupValues?.getOrNull(2)?.toIntOrNull()
             first != null && second != null && first in 1..12 && second in 1..12
         }
-        return ParsedHistoryImport("whatsapp", listOf(ImportedHistoryConversation("whatsapp-chat-0", "WhatsApp", parsed, members)),
+        return ParsedHistoryImport("whatsapp", listOf(ImportedHistoryConversation("whatsapp-chat-0", "Импортированный чат", parsed, members)),
             if (dateOrder == WhatsAppDateOrder.LOCALE && ambiguousSlashDate) listOf("В экспорте есть неоднозначные даты вида 04/05/2026. Применён порядок дат системной локали устройства; проверьте хронологию в предпросмотре.") else emptyList())
     }
 
@@ -392,7 +392,7 @@ object HistoryImportParser {
                 if (parsed != null && position.index == fullValue.length && position.errorIndex < 0) return parsed.toInstant().toString()
             }
         }
-        error("Не удалось определить дату/время сообщения WhatsApp: '$value'. Проверьте региональный формат экспорта.")
+        error("Не удалось определить дату/время сообщения: '$value'. Проверьте региональный формат текстового экспорта.")
     }
 
     private fun inferMime(path: String?, declared: String): String {

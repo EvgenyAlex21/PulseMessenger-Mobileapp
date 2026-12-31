@@ -79,8 +79,8 @@ internal fun HistoryImportPanel(gateway: SupabaseGateway, session: SupabaseSessi
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("Импорт истории переписки", fontWeight = FontWeight.Bold, fontSize = 19.sp)
-        Text("Поддерживаются Telegram Desktop JSON/ZIP, WhatsApp TXT/ZIP и VK JSON-экспорты совместимой структуры. Импорт создаёт отдельные read-only архивные чаты: сообщения не отправляются заново, участники не получают старые Pulse-аккаунты.", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text("Формат дат WhatsApp", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+        Text("Поддерживаются совместимые JSON/ZIP-архивы переписок и текстовые экспорты. Импорт создаёт отдельные архивные чаты только для чтения: сообщения не отправляются заново, а участники не связываются с аккаунтами Pulse.", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("Формат дат текстового экспорта", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
             FilterChip(selected = whatsappDateOrder == com.pulse.messenger.data.WhatsAppDateOrder.LOCALE, onClick = { whatsappDateOrder = com.pulse.messenger.data.WhatsAppDateOrder.LOCALE }, label = { Text("Системная локаль") })
             FilterChip(selected = whatsappDateOrder == com.pulse.messenger.data.WhatsAppDateOrder.DAY_MONTH, onClick = { whatsappDateOrder = com.pulse.messenger.data.WhatsAppDateOrder.DAY_MONTH }, label = { Text("День / месяц") })
@@ -90,7 +90,12 @@ internal fun HistoryImportPanel(gateway: SupabaseGateway, session: SupabaseSessi
         error?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 12.sp) }
         parsed?.let { archive ->
             BusinessCard("Предпросмотр импорта") {
-                Text("Источник: ${archive.source}")
+                Text("Источник: ${when (archive.source) {
+                    "telegram" -> "Архив сообщений"
+                    "whatsapp" -> "Текстовый экспорт"
+                    "vk" -> "Архив публикаций и переписки"
+                    else -> "Импортированный архив"
+                }}")
                 Text("Чатов: ${archive.conversations.size} · сообщений: ${archive.messageCount} · вложений в манифесте: ${archive.mediaCount}")
                 archive.warnings.forEach { warning -> Text("Проверьте: $warning", color = MaterialTheme.colorScheme.tertiary, fontSize = 10.sp) }
                 archive.conversations.forEach { conversation ->
@@ -199,7 +204,7 @@ private suspend fun parseZipImport(zipFile: File, tempDir: File, whatsappDateOrd
                 com.pulse.messenger.data.ParsedHistoryImport(aggregateSource, aggregate)
             }
             txtEntry != null -> HistoryImportParser.parseWhatsAppText(readJson(txtEntry), whatsappDateOrder)
-            else -> error("В ZIP не найден result.json, messages.json или WhatsApp TXT.")
+            else -> error("В ZIP не найден поддерживаемый файл с сообщениями.")
         }
         val requested = parsed.conversations.flatMap { it.messages }.mapNotNull { it.mediaPath }.toSet()
         val extracted = linkedMapOf<String, File>()

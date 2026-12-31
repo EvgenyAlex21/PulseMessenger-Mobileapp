@@ -3,6 +3,10 @@ package com.pulse.messenger.data
 import com.pulse.messenger.cloud.*
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.telephony.TelephonyManager
+import com.pulse.messenger.PulseSettingsStore
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingWorkPolicy
@@ -121,13 +125,30 @@ class ConversationCacheSyncWorker(context: Context, params: WorkerParameters) : 
         return Result.success()
     }
 
+    private fun isAutoDownloadAllowedByNetwork(): Boolean {
+        val settings = PulseSettingsStore.load(applicationContext)
+        val manager = applicationContext.getSystemService(ConnectivityManager::class.java) ?: return false
+        val network = manager.activeNetwork ?: return false
+        val capabilities = manager.getNetworkCapabilities(network) ?: return false
+        return when {
+            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> settings.autoDownloadWifi
+            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> {
+                val roaming = runCatching {
+                    applicationContext.getSystemService(TelephonyManager::class.java)?.isNetworkRoaming == true
+                }.getOrDefault(false)
+                if (roaming) settings.autoDownloadRoaming else settings.autoDownloadMobile
+            }
+            else -> false
+        }
+    }
+
     private suspend fun cachePageMedia(
         api: SupabaseGateway,
         session: com.pulse.messenger.cloud.SupabaseSession,
         mediaCache: MediaCacheManager,
         messages: List<MessageUi>
     ) {
-        if (!mediaCache.autoDownloadEnabled) return
+        if (!mediaCache.autoDownloadEnabled || !isAutoDownloadAllowedByNetwork()) return
         var downloaded = 0
         for (message in messages) {
             // View-once media must never be prefetched or retained by the offline cache.

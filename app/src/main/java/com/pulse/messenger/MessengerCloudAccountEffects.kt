@@ -50,6 +50,7 @@ internal fun MessengerCloudAccountEffects(
     deviceProofsBusyState: MutableState<Boolean>,
     deviceProofsRefreshRevision: Int,
     activeChatSocketState: MutableState<WebSocket?>,
+    ghostDoNotPublishOnline: Boolean = false,
     onSignOut: (() -> Unit)?
 ) {
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
@@ -247,15 +248,15 @@ internal fun MessengerCloudAccountEffects(
         }
     }
 
-    LaunchedEffect(session?.userId, privacyLoadedState.value, showOnlineStatusState.value, showLastSeenState.value) {
+    LaunchedEffect(session?.userId, privacyLoadedState.value, showOnlineStatusState.value, showLastSeenState.value, ghostDoNotPublishOnline) {
         val active = session
         val api = gateway
         if (active != null && api != null && privacyLoadedState.value) {
             while (true) {
                 api.updatePresence(
                     active,
-                    true,
-                    showOnlineStatusState.value,
+                    !ghostDoNotPublishOnline,
+                    showOnlineStatusState.value && !ghostDoNotPublishOnline,
                     showLastSeenState.value
                 )
                 delay(45_000L)

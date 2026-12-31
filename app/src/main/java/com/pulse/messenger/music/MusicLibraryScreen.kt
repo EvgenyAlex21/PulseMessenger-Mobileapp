@@ -7,6 +7,7 @@ import android.net.Uri
 import android.content.ComponentName
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -188,11 +189,11 @@ fun MusicLibraryScreen(gateway: SupabaseGateway, session: SupabaseSession) {
         }
     }
 
-    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(Modifier.fillMaxSize().background(Color.White).padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("Музыка", color = MusicInk, fontWeight = FontWeight.Bold, fontSize = 25.sp)
-                Text("Ваша личная аудиотека · офлайн: ${offlineIds.size}", color = MusicMuted, fontSize = 11.sp)
+                Text("Музыка", color = MusicInk, fontWeight = FontWeight.Bold, fontSize = 22.sp)
+                Text("Личная аудиотека · офлайн: ${offlineIds.size}", color = MusicMuted, fontSize = 12.sp)
             }
             FilledTonalButton(onClick = { picker.launch(arrayOf("audio/*")) }, enabled = !uploadBusy) {
                 Icon(Icons.Default.Upload, null); Spacer(Modifier.width(5.dp)); Text(if (uploadBusy) "Загрузка…" else "Добавить")
@@ -202,7 +203,7 @@ fun MusicLibraryScreen(gateway: SupabaseGateway, session: SupabaseSession) {
             placeholder = { Text("Поиск по названию или исполнителю") }, leadingIcon = { Icon(Icons.Default.Search, null) })
 
         (nowPlaying ?: selected)?.let { track ->
-            Surface(Modifier.fillMaxWidth(), color = Color(0xFFEDEFFF), shape = RoundedCornerShape(18.dp)) {
+            Surface(Modifier.fillMaxWidth(), color = Color(0xFFEDEFFF), shape = RoundedCornerShape(22.dp)) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Default.QueueMusic, null, tint = MusicAccent, modifier = Modifier.size(34.dp))
@@ -258,7 +259,7 @@ fun MusicLibraryScreen(gateway: SupabaseGateway, session: SupabaseSession) {
             LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 items(visibleTracks, key = { it.id }) { track ->
                     Surface(color = if (selected?.id == track.id) Color(0xFFF0F1FF) else MaterialTheme.colorScheme.surface,
-                        shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth().clickable { selected = track }) {
+                        shape = RoundedCornerShape(22.dp), modifier = Modifier.fillMaxWidth().clickable { selected = track }) {
                         Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.Default.QueueMusic, null, tint = MusicAccent)
                             Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {

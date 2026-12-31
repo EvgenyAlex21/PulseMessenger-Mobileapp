@@ -25,6 +25,17 @@ class PulseMusicService : MediaSessionService() {
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
 
+    override fun onStartCommand(intent: android.content.Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_PAUSE_PLAYBACK) {
+            player?.pause()
+        }
+        return super.onStartCommand(intent, flags, startId)
+    }
+
+    companion object {
+        const val ACTION_PAUSE_PLAYBACK = "com.pulse.messenger.music.PAUSE_PLAYBACK"
+    }
+
     override fun onTaskRemoved(rootIntent: android.content.Intent?) {
         // Do not stop playback when the activity/task is swiped away. The service
         // remains foreground while media is playing and obeys system media controls.

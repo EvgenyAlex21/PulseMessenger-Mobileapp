@@ -348,12 +348,12 @@ internal fun ChannelsScreen(gateway: SupabaseGateway, session: SupabaseSession) 
     LaunchedEffect(session.userId) { refreshChannels() }
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(if (selected == null) "Каналы и сообщества" else selected!!.title, modifier = Modifier.weight(1f), color = PulseInk, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+            Text(if (selected == null) "Каналы" else selected!!.title, modifier = Modifier.weight(1f), color = PulseInk, fontSize = 20.sp, fontWeight = FontWeight.Bold, maxLines = 1)
             if (selected != null) TextButton(onClick = { selected = null; messages = emptyList(); channelMembers = emptyList() }) { Text("Назад") }
         }
         if (error != null) Text(error!!, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
         if (selected == null) {
-            Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth().padding(top = 10.dp)) {
+            Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth().padding(top = 10.dp)) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Создать канал", color = PulseInk, fontWeight = FontWeight.SemiBold)
                     OutlinedTextField(title, { title = it.take(60) }, modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text("Название") })
@@ -370,7 +370,7 @@ internal fun ChannelsScreen(gateway: SupabaseGateway, session: SupabaseSession) 
                     }
                 }
             }
-            Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth().padding(top = 10.dp)) {
+            Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth().padding(top = 10.dp)) {
                 Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(privateInviteCode, { privateInviteCode = it.take(20).uppercase() }, modifier = Modifier.weight(1f), singleLine = true, label = { Text("Код приглашения") })
                     TextButton(onClick = {
@@ -398,7 +398,7 @@ internal fun ChannelsScreen(gateway: SupabaseGateway, session: SupabaseSession) 
             if (channels.isEmpty()) Text("Пока нет публичных каналов. Создайте первый!", color = PulseMuted, modifier = Modifier.padding(top = 12.dp))
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(channels, key = { it.id }) { channel ->
-                    Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth().clickable {
+                    Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth().clickable {
                         if (channel.isMember) scope.launch { selected = channel; editChannelTitle = channel.title; editChannelDescription = channel.description; refreshChannelMessages(channel.id); channelMembers = if (channel.canPost) gateway.loadChannelMembers(session, channel.id).value.orEmpty() else emptyList(); if (channel.canPost) refreshScheduledPosts(channel.id) }
                         else if (channel.subscriptionRequired) scope.launch {
                             val tierResult = gateway.loadChannelSubscriptionTiers(session, channel.id)
@@ -457,7 +457,7 @@ internal fun ChannelsScreen(gateway: SupabaseGateway, session: SupabaseSession) 
             }
 
             if (currentChannelRole == "owner") {
-                Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+                Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                         Text("Управление каналом", color = PulseInk, fontWeight = FontWeight.SemiBold)
                         OutlinedTextField(editChannelTitle, { editChannelTitle = it.take(60) }, modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text("Название") })
@@ -506,7 +506,7 @@ internal fun ChannelsScreen(gateway: SupabaseGateway, session: SupabaseSession) 
                 }
             }
             if (selected?.canPost == true) {
-                Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+                Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
                     Column(Modifier.padding(12.dp)) {
                         val myChannelRole = channelMembers.firstOrNull { it.userId == session.userId }?.role
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -948,7 +948,7 @@ internal fun FriendHubScreen(
 
     Column(Modifier.fillMaxSize().padding(horizontal = 18.dp, vertical = 14.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-            Text("Друзья", color = PulseInk, fontSize = 25.sp, fontWeight = FontWeight.Bold)
+            Text("Друзья", color = PulseInk, fontSize = 22.sp, fontWeight = FontWeight.Bold)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = onSyncPhoneBook, enabled = !phoneMatchesLoading) {
                     if (phoneMatchesLoading) androidx.compose.material3.CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)

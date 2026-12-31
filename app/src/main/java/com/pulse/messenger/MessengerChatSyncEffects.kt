@@ -34,6 +34,7 @@ internal fun MessengerChatSyncEffects(
     activeChatSocketState: MutableState<WebSocket?>,
     peerTypingState: MutableState<Boolean>,
     typingStopJobState: MutableState<kotlinx.coroutines.Job?>,
+    ghostDontMarkRead: Boolean = false,
     scope: CoroutineScope,
     mainHandler: Handler
 ) {
@@ -160,7 +161,8 @@ internal fun MessengerChatSyncEffects(
         selectedChatIdState.value,
         session?.userId,
         cloudChatIdsState.value,
-        selectedChatIsE2EProtected
+        selectedChatIsE2EProtected,
+        ghostDontMarkRead
     ) {
         val active = session
         val chatId = selectedChatIdState.value
@@ -168,7 +170,7 @@ internal fun MessengerChatSyncEffects(
         val knownCloudChats = cloudChatIdsState.value
         if (api != null && active != null && chatId != null && chatId in knownCloudChats && !selectedChatIsE2EProtected) {
             refreshCloudChatSafely(
-                context, api, active, chatId, true,
+                context, api, active, chatId, !ghostDontMarkRead,
                 conversationCache, mediaCache, outbox, chatsState, hasOlderMessagesState
             )
         }
@@ -178,7 +180,8 @@ internal fun MessengerChatSyncEffects(
         selectedChatIdState.value,
         session?.accessToken,
         cloudChatIdsState.value,
-        selectedChatIsE2EProtected
+        selectedChatIsE2EProtected,
+        ghostDontMarkRead
     ) {
         val chatId = selectedChatIdState.value
         val active = session
@@ -191,7 +194,7 @@ internal fun MessengerChatSyncEffects(
                 scope.launch {
                     if (message.messageType != "text") delay(650)
                     refreshCloudChatSafely(
-                        context, api, active, chatId, true,
+                        context, api, active, chatId, !ghostDontMarkRead,
                         conversationCache, mediaCache, outbox, chatsState, hasOlderMessagesState
                     )
                 }

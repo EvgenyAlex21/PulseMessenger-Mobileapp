@@ -300,8 +300,8 @@ internal fun GroupActivitiesScreen(
         Row(Modifier.fillMaxWidth().background(Color.White).padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onClose) { Icon(Icons.Default.ArrowBack, contentDescription = "Назад", tint = PulseInk) }
             Column(Modifier.weight(1f)) {
-                Text("Активности группы", color = PulseInk, fontWeight = FontWeight.Bold)
-                Text(chat.title, color = PulseMuted, fontSize = 11.sp)
+                Text("Активности", color = PulseInk, fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
+                Text(chat.title, color = PulseMuted, fontSize = 13.sp)
             }
             TextButton(onClick = { refresh() }) { Text("Обновить") }
         }
@@ -588,14 +588,14 @@ internal fun GroupManagementScreen(
         ) {
             IconButton(onClick = onClose) { Icon(Icons.Default.ArrowBack, contentDescription = "Назад", tint = PulseInk) }
             Column(Modifier.weight(1f)) {
-                Text("Настройки группы", color = PulseInk, fontWeight = FontWeight.Bold, fontSize = 19.sp)
-                Text("${members.size} участников", color = PulseMuted, fontSize = 11.sp)
+                Text("Настройки группы", color = PulseInk, fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
+                Text("${members.size} участников", color = PulseMuted, fontSize = 13.sp)
             }
             IconButton(onClick = { refreshMembers(); refreshPermissions(); refreshAudit() }) { Icon(Icons.Default.Refresh, contentDescription = "Обновить", tint = PulsePrimary) }
         }
         if (error != null) Text(error.orEmpty(), color = Color(0xFFB3261E), fontSize = 12.sp, modifier = Modifier.padding(14.dp))
         if (canManage) {
-            Card(Modifier.fillMaxWidth().padding(12.dp), shape = RoundedCornerShape(16.dp),
+            Card(Modifier.fillMaxWidth().padding(12.dp), shape = RoundedCornerShape(14.dp),
                 colors = CardDefaults.cardColors(containerColor = Color.White)) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (canEditGroupInfo) {
@@ -638,7 +638,7 @@ internal fun GroupManagementScreen(
         }
         if (isOwner) {
             Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-                shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = Color.White)) {
+                shape = RoundedCornerShape(14.dp), colors = CardDefaults.cardColors(containerColor = Color.White)) {
                 Column(Modifier.padding(vertical = 8.dp)) {
                     Text("Права участников", color = PulseInk, fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 7.dp))
@@ -763,7 +763,7 @@ internal fun GroupManagementScreen(
         }
         if (canManage) {
             Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 5.dp),
-                shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = Color.White)) {
+                shape = RoundedCornerShape(14.dp), colors = CardDefaults.cardColors(containerColor = Color.White)) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("Журнал действий", color = PulseInk, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))

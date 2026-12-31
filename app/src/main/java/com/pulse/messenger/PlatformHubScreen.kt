@@ -10,6 +10,7 @@ import android.webkit.WebViewClient
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -52,6 +53,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.asImageBitmap
@@ -118,12 +120,12 @@ fun PlatformHubScreen(
     }
     LaunchedEffect(session.userId, sourceProof?.id) { refreshAll() }
 
-    Column(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxSize().background(Color.White)) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(androidx.compose.material.icons.Icons.Default.ArrowBack, contentDescription = "Назад") }
             Column(Modifier.weight(1f)) {
-                Text("Платформа Pulse", fontSize = 21.sp, fontWeight = FontWeight.Bold)
-                Text("Устройства, боты, приложения и сообщества", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("Платформа", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = PulseInk)
+                Text("Устройства, боты, приложения и сообщества", fontSize = 12.sp, color = PulseMuted)
             }
             TextButton(onClick = { refreshAll() }, enabled = !loading) { Text(if (loading) "…" else "Обновить") }
         }

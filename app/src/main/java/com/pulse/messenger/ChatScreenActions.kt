@@ -23,6 +23,10 @@ import com.pulse.messenger.data.OutboxSyncWorker
 import com.pulse.messenger.location.awaitCurrentLocation
 import com.pulse.messenger.media.MediaCacheManager
 import com.pulse.messenger.media.MediaPreparation
+import com.pulse.messenger.music.PulseMusicService
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.telephony.TelephonyManager
 import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
@@ -362,12 +366,37 @@ internal class MessengerChatActions(
         }
     }
 
+    private fun pauseBackgroundMusicIfEnabled(enabled: Boolean) {
+        if (!enabled) return
+        runCatching {
+            context.startService(Intent(context, PulseMusicService::class.java).setAction(PulseMusicService.ACTION_PAUSE_PLAYBACK))
+        }
+    }
+
+    private fun isAutoDownloadAllowedByNetwork(): Boolean {
+        val prefs = PulseSettingsStore.load(context)
+        val manager = context.getSystemService(ConnectivityManager::class.java) ?: return false
+        val network = manager.activeNetwork ?: return false
+        val capabilities = manager.getNetworkCapabilities(network) ?: return false
+        return when {
+            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> prefs.autoDownloadWifi
+            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> {
+                val roaming = runCatching {
+                    context.getSystemService(TelephonyManager::class.java)?.isNetworkRoaming == true
+                }.getOrDefault(false)
+                if (roaming) prefs.autoDownloadRoaming else prefs.autoDownloadMobile
+            }
+            else -> false
+        }
+    }
+
     fun onVoiceToggle() {
         if (isRecordingVoice) {
             stopVoiceRecordingAndSend()
         } else if (session == null || chat.id !in cloudChatIds) {
             Toast.makeText(context, "Голосовые сообщения доступны в облачных чатах.", Toast.LENGTH_LONG).show()
         } else {
+            pauseBackgroundMusicIfEnabled(PulseSettingsStore.load(context).pauseMusicDuringVoiceRecording)
             audioPermission.launch(android.Manifest.permission.RECORD_AUDIO)
         }
     }
@@ -387,6 +416,9 @@ internal class MessengerChatActions(
     }
 
     fun onEditMessage(message: MessageUi, editedText: String) {
+        if (PulseSettingsStore.load(context).spySaveEditHistory) {
+            PulseLocalHistoryStore.record(context, "История правок", chat.title, message)
+        }
         val activeGateway = gateway
         val activeSession = session
         val messageId = message.serverId?.takeIf { it.isNotBlank() }
@@ -421,6 +453,9 @@ internal class MessengerChatActions(
     }
 
     fun onDeleteMessage(message: MessageUi) {
+        if (PulseSettingsStore.load(context).spySaveDeletedMessages) {
+            PulseLocalHistoryStore.record(context, "Удаление сообщения", chat.title, message)
+        }
         val activeGateway = gateway
         val activeSession = session
         val messageId = message.serverId?.takeIf { it.isNotBlank() }
@@ -452,6 +487,9 @@ internal class MessengerChatActions(
     }
 
     fun onModerateDeleteMessage(message: MessageUi) {
+        if (PulseSettingsStore.load(context).spySaveDeletedMessages) {
+            PulseLocalHistoryStore.record(context, "Модераторское удаление", chat.title, message)
+        }
         val activeGateway = gateway ?: return
         val activeSession = session ?: return
         val messageId = message.serverId?.takeIf { it.isNotBlank() } ?: return
@@ -596,7 +634,10 @@ internal class MessengerChatActions(
             }
             val previewable = attachment.mimeType.startsWith("image/") ||
                 attachment.mimeType.startsWith("video/") || attachment.mimeType.startsWith("audio/")
-            val cached = if (previewable && mediaCache.autoDownloadEnabled) runCatching {
+            val pulsePrefs = PulseSettingsStore.load(context)
+            if (pulsePrefs.pauseMusicOnMediaStart) pauseBackgroundMusicIfEnabled(true)
+            val shouldCache = previewable && mediaCache.autoDownloadEnabled && isAutoDownloadAllowedByNetwork()
+            val cached = if (shouldCache) runCatching {
                 withContext(Dispatchers.IO) {
                     mediaCache.getCachedOrDownload(url, "${activeSession.userId}:${attachment.storagePath}")
                 }

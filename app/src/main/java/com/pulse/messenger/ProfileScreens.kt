@@ -359,6 +359,7 @@ internal fun ProfileScreen(
     onDeleteAccount: () -> Unit = {},
     onOpenPlatformHub: () -> Unit = {},
     onOpenBusinessSuite: () -> Unit = {},
+    onOpenPulseSettings: () -> Unit = {},
     onSignOut: (() -> Unit)? = null,
     onSignIn: (() -> Unit)? = null
 ) {
@@ -426,14 +427,39 @@ internal fun ProfileScreen(
         if (profileSaveRevision > 0) showEditProfile = false
     }
 
-    Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        Text("Профиль", modifier = Modifier.padding(start = 20.dp, top = 20.dp, bottom = 18.dp), color = PulseInk, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+    Column(modifier = Modifier.fillMaxSize().background(Color.White).verticalScroll(rememberScrollState())) {
+        Text(
+            "Настройки",
+            modifier = Modifier.padding(start = 16.dp, top = 16.dp, bottom = 12.dp),
+            color = PulseInk,
+            fontSize = 22.sp,
+            fontWeight = FontWeight.Bold
+        )
         Card(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
-            colors = CardDefaults.cardColors(containerColor = Color.White),
-            shape = RoundedCornerShape(22.dp)
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).clickable(onClick = onOpenPulseSettings),
+            colors = CardDefaults.cardColors(containerColor = Color(0xFF17191C)),
+            shape = RoundedCornerShape(18.dp),
+            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
         ) {
-            Column(Modifier.fillMaxWidth().padding(17.dp)) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 15.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(42.dp).clip(RoundedCornerShape(13.dp)).background(Color(0xFF243746)), contentAlignment = Alignment.Center) {
+                    Text("◈", color = Color(0xFF62B4F1), fontSize = 23.sp, fontWeight = FontWeight.Bold)
+                }
+                Spacer(Modifier.width(13.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("Настройки Pulse", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Оформление, чаты, приватность и хранилище", color = Color(0xFF9AA0A6), fontSize = 10.sp)
+                }
+                Icon(Icons.Default.ChevronRight, contentDescription = null, tint = Color(0xFF62B4F1))
+            }
+        }
+        Card(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+            colors = CardDefaults.cardColors(containerColor = Color.White),
+            shape = RoundedCornerShape(16.dp),
+            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+        ) {
+            Column(Modifier.fillMaxWidth().padding(16.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         modifier = Modifier.size(72.dp).clip(CircleShape).background(PulsePrimary).clickable { onPickAvatar() },
@@ -494,12 +520,12 @@ internal fun ProfileScreen(
             }
         }
         Text("НАСТРОЙКИ", modifier = Modifier.padding(start = 21.dp, top = 22.dp, bottom = 8.dp), color = PulseMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
-        SettingToggle(Icons.Default.Notifications, "Уведомления", "Главный переключатель push-уведомлений для всех категорий и устройств", notificationsEnabled, onNotificationsChanged)
+        SettingToggle(Icons.Default.Notifications, "Уведомления", "Главный переключатель push-уведомлений для всех категорий и устройств", notificationsEnabled, onNotificationsChanged, enabled = isCloudAccount)
         if (isCloudAccount && !pushConfigured) {
-            Text("Firebase не настроен: добавьте app/google-services.json для включения push-доставки. Настройки сохраняются в аккаунте, но уведомления не будут приходить до настройки FCM.", color = Color(0xFF9A5A00), fontSize = 11.sp, modifier = Modifier.padding(horizontal = 22.dp, vertical = 2.dp))
+            Text("Служба push-уведомлений не настроена. Параметры сохраняются, но доставка уведомлений станет доступна после настройки серверной службы Pulse.", color = Color(0xFF9A5A00), fontSize = 11.sp, modifier = Modifier.padding(horizontal = 22.dp, vertical = 2.dp))
         }
-        SettingToggle(Icons.Default.Shield, "Статус «в сети»", "Разрешить видеть, когда вы онлайн", showOnlineStatus) { onPrivacyChanged(it, showLastSeen) }
-        SettingToggle(Icons.Default.Person, "Время посещения", "Показывать последнее посещение", showLastSeen) { onPrivacyChanged(showOnlineStatus, it) }
+        SettingToggle(Icons.Default.Shield, "Статус «в сети»", "Разрешить видеть, когда вы онлайн", showOnlineStatus, { onPrivacyChanged(it, showLastSeen) }, enabled = isCloudAccount)
+        SettingToggle(Icons.Default.Person, "Время посещения", "Показывать последнее посещение", showLastSeen, { onPrivacyChanged(showOnlineStatus, it) }, enabled = isCloudAccount)
         SettingToggle(Icons.Default.Image, "Автозагрузка медиа", "Кэшировать открытые фото, видео и аудио на устройстве", saveMediaEnabled, onSaveMediaChanged)
         if (mfaSession != null && (e2eBlockedOutbox.isNotEmpty() || e2eBlockedMutations.isNotEmpty())) {
             Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 7.dp), colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(18.dp)) {
@@ -629,9 +655,17 @@ internal fun ProfileScreen(
                         }
                     }
                     Divider(color = PulseLine)
-                    SettingToggle(Icons.Default.Search, "Поиск по номеру телефона", "Разрешить находить мой профиль по подтверждённому номеру", messagingPrivacy.allowPhoneDiscovery) {
-                        onMessagingPrivacyChange(messagingPrivacy.copy(allowPhoneDiscovery = it))
-                    }
+                    SettingToggle(
+                        Icons.Default.Search,
+                        "Поиск по номеру телефона",
+                        "Разрешить находить мой профиль по подтверждённому номеру",
+                        checked = messagingPrivacy.allowPhoneDiscovery,
+                        onCheckedChange = { checked ->
+                            onMessagingPrivacyChange(
+                                messagingPrivacy.copy(allowPhoneDiscovery = checked)
+                            )
+                        }
+                    )
                     Text("Изменения применяются на сервере. Запрет первых сообщений проверяется до записи сообщения в базу.", color = PulseMuted, fontSize = 10.sp)
                 }
             }
@@ -689,7 +723,7 @@ internal fun ProfileScreen(
             Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp), colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(18.dp)) {
                 Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Ключи доступа", color = PulseInk, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                    Text("Вход без пароля через экранную блокировку или менеджер паролей. Для работы требуется включить экспериментальную функцию Passkeys в Supabase и настроить WebAuthn RP ID/origin для release-подписи.", color = PulseMuted, fontSize = 11.sp)
+                    Text("Вход без пароля через экранную блокировку или менеджер паролей. Для работы требуется включить регистрацию ключей доступа на сервере Pulse и настроить домен авторизации для сборки приложения.", color = PulseMuted, fontSize = 11.sp)
                     Text("Passkey — это способ входа, а не автоматическая двухфакторная защита. MFA (например, TOTP) настраивается отдельно; для обязательной защиты сервер должен проверять уровень AAL2.", color = PulseMuted, fontSize = 10.sp)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         TextButton(onClick = onRegisterPasskey, enabled = !passkeyBusy) { Text(if (passkeyBusy) "Обрабатываем…" else "Добавить ключ") }
@@ -838,7 +872,7 @@ internal fun ProfileScreen(
             }
         }
         Text(
-            if (email != null) "Профиль, чаты и сообщения синхронизируются через Supabase." else "Демо-переписка хранится локально на этом устройстве.",
+            if (email != null) "Профиль, чаты и сообщения синхронизируются с облачным аккаунтом Pulse." else "Демо-переписка хранится локально на этом устройстве.",
             modifier = Modifier.fillMaxWidth().padding(18.dp),
             color = PulseMuted,
             fontSize = 11.sp
@@ -1045,7 +1079,14 @@ internal fun ProfileScreen(
 }
 
 @Composable
-internal fun SettingToggle(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, subtitle: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+internal fun SettingToggle(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    enabled: Boolean = true
+) {
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -1053,10 +1094,10 @@ internal fun SettingToggle(icon: androidx.compose.ui.graphics.vector.ImageVector
         Icon(icon, contentDescription = null, tint = PulsePrimary, modifier = Modifier.size(22.dp))
         Spacer(Modifier.width(13.dp))
         Column(modifier = Modifier.weight(1f)) {
-            Text(title, color = PulseInk, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Text(title, color = if (enabled) PulseInk else PulseMuted, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
             Text(subtitle, color = PulseMuted, fontSize = 10.sp)
         }
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        Switch(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled)
     }
 }
 
@@ -1090,17 +1131,23 @@ internal fun NewChatDialog(contacts: List<ContactUi>, onDismiss: () -> Unit, onS
 }
 
 @Composable
-internal fun Avatar(initials: String, size: Int, online: Boolean = false) {
+internal fun Avatar(initials: String, size: Int, online: Boolean = false, rounding: Int = 100) {
+    val avatarShape = if (rounding >= 100) CircleShape else RoundedCornerShape((size * rounding / 200f).dp)
     Box(modifier = Modifier.size(size.dp)) {
         Box(
-            modifier = Modifier.fillMaxSize().clip(CircleShape).background(avatarColor(initials)),
+            modifier = Modifier.fillMaxSize().clip(avatarShape).background(avatarColor(initials)),
             contentAlignment = Alignment.Center
         ) {
             Text(initials.take(2), color = Color.White, fontWeight = FontWeight.Bold, fontSize = (size / 2.8f).sp)
         }
         if (online) {
             Box(
-                modifier = Modifier.size(12.dp).align(Alignment.BottomEnd).clip(CircleShape).background(PulseGreen).border(2.dp, Color.White, CircleShape)
+                modifier = Modifier
+                    .size(14.dp)
+                    .align(Alignment.BottomEnd)
+                    .clip(CircleShape)
+                    .background(PulseGreen)
+                    .border(2.dp, Color.White, CircleShape)
             )
         }
     }
@@ -1108,9 +1155,10 @@ internal fun Avatar(initials: String, size: Int, online: Boolean = false) {
 
 internal fun avatarColor(seed: String): Color {
     val palette = listOf(
-        Color(0xFF8A78D7), Color(0xFFE39B70), Color(0xFF58A9A1),
-        Color(0xFF6D8EDB), Color(0xFFD77C9B), Color(0xFF8AAB67),
-        Color(0xFFB18A65), Color(0xFF6587A8)
+        Color(0xFF539BDB), Color(0xFF4FAE4E), Color(0xFFE17055),
+        Color(0xFF9B59B6), Color(0xFF1ABC9C), Color(0xFFE67E22),
+        Color(0xFF3498DB), Color(0xFFE74C3C),
+        Color(0xFF2ECC71), Color(0xFFF39C12), Color(0xFF8E44AD), Color(0xFF16A085)
     )
     val index = (seed.hashCode().toLong().and(0x7FFFFFFF) % palette.size).toInt()
     return palette[index]

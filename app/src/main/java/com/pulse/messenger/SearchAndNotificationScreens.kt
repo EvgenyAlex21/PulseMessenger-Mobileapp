@@ -646,26 +646,32 @@ internal fun GlobalSearchScreen(
         "system" to "Системное"
     )
 
-    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 10.dp)) {
+    Column(Modifier.fillMaxSize().background(Color.White).padding(horizontal = 16.dp, vertical = 10.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onClose) {
                 Icon(Icons.Default.ArrowBack, contentDescription = "Назад", tint = PulseInk)
             }
-            Text("Поиск по Pulse", color = PulseInk, fontSize = 21.sp, fontWeight = FontWeight.Bold)
+            Text("Поиск", color = PulseInk, fontSize = 20.sp, fontWeight = FontWeight.Bold)
         }
         OutlinedTextField(
             value = query,
             onValueChange = { query = it },
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
             singleLine = true,
-            placeholder = { Text("Сообщения, файлы, люди, каналы…") },
-            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+            placeholder = { Text("Сообщения, файлы, люди, каналы…", color = PulseMuted) },
+            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = PulseMuted) },
             trailingIcon = {
                 if (query.isNotBlank()) IconButton(onClick = { query = "" }) {
                     Icon(Icons.Default.Close, contentDescription = "Очистить")
                 }
             },
-            shape = RoundedCornerShape(16.dp)
+            shape = RoundedCornerShape(22.dp),
+            colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+                focusedContainerColor = PulseBackground,
+                unfocusedContainerColor = PulseBackground,
+                focusedBorderColor = Color.Transparent,
+                unfocusedBorderColor = Color.Transparent
+            )
         )
         Text(
             "Операторы: from:@имя · after:ГГГГ-ММ-ДД · before:ГГГГ-ММ-ДД · type:photo · in:\"Название чата\"",
@@ -698,7 +704,7 @@ internal fun GlobalSearchScreen(
             listOf("relevance" to "По релевантности", "newest" to "Сначала новые").forEach { (value, label) ->
                 Surface(
                     color = if (sortMode == value) PulsePrimary else Color(0xFFF4F6FA),
-                    shape = RoundedCornerShape(18.dp),
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.clickable { sortMode = value }
                 ) {
                     Text(
@@ -785,7 +791,7 @@ internal fun GlobalSearchScreen(
                         messageTypeOptions.forEach { (value, label) ->
                             Surface(
                                 color = if (messageTypeFilter == value) PulsePrimary else Color(0xFFF4F6FA),
-                                shape = RoundedCornerShape(18.dp),
+                                shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier.clickable { messageTypeFilter = value }
                             ) {
                                 Text(
@@ -1034,10 +1040,10 @@ internal fun NotificationCenterScreen(
         loadingQuietHours = false
     }
 
-    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp)) {
+    Column(Modifier.fillMaxSize().background(Color.White).padding(horizontal = 16.dp, vertical = 12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.weight(1f)) {
-                Text("Уведомления", color = PulseInk, fontSize = 23.sp, fontWeight = FontWeight.Bold)
+                Text("Уведомления", color = PulseInk, fontSize = 22.sp, fontWeight = FontWeight.Bold)
                 val unread = notifications.count { !it.isRead }
                 Text(if (unread == 0) "Все события просмотрены" else "$unread непрочитанных", color = PulseMuted, fontSize = 12.sp)
             }
@@ -1076,7 +1082,7 @@ internal fun NotificationCenterScreen(
         if (showPreferences) {
             Card(
                 modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 8.dp),
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(14.dp),
                 colors = CardDefaults.cardColors(containerColor = Color.White)
             ) {
                 Column(Modifier.padding(14.dp)) {
@@ -1124,7 +1130,7 @@ internal fun NotificationCenterScreen(
         if (showPreferences) {
             Card(
                 modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(14.dp),
                 colors = CardDefaults.cardColors(containerColor = Color.White)
             ) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1318,7 +1324,7 @@ internal fun NotificationCenterScreen(
                 items(notifications, key = { it.id }) { item ->
                     Card(
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(16.dp),
+                        shape = RoundedCornerShape(14.dp),
                         colors = CardDefaults.cardColors(containerColor = if (item.isRead) Color.White else Color(0xFFEAF1FF))
                     ) {
                         Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {

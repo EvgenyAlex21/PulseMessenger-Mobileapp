@@ -79,26 +79,31 @@ fun PulseAuthScreen(
     }
 
     Box(
-        modifier = Modifier.fillMaxSize().padding(22.dp),
+        modifier = Modifier.fillMaxSize().padding(20.dp),
         contentAlignment = Alignment.Center
     ) {
         Card(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(28.dp),
+            shape = RoundedCornerShape(24.dp),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
+            elevation = CardDefaults.cardElevation(defaultElevation = 6.dp)
         ) {
             Column(
                 modifier = Modifier.fillMaxWidth().padding(24.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Text("Pulse", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                Text("Мессенджер для общения и сообществ", style = MaterialTheme.typography.bodyMedium)
+                Text("P", style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                Text("Pulse", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                Text(
+                    "Быстрый и безопасный мессенджер",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
 
                 if (!gateway.isConfigured) {
                     Text(
-                        "Supabase пока не настроен. Добавьте SUPABASE_URL и SUPABASE_PUBLISHABLE_KEY в secrets.properties в корне проекта.",
-                        style = MaterialTheme.typography.bodyMedium,
+                        "Облачный вход пока недоступен: добавьте SUPABASE_URL и SUPABASE_PUBLISHABLE_KEY в secrets.properties. Можно продолжить в демо-режиме.",
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error
                     )
                 }
@@ -377,9 +382,19 @@ fun PulseAuthScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Spacer(Modifier.height(2.dp))
-                TextButton(onClick = onDemoMode, modifier = Modifier.fillMaxWidth()) {
-                    Text("Продолжить в демо-режиме")
+                Spacer(Modifier.height(8.dp))
+                if (!gateway.isConfigured) {
+                    Button(
+                        onClick = onDemoMode,
+                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text("Продолжить в демо-режиме", fontWeight = FontWeight.SemiBold)
+                    }
+                } else {
+                    TextButton(onClick = onDemoMode, modifier = Modifier.fillMaxWidth()) {
+                        Text("Продолжить в демо-режиме")
+                    }
                 }
             }
         }
